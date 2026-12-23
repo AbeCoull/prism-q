@@ -263,11 +263,7 @@ impl SuperSiteState {
     }
 
     fn resting_bytes(&self) -> usize {
-        #[cfg(feature = "gpu")]
-        if let Some(gpu) = &self.gpu {
-            return gpu.resting_bytes();
-        }
-        self.sites.iter().map(PatchSite::resting_bytes).sum()
+        (0..self.num_patches()).map(|p| self.site_bytes(p)).sum()
     }
 
     fn site_bytes(&self, p: usize) -> usize {

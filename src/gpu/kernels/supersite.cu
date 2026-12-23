@@ -1,8 +1,7 @@
 // Double-double Gram accumulation, column scaling, and bond expansion for the GPU
 // super-site engine. Compiled after spectral.cu, whose residue packing it reads.
 
-// Product of the 16 moduli in `OZAKI_MOD`, scaled by 2^-126, as a double-double.
-#define SUPERSITE_M_HI 0x1.24579354eab85p-1
+// Low part of the double-double whose high part is `SPECTRAL_G16_M_MANT`.
 #define SUPERSITE_M_LO -0x1.40251f161a382p-56
 
 struct SupersiteDd {
@@ -42,19 +41,19 @@ __device__ __forceinline__ SupersiteDd supersite_crt128_to_dd(
     double c0 = (double)(lo & 0x7FFFFFFFFFFULL);
     SupersiteDd f = supersite_quick_two_sum(c2, c1);
     f = supersite_quick_two_sum(f.hi, f.lo + c0);
-    double p = f.hi * SUPERSITE_M_HI;
-    double e = fma(f.hi, SUPERSITE_M_HI, -p);
-    e = fma(f.hi, SUPERSITE_M_LO, fma(f.lo, SUPERSITE_M_HI, e));
+    double p = f.hi * SPECTRAL_G16_M_MANT;
+    double e = fma(f.hi, SPECTRAL_G16_M_MANT, -p);
+    e = fma(f.hi, SUPERSITE_M_LO, fma(f.lo, SPECTRAL_G16_M_MANT, e));
     SupersiteDd r = supersite_quick_two_sum(p, e);
-    int ex = scale_exp + 126 - 128;
+    int ex = scale_exp + SPECTRAL_G16_M_EXP - 128;
     double sign = neg ? -1.0 : 1.0;
     r.hi = sign * ldexp(r.hi, ex);
     r.lo = sign * ldexp(r.lo, ex);
     return r;
 }
 
-// Accumulate one residue chunk of `S^H S` into column-major `G` entries stored as
-// `(re_hi, re_lo, im_hi, im_lo)`. A tripped `bad_flag` puts NaN in `G[0]`.
+// Write or, when `accumulate`, add one residue chunk of `S^H S` to column-major `G` entries
+// stored as `(re_hi, re_lo, im_hi, im_lo)`. A tripped `bad_flag` puts NaN in `G[0]`.
 extern "C" __global__ void supersite_gram_crt_dd(
     const int * __restrict__ C_rr,
     const int * __restrict__ C_ii,
@@ -63,7 +62,8 @@ extern "C" __global__ void supersite_gram_crt_dd(
     int cols_pad,
     const int * __restrict__ col_exps,
     const unsigned int * __restrict__ bad_flag,
-    double * __restrict__ G)
+    double * __restrict__ G,
+    int accumulate)
 {
     unsigned int idx = blockIdx.x * blockDim.x + threadIdx.x;
     unsigned int ucols = (unsigned int)cols;
@@ -76,32 +76,23 @@ extern "C" __global__ void supersite_gram_crt_dd(
     unsigned int col = idx / ucols;
     int er = col_exps[row];
     int ec = col_exps[col];
-    if (er == 0 || ec == 0) return;
-
-    unsigned int pad = (unsigned int)cols_pad;
-    unsigned int off_rc = col * pad + row;
-    unsigned int off_cr = row * pad + col;
-    unsigned long long sr_hi = 0ULL, sr_lo = 0ULL, si_hi = 0ULL, si_lo = 0ULL;
-    #pragma unroll
-    for (int s = 0; s < SPECTRAL_G16_MOD_COUNT; ++s) {
-        unsigned int base = (unsigned int)s * pad * pad;
-        long long c_re = (long long)C_rr[base + off_rc] + (long long)C_ii[base + off_rc];
-        long long c_im = (long long)C_ri[base + off_rc] - (long long)C_ri[base + off_cr];
-        spectral_g16_crt_accum128(sr_hi, sr_lo, c_re, s);
-        spectral_g16_crt_accum128(si_hi, si_lo, c_im, s);
-    }
-    int scale_exp = (er - 1075) + (ec - 1075);
     double *g = G + 4ULL * idx;
-    SupersiteDd re = { g[0], g[1] };
-    re = supersite_dd_add(re, supersite_crt128_to_dd(sr_hi, sr_lo, scale_exp));
+    SupersiteDd re = { accumulate ? g[0] : 0.0, accumulate ? g[1] : 0.0 };
+    SupersiteDd im = { accumulate ? g[2] : 0.0, accumulate ? g[3] : 0.0 };
+    if (er != 0 && ec != 0) {
+        unsigned long long sr_hi = 0ULL, sr_lo = 0ULL, si_hi = 0ULL, si_lo = 0ULL;
+        spectral_g16_crt_entry(C_rr, C_ii, C_ri, row, col, (unsigned long long)cols_pad,
+                               sr_hi, sr_lo, si_hi, si_lo);
+        int scale_exp = (er - 1075) + (ec - 1075);
+        re = supersite_dd_add(re, supersite_crt128_to_dd(sr_hi, sr_lo, scale_exp));
+        if (row != col) {
+            im = supersite_dd_add(im, supersite_crt128_to_dd(si_hi, si_lo, scale_exp));
+        }
+    }
     g[0] = re.hi;
     g[1] = re.lo;
-    if (row != col) {
-        SupersiteDd im = { g[2], g[3] };
-        im = supersite_dd_add(im, supersite_crt128_to_dd(si_hi, si_lo, scale_exp));
-        g[2] = im.hi;
-        g[3] = im.lo;
-    }
+    g[2] = im.hi;
+    g[3] = im.lo;
 }
 
 // Multiply column `c` of every block by the power of two `scale[c]`.

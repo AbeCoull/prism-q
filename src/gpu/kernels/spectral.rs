@@ -730,7 +730,13 @@ pub(crate) fn gram_hermitian_device(
     let mut done = false;
     let mut copied = false;
     if use_g16 {
-        done = match try_gram_g16_2slice(ctx, s_buf, rows, cols, scratch) {
+        done = match gram_g16(
+            ctx,
+            "spectral_g16_crt_herm",
+            s_buf,
+            (1, rows, cols),
+            scratch,
+        ) {
             Ok(v) => v,
             Err(PrismError::ResourceLimit(_)) => false,
             Err(e) => return Err(e),
@@ -860,7 +866,7 @@ pub(crate) fn gram_g16_bytes(rows: usize, cols: usize) -> usize {
 
 /// Size the INT8 Gram scratch for chunks of `rows` rows, clear `bad_flag`, and return the
 /// longest chunk a caller may pass to [`gram_g16_chunk_residues`].
-pub(super) fn reserve_gram_g16(
+fn reserve_gram_g16(
     ctx: &GpuContext,
     rows: usize,
     cols: usize,
@@ -884,7 +890,7 @@ pub(super) fn reserve_gram_g16(
 /// `s_buf_ptr` must address `rows x cols` column-major `Complex64` values live on this
 /// context's stream, `row_off + k_chunk <= rows`, and [`reserve_gram_g16`] must have sized
 /// `scratch` for at least `k_chunk` rows of `cols`.
-pub(super) unsafe fn gram_g16_chunk_residues(
+unsafe fn gram_g16_chunk_residues(
     ctx: &GpuContext,
     s_buf_ptr: u64,
     rows: usize,
@@ -1017,44 +1023,47 @@ pub(super) unsafe fn gram_g16_chunk_residues(
     Ok(true)
 }
 
-fn try_gram_g16_2slice(
+/// Sum `S_b^H S_b` over `blocks` consecutive column-major `rows x cols` blocks of `s` into
+/// `scratch.a_buf`, which the caller sizes for the entries `kernel` writes. `kernel` turns
+/// one chunk of residues into entries and overwrites on its last argument being zero.
+/// Returns `Ok(false)` when cuBLAS declines a batch.
+pub(super) fn gram_g16(
     ctx: &GpuContext,
-    s_buf: &GpuBuffer<f64>,
-    rows: usize,
-    cols: usize,
+    kernel: &'static str,
+    s: &GpuBuffer<f64>,
+    (blocks, rows, cols): (usize, usize, usize),
     scratch: &mut SpectralScratch,
 ) -> Result<bool> {
+    assert!(s.len() >= 2 * blocks * rows * cols);
     let device = ctx.device();
     let cols_pad = cols.next_multiple_of(4);
-    let slice_c = cols_pad * cols_pad;
-    let k_chunk_max = reserve_gram_g16(ctx, rows, cols, scratch)?;
+    let chunk_max = reserve_gram_g16(ctx, rows, cols, scratch)?;
     let cols_i = require_i32("g16_gram", "cols", cols)?;
     let cols_pad_i = require_i32("g16_gram", "cols_pad", cols_pad)?;
+    let residue_bytes = (OZAKI_16_MOD_COUNT * cols_pad * cols_pad * size_of::<i32>()) as u64;
+    let block_bytes = (rows * cols * size_of::<Complex64>()) as u64;
 
-    let (s_ptr, _s_guard) = s_buf.raw().device_ptr(device.stream()?);
-    let mut row_off = 0usize;
-    let mut chunk_idx = 0usize;
-    while row_off < rows {
-        let k_chunk = (rows - row_off).min(k_chunk_max);
-        // SAFETY: `s_ptr` covers `rows x cols` `Complex64` held live by `_s_guard`, and
-        // `row_off + k_chunk <= rows`; `reserve_gram_g16` sized the scratch for `k_chunk_max`.
-        if !unsafe { gram_g16_chunk_residues(ctx, s_ptr, rows, row_off, k_chunk, cols, scratch) }? {
-            return Ok(false);
-        }
-
-        {
-            let (stream, func) = stream_and_fn(ctx, "spectral_g16_crt_herm")?;
-            let out_s32 = scratch.g16_out_s32.as_ref().unwrap();
-            let exps = scratch.g16_exps_a.as_ref().unwrap();
-            let bad = scratch.bad_flag.as_ref().unwrap();
+    let (s_ptr, _s_guard) = s.raw().device_ptr(device.stream()?);
+    let mut accumulate = 0i32;
+    for b in 0..blocks as u64 {
+        let block_ptr = s_ptr + b * block_bytes;
+        for row_off in (0..rows).step_by(chunk_max) {
+            let k_chunk = (rows - row_off).min(chunk_max);
+            // SAFETY: block `b` lies inside `s`, held live by `_s_guard`, the chunk ends by
+            // `rows`, and the scratch is reserved above.
+            let ok = unsafe {
+                gram_g16_chunk_residues(ctx, block_ptr, rows, row_off, k_chunk, cols, scratch)
+            }?;
+            if !ok {
+                return Ok(false);
+            }
+            let (stream, func) = stream_and_fn(ctx, kernel)?;
             let a_buf = scratch.a_buf.as_mut().unwrap();
-            let (o_ptr, _go) = out_s32.raw().device_ptr(stream);
-            let c_rr = o_ptr;
-            let c_ii = o_ptr + (OZAKI_16_MOD_COUNT as u64) * (slice_c as u64) * 4;
-            let c_ri = o_ptr + ((2 * OZAKI_16_MOD_COUNT) as u64) * (slice_c as u64) * 4;
-            let accum = i32::from(chunk_idx > 0);
-            let total = (cols * cols) as u64;
-            let cfg = linear_cfg(BLOCK_SIZE, grid_for(total, BLOCK_SIZE));
+            let out_s32 = scratch.g16_out_s32.as_ref().unwrap();
+            let (c_rr, _c_guard) = out_s32.raw().device_ptr(stream);
+            let c_ii = c_rr + residue_bytes;
+            let c_ri = c_ii + residue_bytes;
+            let cfg = linear_cfg(BLOCK_SIZE, grid_for((cols * cols) as u64, BLOCK_SIZE));
             let mut builder = stream.launch_builder(&func);
             builder
                 .arg(&c_rr)
@@ -1062,19 +1071,16 @@ fn try_gram_g16_2slice(
                 .arg(&c_ri)
                 .arg(&cols_i)
                 .arg(&cols_pad_i)
-                .arg(exps.raw())
-                .arg(bad.raw())
+                .arg(scratch.g16_exps_a.as_ref().unwrap().raw())
+                .arg(scratch.bad_flag.as_ref().unwrap().raw())
                 .arg(a_buf.raw_mut())
-                .arg(&accum);
-            // SAFETY: `c_rr`, `c_ii`, `c_ri` point into `out_s32` held live by `_go`; `bad` holds
-            // 1 u32; `a_buf` holds `2 * cols * cols` f64s.
-            unsafe { launch_counted(builder, cfg, "spectral_g16_crt_herm", device, 0) }?;
+                .arg(&accumulate);
+            // SAFETY: the residue pointers cover 16 slices each of `out_s32`, held live by
+            // `_c_guard`; `bad_flag` holds 1 u32; the caller sized `a_buf` for `kernel`.
+            unsafe { launch_counted(builder, cfg, kernel, device, 0) }?;
+            accumulate = 1;
         }
-
-        row_off += k_chunk;
-        chunk_idx += 1;
     }
-
     Ok(true)
 }
 

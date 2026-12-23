@@ -11,7 +11,7 @@ use crate::error::{PrismError, Result};
 use crate::gates::Gate;
 use crate::gpu::kernels::spectral::{SpectralScratch, gram_g16_bytes};
 use crate::gpu::kernels::supersite::{
-    Blocks, SlabSource, expand, gram_dd, overlap, recombine, scale_cols,
+    BACKEND, Blocks, SlabSource, expand, gram_dd, overlap, recombine, scale_cols, unavailable,
 };
 use crate::gpu::{GpuBuffer, GpuContext, complex_as_interleaved_mut};
 use crate::pauli::PauliAxis;
@@ -19,8 +19,6 @@ use crate::pauli::PauliAxis;
 use super::dd::{Dd, GramFactor, Mat, RESOLUTION, equilibrate, snap_to_grid, solve_upper};
 use super::tsqr::Op2x2;
 use super::{BYTES_PER_COMPLEX, PatchSite, SuperSiteOptions, ZERO, truncate_spectrum};
-
-const BACKEND: &str = "supersite-gpu";
 
 /// Column norm of a basis change above which its rounding error, amplified by that norm,
 /// leaves one pass short of `1e-13` orthonormality and a second pass runs.
@@ -210,10 +208,9 @@ pub(super) struct GpuSites {
 impl GpuSites {
     pub(super) fn new(ctx: Arc<GpuContext>, patch_sizes: &[usize]) -> Result<Self> {
         if !ctx.device().supports_ozaki_int8() || !crate::gpu::cublas_available() {
-            return Err(PrismError::BackendUnsupported {
-                backend: BACKEND.into(),
-                operation: "bond compression needs cuBLAS and an INT8 tensor-core device".into(),
-            });
+            return Err(unavailable(
+                "bond compression needs cuBLAS and an INT8 tensor-core device",
+            ));
         }
         if let Some(p) = patch_sizes.iter().position(|&b| b < 2) {
             return Err(PrismError::InvalidParameter {
@@ -249,16 +246,11 @@ impl GpuSites {
 
     fn require_intact(&self) -> Result<()> {
         if self.broken {
-            return Err(PrismError::BackendUnsupported {
-                backend: BACKEND.into(),
-                operation: "using a state after a device failure inside a gate".into(),
-            });
+            return Err(unavailable(
+                "using a state after a device failure inside a gate",
+            ));
         }
         Ok(())
-    }
-
-    pub(super) fn resting_bytes(&self) -> usize {
-        self.sites.iter().map(GpuSite::bytes).sum()
     }
 
     pub(super) fn site_bytes(&self, p: usize) -> usize {
@@ -486,15 +478,15 @@ impl GpuSites {
         let n = lo.chi_r;
         debug_assert_eq!(n, hi.chi_l);
 
-        let mut factor = |amps: &GpuBuffer<f64>, shape: Blocks| -> Result<(Mat, Vec<f64>)> {
+        let mut factor = |amps: &GpuBuffer<f64>, shape: Blocks| -> Result<Mat> {
             let mut g = self.ws.gram(&self.ctx, amps, shape)?;
             let scale = equilibrate(&mut g);
             let mut y = GramFactor::new(g).y;
             y.scale_cols(&reciprocals(&scale));
-            Ok((y, scale))
+            Ok(y)
         };
-        let (y_l, _) = factor(&lo.amps, lo.by_right())?;
-        let (y_r, hi_scale) = factor(&hi.amps, hi.by_left())?;
+        let y_l = factor(&lo.amps, lo.by_right())?;
+        let y_r = factor(&hi.amps, hi.by_left())?;
         let (y_lt, y_rt) = (y_l.transpose(), y_r.transpose());
 
         let center = y_l.mul(&y_rt).to_c64();
@@ -507,10 +499,7 @@ impl GpuSites {
             .take_while(|&&s| s > RESOLUTION * svd.s[0])
             .count();
         let Some((keep, discarded)) = truncate_spectrum(&svd.s, resolved, options) else {
-            return Err(PrismError::BackendUnsupported {
-                backend: BACKEND.into(),
-                operation: "compressing a super-site bond of zero weight".into(),
-            });
+            return Err(unavailable("compressing a super-site bond of zero weight"));
         };
 
         let mut conj_u = Mat::zeros(rows, keep);
@@ -532,17 +521,6 @@ impl GpuSites {
         }
         let mut lo_basis = y_rt.mul(&v);
 
-        if is_graded(&hi_scale) {
-            hi_basis.scale_rows(&reciprocals(&hi_scale));
-            let shape = hi.by_left();
-            scale_cols(
-                &self.ctx,
-                &mut hi.amps,
-                shape,
-                &hi_scale,
-                &mut self.ws.scratch,
-            )?;
-        }
         let shape = hi.by_left();
         self.ws
             .change_basis(&self.ctx, &mut hi.amps, shape, &mut hi_basis)?;

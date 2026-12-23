@@ -1,22 +1,13 @@
-use std::time::{Duration, Instant};
-
-use rand::{RngExt, SeedableRng};
-use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 
 use super::*;
 use crate::circuit::Circuit;
 use crate::engines::supersite::SuperSiteState;
 use crate::engines::supersite::dd::Cdd;
+use crate::engines::supersite::tests::{decaying_columns, random_tall};
 use crate::engines::supersite::tsqr::tsqr_tall_skinny;
 use crate::gpu::complex_as_interleaved;
-
-fn random_tall(rows: usize, cols: usize, seed: u64) -> Vec<Complex64> {
-    let mut rng = ChaCha8Rng::seed_from_u64(seed);
-    (0..rows * cols)
-        .map(|_| Complex64::new(rng.random_range(-1.0..1.0), rng.random_range(-1.0..1.0)))
-        .collect()
-}
+use crate::test_support::gpu_context_or_skip;
 
 /// Column-major `a (m x k) * b (k x n)`.
 fn matmul(a: &[Complex64], b: &[Complex64], m: usize, k: usize) -> Vec<Complex64> {
@@ -36,11 +27,7 @@ fn matmul(a: &[Complex64], b: &[Complex64], m: usize, k: usize) -> Vec<Complex64
 /// `U S V^H` with `n` singular values spaced evenly in exponent over `1e-1..1e-14` and dense
 /// `V`, or `V = I` when `graded`.
 fn ill_conditioned(rows: usize, n: usize, graded: bool) -> Vec<Complex64> {
-    let mut u = tsqr_tall_skinny(&random_tall(rows, n, 42), rows, n).q;
-    for (c, col) in u.chunks_exact_mut(rows).enumerate() {
-        let s = 10f64.powf(-1.0 - 13.0 * c as f64 / (n - 1) as f64);
-        col.iter_mut().for_each(|z| *z *= s);
-    }
+    let u = decaying_columns(rows, n);
     if graded {
         return u;
     }
@@ -76,19 +63,15 @@ struct DeviceQr {
 }
 
 impl DeviceQr {
-    fn new() -> Self {
+    fn new(ctx: Arc<GpuContext>) -> Self {
         Self {
-            ctx: GpuContext::new(0).unwrap(),
+            ctx,
             ws: Workspace::default(),
         }
     }
 
-    /// Factor `a`, returning `Q`, column-major `R`, its rank, and the device milliseconds.
-    fn run(
-        &mut self,
-        a: &[Complex64],
-        rows: usize,
-    ) -> (Vec<Complex64>, Vec<Complex64>, usize, f64) {
+    /// Factor `a`, returning `Q`, column-major `R` and its rank.
+    fn run(&mut self, a: &[Complex64], rows: usize) -> (Vec<Complex64>, Vec<Complex64>, usize) {
         let shape = Blocks {
             blocks: 1,
             rows,
@@ -96,15 +79,11 @@ impl DeviceQr {
         };
         let device = self.ctx.device();
         let mut buf = GpuBuffer::from_host(device, complex_as_interleaved(a)).unwrap();
-        self.ctx.synchronize().unwrap();
-        let start = Instant::now();
         let r = self.ws.orthonormalize(&self.ctx, &mut buf, shape).unwrap();
-        self.ctx.synchronize().unwrap();
-        let millis = start.elapsed().as_secs_f64() * 1e3;
         let mut q = vec![ZERO; rows * r.rows];
         buf.copy_prefix_to_host(device, complex_as_interleaved_mut(&mut q))
             .unwrap();
-        (q, r.to_c64(), r.rows, millis)
+        (q, r.to_c64(), r.rows)
     }
 }
 
@@ -116,11 +95,14 @@ fn relative_residual(a: &[Complex64], qr: &[Complex64]) -> f64 {
 
 #[test]
 fn device_qr_keeps_fourteen_decades() {
-    let mut qr = DeviceQr::new();
+    let Some(ctx) = gpu_context_or_skip() else {
+        return;
+    };
+    let mut qr = DeviceQr::new(ctx);
     let (rows, n) = (1 << 14, 14);
     for graded in [true, false] {
         let a = ill_conditioned(rows, n, graded);
-        let (q, r, rank, _) = qr.run(&a, rows);
+        let (q, r, rank) = qr.run(&a, rows);
         assert_eq!(rank, n, "graded={graded}");
         let orth = orthogonality(&q, rows);
         assert!(orth < 1e-13, "graded={graded}: orthogonality {orth:.3e}");
@@ -139,14 +121,17 @@ fn device_qr_keeps_fourteen_decades() {
 
 #[test]
 fn device_qr_drops_dependent_columns() {
-    let mut qr = DeviceQr::new();
+    let Some(ctx) = gpu_context_or_skip() else {
+        return;
+    };
+    let mut qr = DeviceQr::new(ctx);
     let (rows, n) = (1 << 12, 9);
     let mut a = random_tall(rows, n, 42);
     for r in 0..rows {
         a[4 * rows + r] = a[rows + r] - a[2 * rows + r];
         a[7 * rows + r] = ZERO;
     }
-    let (q, r, rank, _) = qr.run(&a, rows);
+    let (q, r, rank) = qr.run(&a, rows);
     assert_eq!(rank, 7);
     assert!(orthogonality(&q, rows) < 1e-13);
     assert!(relative_residual(&a, &matmul(&q, &r, rows, rank)) < 1e-15);
@@ -154,7 +139,9 @@ fn device_qr_drops_dependent_columns() {
 
 #[test]
 fn gram_covers_every_row_and_column_count() {
-    let ctx = GpuContext::new(0).unwrap();
+    let Some(ctx) = gpu_context_or_skip() else {
+        return;
+    };
     let mut ws = Workspace::default();
     let mut shapes = vec![(1, 32772, 36), (3, 20, 68)];
     for rows in [4, 8, 12, 40, 100] {
@@ -183,7 +170,9 @@ fn gram_covers_every_row_and_column_count() {
 
 #[test]
 fn weak_schmidt_vectors_are_orthonormal_up_to_their_weight() {
-    let ctx = GpuContext::new(0).unwrap();
+    let Some(ctx) = gpu_context_or_skip() else {
+        return;
+    };
     let options = SuperSiteOptions::default().with_svd_epsilon(0.0);
     for angle in [1e-2, 1e-6, 1e-12] {
         let mut state = SuperSiteState::new_with_gpu(&[6, 6], options, ctx.clone()).unwrap();
@@ -213,44 +202,5 @@ fn weak_schmidt_vectors_are_orthonormal_up_to_their_weight() {
             let off = (gram - f64::from(u8::from(i == j))).norm() * weight(i) * weight(j);
             assert!(off < 1e-14, "{angle:e} ({i},{j}): {off:.3e}");
         }
-    }
-}
-
-#[test]
-#[ignore = "times the device QR against the host path; needs an idle machine"]
-fn device_qr_timing() {
-    let mut qr = DeviceQr::new();
-    let rows = 1 << 20;
-    let summary = |name: &str, mut ms: Vec<f64>| {
-        println!("{name} ms in order: {ms:.1?}");
-        ms.sort_by(f64::total_cmp);
-        let (lo, mid, hi) = (ms[0], ms[ms.len() / 2], ms[ms.len() - 1]);
-        println!("{name}: min {lo:.2} median {mid:.2} max {hi:.2} ms");
-    };
-    for (name, n, a) in [
-        ("random", 32, random_tall(rows, 32, 42)),
-        ("1e-1..1e-14 dense", 32, ill_conditioned(rows, 32, false)),
-        ("1e-1..1e-14 dense", 14, ill_conditioned(rows, 14, false)),
-    ] {
-        let host = tsqr_tall_skinny(&a, rows, n);
-        let host_ms = (0..9).map(|_| {
-            let start = Instant::now();
-            std::hint::black_box(tsqr_tall_skinny(&a, rows, n));
-            start.elapsed().as_secs_f64() * 1e3
-        });
-        summary(&format!("{name} x{n} host"), host_ms.collect());
-        let (q, _, rank, _) = qr.run(&a, rows);
-        let device_ms = (0..40).map(|_| qr.run(&a, rows).3).collect();
-        summary(&format!("{name} x{n} device"), device_ms);
-        for idle in [5, 10, 20] {
-            std::thread::sleep(Duration::from_secs(idle));
-            let ms: Vec<f64> = (0..5).map(|_| qr.run(&a, rows).3).collect();
-            println!("{name} x{n} device after {idle} s idle: {ms:.1?} ms");
-        }
-
-        let (h, d) = (orthogonality(&host.q, rows), orthogonality(&q, rows));
-        println!("{name} x{n} ||Q^H Q - I||_F: host {h:.3e}, device {d:.3e}");
-        assert_eq!((host.rank, rank), (n, n));
-        assert!(d < 1e-13);
     }
 }

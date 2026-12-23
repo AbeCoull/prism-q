@@ -8,19 +8,17 @@ use crate::error::{PrismError, Result};
 use crate::gpu::cublas::CublasOp;
 use crate::gpu::{GpuBuffer, GpuContext, complex_as_interleaved, complex_as_interleaved_mut};
 
-use super::spectral::{
-    SpectralScratch, gram_g16_chunk_residues, launch_recomb_oz15, pack_recomb_oz15,
-    reserve_gram_g16,
-};
+use super::spectral::{SpectralScratch, gram_g16, launch_recomb_oz15, pack_recomb_oz15};
 use super::{
-    ensure_capacity, grid_for, grid_y_tiles, launch_counted, linear_cfg, require_i32, require_u32,
+    ensure_capacity, grid_for, grid_y_tiles, launch_counted, require_i32, require_u32,
     stream_and_fn,
 };
 
 pub(crate) const KERNEL_SOURCE: &str = include_str!("supersite.cu");
 
+pub(crate) const BACKEND: &str = "supersite-gpu";
+
 const BLOCK_SIZE: u32 = 256;
-const G16_MOD_COUNT: usize = 16;
 /// Largest `k` the INT8 recombination tables hold.
 const OZAKI_MAX_K: usize = 128;
 /// Below this `k * n` the padded `32 x 16` INT8 tile costs more than native FP64.
@@ -44,16 +42,16 @@ impl Blocks {
     }
 }
 
-fn unavailable(operation: &str) -> PrismError {
+pub(crate) fn unavailable(operation: &str) -> PrismError {
     PrismError::BackendUnsupported {
-        backend: "supersite-gpu".into(),
+        backend: BACKEND.into(),
         operation: operation.into(),
     }
 }
 
 /// Accumulate `sum_b S_b^H S_b` into `out` as column-major `(re_hi, re_lo, im_hi, im_lo)`
 /// quadruples. Each chunk is exact for entries rounded to 53 bits below its column maximum,
-/// so the relative error of the sum is about `2^-104`.
+/// so the relative error of the sum is at most about `2^-96`.
 pub(crate) fn gram_dd(
     ctx: &GpuContext,
     s: &GpuBuffer<f64>,
@@ -62,55 +60,11 @@ pub(crate) fn gram_dd(
     out: &mut Vec<f64>,
 ) -> Result<()> {
     let device = ctx.device();
-    let cols = shape.cols;
-    let cols_pad = cols.next_multiple_of(4);
-    let g_len = 4 * cols * cols;
-    assert!(s.len() >= 2 * shape.amps());
-    ensure_capacity(&mut scratch.a_buf, device, g_len)?.zero_prefix(device, g_len)?;
-    let chunk_max = reserve_gram_g16(ctx, shape.rows, cols, scratch)?;
-    let cols_i = require_i32("supersite_gram", "cols", cols)?;
-    let cols_pad_i = require_i32("supersite_gram", "cols_pad", cols_pad)?;
-    let slice_bytes = (G16_MOD_COUNT * cols_pad * cols_pad * size_of::<i32>()) as u64;
-
-    let stream = device.stream()?;
-    let (s_ptr, _s_guard) = s.raw().device_ptr(stream);
-    for b in 0..shape.blocks {
-        let block_ptr = s_ptr + b as u64 * shape.block_bytes();
-        for row_off in (0..shape.rows).step_by(chunk_max) {
-            let k_chunk = (shape.rows - row_off).min(chunk_max);
-            // SAFETY: block `b` lies inside `s`, held live by `_s_guard`, and the scratch is
-            // reserved above.
-            let ok = unsafe {
-                gram_g16_chunk_residues(ctx, block_ptr, shape.rows, row_off, k_chunk, cols, scratch)
-            }?;
-            if !ok {
-                return Err(unavailable("cuBLAS declined the INT8 Gram batch"));
-            }
-            let (stream, func) = stream_and_fn(ctx, "supersite_gram_crt_dd")?;
-            let g_buf = scratch.a_buf.as_mut().unwrap();
-            let (c_rr, _c_guard) = scratch
-                .g16_out_s32
-                .as_ref()
-                .unwrap()
-                .raw()
-                .device_ptr(stream);
-            let c_ii = c_rr + slice_bytes;
-            let c_ri = c_ii + slice_bytes;
-            let mut builder = stream.launch_builder(&func);
-            builder
-                .arg(&c_rr)
-                .arg(&c_ii)
-                .arg(&c_ri)
-                .arg(&cols_i)
-                .arg(&cols_pad_i)
-                .arg(scratch.g16_exps_a.as_ref().unwrap().raw())
-                .arg(scratch.bad_flag.as_ref().unwrap().raw())
-                .arg(g_buf.raw_mut());
-            let cfg = linear_cfg(BLOCK_SIZE, grid_for((cols * cols) as u64, BLOCK_SIZE));
-            // SAFETY: the three residue pointers cover 16 slices each of `g16_out_s32`, held
-            // live by `_c_guard`; `g_buf` holds `4 * cols^2` f64s.
-            unsafe { launch_counted(builder, cfg, "supersite_gram_crt_dd", device, 0) }?;
-        }
+    let g_len = 4 * shape.cols * shape.cols;
+    ensure_capacity(&mut scratch.a_buf, device, g_len)?;
+    let dims = (shape.blocks, shape.rows, shape.cols);
+    if !gram_g16(ctx, "supersite_gram_crt_dd", s, dims, scratch)? {
+        return Err(unavailable("cuBLAS declined the INT8 Gram batch"));
     }
     out.resize(g_len, 0.0);
     scratch
@@ -274,16 +228,11 @@ pub(crate) fn expand(
         assert!(slab < 0 || (slab as usize + 1) * slab_len <= src.len());
         picks.extend([slab, op]);
     }
-    let flat: Vec<f64> = ops
-        .iter()
-        .flatten()
-        .flatten()
-        .flat_map(|z| [z.re, z.im])
-        .collect();
+    let flat = complex_as_interleaved(ops.as_flattened().as_flattened());
     let map_buf = ensure_capacity(&mut scratch.masks_y, device, picks.len())?;
     map_buf.copy_prefix_from_host(device, &picks)?;
     let ops_buf = ensure_capacity(&mut scratch.coeffs, device, flat.len())?;
-    ops_buf.copy_prefix_from_host(device, &flat)?;
+    ops_buf.copy_prefix_from_host(device, flat)?;
 
     let (stream, func) = stream_and_fn(ctx, "supersite_expand")?;
     let q_i = qubit as i32;

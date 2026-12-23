@@ -130,27 +130,30 @@ fn supersite_exact_parity_three_patches_with_long_range_link() {
     assert!((ss_exp - sv_exp).abs() < 1e-12);
 }
 
+pub(super) fn random_tall(rows: usize, cols: usize, seed: u64) -> Vec<Complex64> {
+    let mut rng = ChaCha8Rng::seed_from_u64(seed);
+    (0..rows * cols)
+        .map(|_| Complex64::new(rng.random_range(-1.0..1.0), rng.random_range(-1.0..1.0)))
+        .collect()
+}
+
+/// Orthogonal columns with norms spaced evenly in exponent over `1e-1..1e-14`.
+pub(super) fn decaying_columns(rows: usize, n: usize) -> Vec<Complex64> {
+    let mut u = tsqr_tall_skinny(&random_tall(rows, n, 42), rows, n).q;
+    for (c, col) in u.chunks_exact_mut(rows).enumerate() {
+        let s = 10f64.powf(-1.0 - 13.0 * c as f64 / (n - 1) as f64);
+        col.iter_mut().for_each(|z| *z *= s);
+    }
+    u
+}
+
 #[test]
 fn supersite_tsqr_preserves_ill_conditioned_spectrum() {
     // Steeply decaying singular values 10^-1 .. 10^-14 where Gram EVD floors at ~1e-8.
     let rows = 16384usize;
     let cols = 14usize;
-    let mut rng = ChaCha8Rng::seed_from_u64(42);
-    let mut u_raw = vec![ZERO; rows * cols];
-    for v in &mut u_raw {
-        *v = Complex64::new(rng.random_range(-1.0..1.0), rng.random_range(-1.0..1.0));
-    }
-    let u = tsqr_tall_skinny(&u_raw, rows, cols).q;
-
-    let mut a = vec![ZERO; rows * cols];
-    let mut expected_s = Vec::with_capacity(cols);
-    for c in 0..cols {
-        let sigma = 10f64.powi(-(c as i32 + 1));
-        expected_s.push(sigma);
-        for r in 0..rows {
-            a[c * rows + r] = u[c * rows + r] * sigma;
-        }
-    }
+    let expected_s: Vec<f64> = (0..cols).map(|c| 10f64.powi(-(c as i32 + 1))).collect();
+    let a = decaying_columns(rows, cols);
 
     let qr = tsqr_tall_skinny(&a, rows, cols);
     let mut r_col = vec![ZERO; qr.rank * cols];

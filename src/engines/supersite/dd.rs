@@ -133,6 +133,15 @@ impl Cdd {
         }
     }
 
+    /// Multiply by a power of two.
+    #[inline(always)]
+    fn scale_exact(&mut self, f: f64) {
+        for d in [&mut self.re, &mut self.im] {
+            d.hi *= f;
+            d.lo *= f;
+        }
+    }
+
     #[inline(always)]
     pub(super) fn scale(self, s: Dd) -> Self {
         Self {
@@ -271,10 +280,7 @@ impl Mat {
     pub(super) fn scale_rows(&mut self, scale: &[f64]) {
         for col in self.data.chunks_exact_mut(self.rows) {
             for (z, &f) in col.iter_mut().zip(scale) {
-                for d in [&mut z.re, &mut z.im] {
-                    d.hi *= f;
-                    d.lo *= f;
-                }
+                z.scale_exact(f);
             }
         }
     }
@@ -283,10 +289,7 @@ impl Mat {
     pub(super) fn scale_cols(&mut self, scale: &[f64]) {
         for (col, &f) in self.data.chunks_exact_mut(self.rows).zip(scale) {
             for z in col {
-                for d in [&mut z.re, &mut z.im] {
-                    d.hi *= f;
-                    d.lo *= f;
-                }
+                z.scale_exact(f);
             }
         }
     }

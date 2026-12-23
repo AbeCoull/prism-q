@@ -550,6 +550,32 @@ extern "C" __global__ void spectral_g16_pack_ri(
     }
 }
 
+// Sum the residues of entry `(row, col)` of `S^H S` into 128-bit fractions of the modulus
+// product, real and imaginary.
+__device__ __forceinline__ void spectral_g16_crt_entry(
+    const int * __restrict__ C_rr,
+    const int * __restrict__ C_ii,
+    const int * __restrict__ C_ri,
+    unsigned long long row,
+    unsigned long long col,
+    unsigned long long pad,
+    unsigned long long &sr_hi,
+    unsigned long long &sr_lo,
+    unsigned long long &si_hi,
+    unsigned long long &si_lo)
+{
+    unsigned long long off_rc = col * pad + row;
+    unsigned long long off_cr = row * pad + col;
+    #pragma unroll
+    for (int s = 0; s < SPECTRAL_G16_MOD_COUNT; ++s) {
+        unsigned long long base = (unsigned long long)s * pad * pad;
+        long long c_re = (long long)C_rr[base + off_rc] + (long long)C_ii[base + off_rc];
+        long long c_im = (long long)C_ri[base + off_rc] - (long long)C_ri[base + off_cr];
+        spectral_g16_crt_accum128(sr_hi, sr_lo, c_re, s);
+        spectral_g16_crt_accum128(si_hi, si_lo, c_im, s);
+    }
+}
+
 extern "C" __global__ void spectral_g16_crt_herm(
     const int * __restrict__ C_rr,
     const int * __restrict__ C_ii,
@@ -581,22 +607,10 @@ extern "C" __global__ void spectral_g16_crt_herm(
         return;
     }
 
-    unsigned long long ucols_pad = (unsigned long long)cols_pad;
-    unsigned long long slice_stride = ucols_pad * ucols_pad;
-    unsigned long long off_rc = col * ucols_pad + row;
-    unsigned long long off_cr = row * ucols_pad + col;
-
     unsigned long long sr_hi = 0ULL, sr_lo = 0ULL;
     unsigned long long si_hi = 0ULL, si_lo = 0ULL;
-
-    #pragma unroll
-    for (int s = 0; s < SPECTRAL_G16_MOD_COUNT; ++s) {
-        unsigned long long base = (unsigned long long)s * slice_stride;
-        long long c_re = (long long)C_rr[base + off_rc] + (long long)C_ii[base + off_rc];
-        long long c_im = (long long)C_ri[base + off_rc] - (long long)C_ri[base + off_cr];
-        spectral_g16_crt_accum128(sr_hi, sr_lo, c_re, s);
-        spectral_g16_crt_accum128(si_hi, si_lo, c_im, s);
-    }
+    spectral_g16_crt_entry(C_rr, C_ii, C_ri, row, col, (unsigned long long)cols_pad,
+                           sr_hi, sr_lo, si_hi, si_lo);
 
     int scale_exp = (er - 1075) + (ec - 1075);
     double re = spectral_g16_crt128_to_double(sr_hi, sr_lo, scale_exp);

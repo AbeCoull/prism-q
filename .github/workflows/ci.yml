@@ -210,7 +210,7 @@ jobs:
           -- -D warnings -D clippy::undocumented_unsafe_blocks
 
       # `fuzz/` is its own workspace, so the commands above never reach it.
-      # Checking its targets catches API drift before the weekly fuzz run.
+      # Checking its targets catches API drift before the next fuzz run.
       - name: Check fuzz targets
         run: cargo check --manifest-path fuzz/Cargo.toml --locked --bins
 

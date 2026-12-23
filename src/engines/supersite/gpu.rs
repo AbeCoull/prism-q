@@ -9,7 +9,7 @@ use crate::circuit::Instruction;
 use crate::engines::spectral_dm::apply_gate_to_buffer;
 use crate::error::{PrismError, Result};
 use crate::gates::Gate;
-use crate::gpu::kernels::spectral::SpectralScratch;
+use crate::gpu::kernels::spectral::{SpectralScratch, gram_g16_bytes};
 use crate::gpu::kernels::supersite::{
     Blocks, SlabSource, expand, gram_dd, overlap, recombine, scale_cols,
 };
@@ -30,7 +30,7 @@ const REORTHOGONALIZE_NORM: f64 = 64.0;
 /// recombination rounds each row relative to its largest entry.
 const GRADED_SPREAD: f64 = 16.0;
 
-/// Room for the residue slices and tables of one bond operation.
+/// Room for the tables of one bond operation, apart from the Gram slices.
 const KERNEL_SCRATCH_BYTES: usize = 256 << 20;
 
 fn is_graded(scale: &[f64]) -> bool {
@@ -375,9 +375,19 @@ impl GpuSites {
             total = total.saturating_add(bytes);
             widest = widest.max(bytes);
         }
+        let gram = (self.sites.iter().enumerate())
+            .map(|(p, site)| {
+                let chi_l = site.chi_l * if lo < p && p <= hi { rank } else { 1 };
+                let chi_r = site.chi_r * if lo <= p && p < hi { rank } else { 1 };
+                gram_g16_bytes(site.dim() * chi_r, chi_l)
+                    .max(gram_g16_bytes(site.dim() * chi_l, chi_r))
+            })
+            .max()
+            .unwrap_or(0);
         let needed = total
             .saturating_add(widest)
-            .saturating_add(KERNEL_SCRATCH_BYTES);
+            .saturating_add(KERNEL_SCRATCH_BYTES)
+            .saturating_add(gram);
         let pooled: usize = self
             .ws
             .free

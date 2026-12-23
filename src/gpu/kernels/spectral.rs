@@ -840,6 +840,24 @@ fn gram_g16_chunk_rows(cols: usize) -> usize {
     }
 }
 
+/// Entries of the INT8 slices and of the INT32 products in the Gram scratch.
+fn gram_g16_lens(rows: usize, cols: usize) -> (usize, usize) {
+    let cols_pad = cols.next_multiple_of(4);
+    let chunk = rows
+        .min(gram_g16_chunk_rows(cols))
+        .next_multiple_of(G16_ROW_ALIGN);
+    (
+        2 * OZAKI_16_MOD_COUNT * chunk * cols_pad,
+        3 * OZAKI_16_MOD_COUNT * cols_pad * cols_pad,
+    )
+}
+
+/// Device bytes [`reserve_gram_g16`] holds for a `rows x cols` slab.
+pub(crate) fn gram_g16_bytes(rows: usize, cols: usize) -> usize {
+    let (slices, products) = gram_g16_lens(rows, cols);
+    slices + (products + cols.next_multiple_of(4)) * size_of::<i32>()
+}
+
 /// Size the INT8 Gram scratch for chunks of `rows` rows, clear `bad_flag`, and return the
 /// longest chunk a caller may pass to [`gram_g16_chunk_residues`].
 pub(super) fn reserve_gram_g16(
@@ -849,23 +867,12 @@ pub(super) fn reserve_gram_g16(
     scratch: &mut SpectralScratch,
 ) -> Result<usize> {
     let device = ctx.device();
-    let cols_pad = cols.next_multiple_of(4);
-    let k_chunk_max = gram_g16_chunk_rows(cols);
-    let slice_s_max = rows.min(k_chunk_max).next_multiple_of(G16_ROW_ALIGN) * cols_pad;
-    let slice_c = cols_pad * cols_pad;
-    let _ = ensure_capacity(
-        &mut scratch.g16_s_int8,
-        device,
-        2 * OZAKI_16_MOD_COUNT * slice_s_max,
-    )?;
-    let _ = ensure_capacity(
-        &mut scratch.g16_out_s32,
-        device,
-        3 * OZAKI_16_MOD_COUNT * slice_c,
-    )?;
-    let _ = ensure_capacity(&mut scratch.g16_exps_a, device, cols_pad)?;
+    let (slices, products) = gram_g16_lens(rows, cols);
+    let _ = ensure_capacity(&mut scratch.g16_s_int8, device, slices)?;
+    let _ = ensure_capacity(&mut scratch.g16_out_s32, device, products)?;
+    let _ = ensure_capacity(&mut scratch.g16_exps_a, device, cols.next_multiple_of(4))?;
     ensure_capacity(&mut scratch.bad_flag, device, 1)?.zero_prefix(device, 1)?;
-    Ok(k_chunk_max)
+    Ok(gram_g16_chunk_rows(cols))
 }
 
 /// Leave the `R^T R`, `I^T I`, and `R^T I` residues of rows `row_off..row_off + k_chunk` in

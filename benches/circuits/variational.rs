@@ -1154,6 +1154,39 @@ fn bench_expectation_causal_cone_prepass(c: &mut Criterion) {
         },
     );
 
+    // `split` rows hold observables whose separate cones are cheaper than their merged
+    // cone; `merged` rows hold observables whose cones overlap too far to separate.
+    let neighbouring_zz = |first: usize, count: usize| -> Vec<Vec<PauliTerm>> {
+        (first..first + count)
+            .map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)])
+            .collect()
+    };
+    let local_xyz = [PauliTerm::z, PauliTerm::x, PauliTerm::y]
+        .into_iter()
+        .flat_map(|axis| [vec![axis(8)], vec![axis(9)]])
+        .collect();
+    for (name, depth, observables) in [
+        ("noisy_dm_split_zz8", 4, neighbouring_zz(4, 8)),
+        ("noisy_dm_split_zz4", 4, neighbouring_zz(6, 4)),
+        ("noisy_dm_merged_zz3", 4, neighbouring_zz(6, 3)),
+        ("noisy_dm_merged_xyz6", 5, local_xyz),
+    ] {
+        let brickwork = circuits::brickwork_circuit(16, depth, SEED);
+        let noise = NoiseModel::uniform_depolarizing(&brickwork, 0.001);
+        group.bench_with_input(BenchmarkId::from_parameter(name), &brickwork, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::DensityMatrix)
+                        .noise(&noise)
+                        .seed(42)
+                        .expectation_values(&observables)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+
     let mut rng = ChaCha8Rng::seed_from_u64(SEED);
     let mut bw20 = Circuit::new(20, 0);
     for layer in 0..12 {

@@ -134,6 +134,66 @@ fn compacted_sv_mps_cost(comp: &CompactedExpectation) -> f64 {
             / thresholds::CAUSAL_CONE_SV_AMPLITUDES_PER_MPS_UNIT
 }
 
+/// Density matrix entry updates of a compacted noisy cone, in units of the Pauli transfer
+/// engine's entry update.
+fn mixture_work(comp: &CompactedExpectation) -> usize {
+    let Some((ref circuit, _)) = comp.subcircuit else {
+        return 0;
+    };
+    let entry_cost = if comp.active_qubits < thresholds::MIN_PTM_CPU_QUBITS {
+        thresholds::DENSE_MIXTURE_ENTRY_COST
+    } else {
+        1
+    };
+    dispatch::statevector_work(circuit.instructions.len(), 2 * comp.active_qubits)
+        .saturating_mul(entry_cost)
+}
+
+/// Split a merged noisy cone into narrower clusters when their summed [`mixture_work`]
+/// undercuts it. Planning reads the merged cone rather than the full circuit, so a request
+/// that stays merged pays for one cone scan per observable at most.
+fn split_mixture_cone(merged: &CompactedExpectation) -> Option<ClusteredExpectationPlan> {
+    let (circuit, noise) = merged.subcircuit.as_ref()?;
+    let merged_work = mixture_work(merged);
+    let planning_work = thresholds::MIXTURE_SPLIT_PLANNING_ENTRIES
+        .saturating_mul(circuit.instructions.len())
+        .saturating_mul(merged.observables.len());
+    if merged.observables.len() < 2 || merged_work < planning_work {
+        return None;
+    }
+    let observables: Vec<Vec<PauliTerm>> = merged
+        .observables
+        .iter()
+        .map(|(_, terms)| terms.clone())
+        .collect();
+    let mut split = plan_clustered_expectations(
+        circuit,
+        noise.as_ref(),
+        &observables,
+        merged.active_qubits - 1,
+        0,
+        true,
+    )?;
+    let split_work = split
+        .clusters
+        .iter()
+        .map(|cluster| mixture_work(&cluster.compacted))
+        .fold(0, usize::saturating_add);
+    if split_work >= merged_work {
+        return None;
+    }
+    for cluster in &mut split.clusters {
+        for (&member, (scale, _)) in cluster
+            .member_indices
+            .iter()
+            .zip(&mut cluster.compacted.observables)
+        {
+            *scale *= merged.observables[member].0;
+        }
+    }
+    Some(split)
+}
+
 pub(super) fn is_prepass_target_marginal_decision(
     decision: &MarginalDecision,
     req: RouteRequest<'_>,
@@ -247,6 +307,9 @@ pub(super) fn try_prepass_expectations_for_mode(
                 comp.active_qubits <= sv_cap
             };
             if comp.active_qubits < n && fits_exact {
+                if has_noise && let Some(split) = split_mixture_cone(comp) {
+                    return Some(PrepassExpectation::Clustered(split));
+                }
                 return single.map(PrepassExpectation::Single);
             }
         }
@@ -449,7 +512,9 @@ fn eval_single_cluster(
 }
 
 /// Evaluate all independent compacted clusters, using Rayon across clusters when individual
-/// clusters stay below the inner statevector parallel threshold.
+/// clusters stay below the inner statevector parallel threshold. Noisy clusters past
+/// [`thresholds::MAX_PARALLEL_MIXTURE_CLUSTER_QUBITS`] run one at a time, which holds one
+/// density matrix at once.
 pub(super) fn execute_clustered_expectations(
     kind: &BackendKind,
     clustered: &ClusteredExpectationPlan,
@@ -466,8 +531,14 @@ pub(super) fn execute_clustered_expectations(
     };
 
     #[cfg(feature = "parallel")]
+    let max_parallel_width = if is_noisy {
+        thresholds::MAX_PARALLEL_MIXTURE_CLUSTER_QUBITS
+    } else {
+        15
+    };
+    #[cfg(feature = "parallel")]
     let per_cluster: Vec<Vec<(usize, f64)>> =
-        if clustered.clusters.len() >= 2 && clustered.max_cluster_width <= 15 {
+        if clustered.clusters.len() >= 2 && clustered.max_cluster_width <= max_parallel_width {
             clustered
                 .clusters
                 .par_iter()
@@ -531,6 +602,135 @@ mod tests {
             c.add_gate(Gate::Ry(0.11 * (q + 1) as f64), &[q]);
         }
         c
+    }
+
+    fn neighbouring_zz(first: usize, count: usize) -> Vec<Vec<PauliTerm>> {
+        (first..first + count)
+            .map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)])
+            .collect()
+    }
+
+    fn mixture_prepass(
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        observables: &[Vec<PauliTerm>],
+    ) -> PrepassExpectation {
+        let limits = ResolvedLimits::resolve(Some(&Limits::new().max_density_matrix_qubits(14)));
+        let req = RouteRequest {
+            circuit,
+            kind: &BackendKind::DensityMatrix,
+            noise_model: Some(noise),
+            shadow_noise: None,
+            initial_state: None,
+            limits: &limits,
+            raw_limits: None,
+        };
+        try_prepass_expectations(req, observables, false).expect("noisy cone must compact")
+    }
+
+    #[test]
+    fn noisy_neighbouring_observables_split_only_when_cheaper() {
+        let c = crate::circuits::brickwork_circuit(16, 4, 0xDEAD_BEEF);
+        let noise = NoiseModel::uniform_depolarizing(&c, 0.001);
+
+        let wide = neighbouring_zz(4, 8);
+        let merged = compact_expectation_query(&c, Some(&noise), &wide, true).unwrap();
+        assert_eq!(merged.active_qubits, 14);
+        let PrepassExpectation::Clustered(split) = mixture_prepass(&c, &noise, &wide) else {
+            panic!("a 14 qubit merged cone must split into 8 qubit cones");
+        };
+        assert!(
+            split
+                .clusters
+                .iter()
+                .all(|cluster| cluster.compacted.active_qubits <= 8)
+        );
+        let split_work: usize = split
+            .clusters
+            .iter()
+            .map(|cluster| mixture_work(&cluster.compacted))
+            .sum();
+        assert!(split_work < mixture_work(&merged));
+
+        // One observable already spans the merged cone.
+        let shared = neighbouring_zz(6, 2);
+        let PrepassExpectation::Single(kept) = mixture_prepass(&c, &noise, &shared) else {
+            panic!("observables sharing one cone must stay merged");
+        };
+        assert_eq!(kept.active_qubits, 8);
+
+        // Cones of 7 and 3 qubits hold a quarter of the merged 8 qubit cone's entries, but
+        // run on the dense engine.
+        let mut ladder = Circuit::new(10, 0);
+        for q in 0..8 {
+            ladder.add_gate(Gate::Ry(0.3 + 0.1 * q as f64), &[q]);
+        }
+        for q in 1..6 {
+            ladder.add_gate(Gate::Cx, &[q, q + 1]);
+        }
+        for q in [6, 7] {
+            ladder.add_gate(Gate::Ry(0.4), &[q]);
+        }
+        ladder.add_gate(Gate::Cx, &[6, 7]);
+        ladder.add_gate(Gate::Ry(0.2), &[6]);
+        ladder.add_gate(Gate::Ry(0.2), &[7]);
+        ladder.add_gate(Gate::Cx, &[0, 1]);
+        ladder.add_gate(Gate::Ry(0.5), &[0]);
+        ladder.add_gate(Gate::Ry(0.5), &[1]);
+        let ladder_noise = NoiseModel::uniform_depolarizing(&ladder, 0.01);
+        let ends = vec![vec![PauliTerm::z(0)], vec![PauliTerm::z(7)]];
+        let single = compact_expectation_query(&ladder, Some(&ladder_noise), &ends, true).unwrap();
+        assert_eq!(single.active_qubits, 8);
+        let (sub, sub_noise) = single.subcircuit.as_ref().unwrap();
+        let sub_obs: Vec<_> = single.observables.iter().map(|(_, t)| t.clone()).collect();
+        let forced =
+            plan_clustered_expectations(sub, sub_noise.as_ref(), &sub_obs, 7, 0, true).unwrap();
+        let widths: Vec<usize> = forced
+            .clusters
+            .iter()
+            .map(|cluster| cluster.compacted.active_qubits)
+            .collect();
+        assert_eq!(widths, [7, 3]);
+        assert!(matches!(
+            mixture_prepass(&ladder, &ladder_noise, &ends),
+            PrepassExpectation::Single(_)
+        ));
+    }
+
+    #[test]
+    fn split_noisy_cones_match_full_density_matrix() {
+        let n = 11;
+        let c = crate::circuits::brickwork_circuit(n, 2, 0xDEAD_BEEF);
+        let mut observables = neighbouring_zz(0, 8);
+        observables.push(vec![PauliTerm::x(4)]);
+        for noise in [
+            NoiseModel::uniform_depolarizing(&c, 0.02),
+            NoiseModel::with_amplitude_damping(&c, 0.03),
+        ] {
+            assert!(matches!(
+                mixture_prepass(&c, &noise, &observables),
+                PrepassExpectation::Clustered(_)
+            ));
+            let got = simulate(&c)
+                .backend(BackendKind::DensityMatrix)
+                .noise(&noise)
+                .seed(42)
+                .expectation_values(&observables)
+                .unwrap();
+            let want = noise::dm_expectation_values(
+                &BackendKind::DensityMatrix,
+                &c,
+                &observables,
+                Some(&noise),
+                None,
+                42,
+                &ResolvedLimits::process_default(),
+            )
+            .unwrap();
+            for (g, w) in got.iter().zip(&want) {
+                assert!((g - w).abs() < 1e-13, "{g} vs {w}");
+            }
+        }
     }
 
     #[test]

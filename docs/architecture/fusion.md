@@ -155,6 +155,8 @@ queries can shrink the circuit through two exact prepasses in `src/circuit/prepa
   two or more observables, `plan_clustered_expectations` probes observables near the
   middle and start of the register first to abort quickly on full cone circuits, then
   merges overlapping cones into independent clusters guarded by a state size cost check.
+  A noisy density matrix request whose merged cone fits the cap is split into clusters
+  when their summed gate count times `4^k` is lower than that of the merged cone.
 
 Both prepasses require circuits containing only unitary gates, barriers, and resets (on
 routes that evolve resets as channels), with no explicit `initial_state`, measurements,

@@ -1,5 +1,6 @@
 //! Qubit order an [`MpsBackend`] chain starts in.
 
+use std::ops::Range;
 use std::sync::Arc;
 
 use num_complex::Complex64;
@@ -8,6 +9,26 @@ use super::{MpsBackend, ONE, ZERO};
 use crate::circuit::Instruction;
 use crate::circuit::reorder::{LinearOrder1d, recover_1d_order};
 use crate::gates::{Gate, cu_matrix_4x4};
+
+/// Multiply the bond bound of every cut in `cuts` by a gate's operator Schmidt `rank`, up
+/// to the full rank of the cut, and return the widest. `None` once one passes `cap`.
+pub(crate) fn grow_bond_bounds(
+    bonds: &mut [usize],
+    cuts: Range<usize>,
+    rank: usize,
+    cap: usize,
+) -> Option<usize> {
+    let sites = bonds.len() + 1;
+    let mut widest = 1;
+    for cut in cuts {
+        let full = crate::limits::checked_pow2((cut + 1).min(sites - cut - 1));
+        bonds[cut] = bonds[cut]
+            .saturating_mul(rank)
+            .min(full.unwrap_or(usize::MAX));
+        widest = widest.max(bonds[cut]);
+    }
+    (widest <= cap).then_some(widest)
+}
 
 /// Pivot magnitude, relative to the largest entry, below which an operator Schmidt value
 /// counts as zero.
@@ -85,19 +106,20 @@ impl MpsBackend {
     /// layout stays within the bond cap. `false` when a gate would be routed or is wider
     /// than two qubits.
     pub(super) fn dense_path_fits_cap(&self, instructions: &[Instruction]) -> bool {
-        let n = self.num_qubits;
-        let mut bonds = vec![1usize; n.saturating_sub(1)];
+        let mut bonds = vec![1usize; self.num_qubits.saturating_sub(1)];
         let mut push = |q0: usize, q1: usize, mat: &[[Complex64; 4]; 4]| {
             let (s0, s1) = (self.site_for_logical(q0), self.site_for_logical(q1));
             if s0.abs_diff(s1) != 1 {
                 return false;
             }
-            let cut = s0.min(s1);
-            let full = crate::limits::checked_pow2((cut + 1).min(n - cut - 1));
-            bonds[cut] = bonds[cut]
-                .saturating_mul(operator_schmidt_rank(mat))
-                .min(full.unwrap_or(usize::MAX));
-            bonds[cut] <= self.max_bond_dim
+            let cuts = s0.min(s1)..s0.max(s1);
+            grow_bond_bounds(
+                &mut bonds,
+                cuts,
+                operator_schmidt_rank(mat),
+                self.max_bond_dim,
+            )
+            .is_some()
         };
         instructions.iter().all(|instruction| {
             let Instruction::Gate { gate, targets } = instruction else {

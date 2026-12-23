@@ -522,16 +522,10 @@ pub(in crate::sim) fn execute_noisy_shots(
         }
         NoisyRoute::Trajectory(plan) => plan,
     };
-    if let Some(strict) = dispatch::low_bond_trial_limits(&kind, &plan, circuit.num_qubits, limits)
-    {
-        let trial = run_noisy_plan(&plan, circuit, noise_model, num_shots, seed, &strict);
-        if trial.is_ok() {
-            return trial;
-        }
-        let dense = dispatch::low_bond_fallback();
-        return run_noisy_plan(&dense, circuit, noise_model, num_shots, seed, limits);
-    }
-    run_noisy_plan(&plan, circuit, noise_model, num_shots, seed, limits)
+    let run = |plan: &BackendPlan, limits: &ResolvedLimits| {
+        run_noisy_plan(plan, circuit, noise_model, num_shots, seed, limits)
+    };
+    dispatch::with_low_bond_fallback(&kind, &plan, circuit.num_qubits, limits, run)
 }
 
 fn run_noisy_plan(

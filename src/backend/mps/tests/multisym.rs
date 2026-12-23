@@ -545,6 +545,16 @@ fn multisym_truncated_16q_discarded_and_fidelity_bound_parity_vs_dense() {
     }
 }
 
+/// Smallest power of two the dense path of `circuit` stays within.
+fn dense_path_cap(circuit: &Circuit) -> usize {
+    let mut probe = MpsBackend::new(1, 1);
+    probe.init(circuit.num_qubits, 0).unwrap();
+    while !probe.dense_path_fits_cap(&circuit.instructions) {
+        probe.max_bond_dim *= 2;
+    }
+    probe.max_bond_dim
+}
+
 #[test]
 fn symmetric_prefixes_stay_exact_at_the_dense_path_bond() {
     let n = 9;
@@ -570,12 +580,7 @@ fn symmetric_prefixes_stay_exact_at_the_dense_path_bond() {
             };
             c.add_gate(gate, &[q, q + 1]);
         }
-        let mut probe = MpsBackend::new(1, 1);
-        probe.init(n, 0).unwrap();
-        while !probe.dense_path_fits_cap(&c.instructions) {
-            probe.max_bond_dim *= 2;
-        }
-        let cap = probe.max_bond_dim;
+        let cap = dense_path_cap(&c);
         capped += usize::from(cap < 1 << (n / 2));
 
         let mut mps = MpsBackend::new(1, cap);
@@ -608,16 +613,9 @@ fn symmetric_prefix_fallback_leaves_no_trace_of_the_abandoned_run() {
             let q = rng.random_range(0..n - 1);
             c.add_gate(Gate::Rzz(rng.random_range(0.2..2.5)), &[q, q + 1]);
         }
-        let mut dense = MpsBackend::new(1, 64);
+        let cap = dense_path_cap(&c);
+        let mut dense = MpsBackend::new(1, cap);
         dense.init(n, 0).unwrap();
-        while dense.max_bond_dim > 1 {
-            dense.max_bond_dim /= 2;
-            if !dense.dense_path_fits_cap(&c.instructions) {
-                dense.max_bond_dim *= 2;
-                break;
-            }
-        }
-        let cap = dense.max_bond_dim;
         dense.fresh_zero = false;
         dense.apply_instructions(&c.instructions).unwrap();
 

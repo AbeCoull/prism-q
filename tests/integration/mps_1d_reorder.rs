@@ -213,6 +213,29 @@ fn low_bond_noise() -> [(usize, NoiseChannel); 2] {
     ]
 }
 
+const LIGHT_PAULI: NoiseChannel = NoiseChannel::Pauli {
+    px: 0.0005,
+    py: 0.0005,
+    pz: 0.0,
+};
+
+/// `circuit` with qubit `perm[bit]` measured into each `bit`.
+fn measured_in(circuit: &Circuit, perm: &[usize]) -> Circuit {
+    let mut measured = circuit.clone();
+    measured.num_classical_bits = perm.len();
+    for (bit, &q) in perm.iter().enumerate() {
+        measured.add_measure(q, bit);
+    }
+    measured
+}
+
+fn z_means(shots: &[Vec<bool>], bits: usize) -> Vec<f64> {
+    let ones = |bit: usize| shots.iter().filter(|shot| shot[bit]).count();
+    (0..bits)
+        .map(|bit| 1.0 - 2.0 * ones(bit) as f64 / shots.len() as f64)
+        .collect()
+}
+
 fn chain_observables(perm: &[usize]) -> Vec<Vec<PauliTerm>> {
     let z = perm.iter().map(|&q| vec![PauliTerm::z(q)]);
     let zz = perm
@@ -276,11 +299,7 @@ fn auto_noisy_shots_on_a_permuted_chain_match_the_exact_mixture() {
                 .expectation_values(&chain_observables(&native_order)[..2 * n - 1])
                 .unwrap();
             for per_shot in [false, true] {
-                let mut measured = shuffled.clone();
-                measured.num_classical_bits = n;
-                for (bit, &q) in perm.iter().enumerate() {
-                    measured.add_measure(q, bit);
-                }
+                let mut measured = measured_in(&shuffled, &perm);
                 if per_shot {
                     measured.add_reset(perm[0]);
                 }
@@ -447,21 +466,12 @@ fn auto_exact_shots_on_a_permuted_charge_conserving_chain_match_the_statevector(
             .seed(SEED)
             .expectation_values(&chain_observables(&perm)[..n])
             .unwrap();
-        let mut measured = circuit;
-        measured.num_classical_bits = n;
-        for (bit, &q) in perm.iter().enumerate() {
-            measured.add_measure(q, bit);
-        }
+        let measured = measured_in(&circuit, &perm);
         let plan = simulate(&measured).plan(Query::Shots(SHOTS)).unwrap();
         assert_eq!(plan.backend, ResolvedBackend::Mps);
         assert_eq!(plan.exactness, prism_q::PlannedExactness::Exact);
         let shots = simulate(&measured).seed(SEED).shots(SHOTS).unwrap();
-        let seen: Vec<f64> = (0..n)
-            .map(|bit| {
-                let ones = shots.shots.iter().filter(|shot| shot[bit]).count();
-                1.0 - 2.0 * ones as f64 / SHOTS as f64
-            })
-            .collect();
+        let seen = z_means(&shots.shots, n);
         let error = max_error(&seen, &exact);
         assert!(
             error < 5.0 / (SHOTS as f64).sqrt(),
@@ -540,20 +550,11 @@ fn auto_exact_shots_on_a_mixed_parity_chain_match_the_statevector() {
                 .seed(SEED)
                 .expectation_values(&chain_observables(&perm)[..n])
                 .unwrap();
-            let mut measured = circuit;
-            measured.num_classical_bits = n;
-            for (bit, &q) in perm.iter().enumerate() {
-                measured.add_measure(q, bit);
-            }
+            let measured = measured_in(&circuit, &perm);
             let shots = simulate(&measured).seed(SEED).shots(SHOTS).unwrap();
             assert_eq!(shots.metadata.backend, ResolvedBackend::Mps);
             assert_eq!(shots.metadata.exactness, prism_q::Exactness::Exact);
-            let seen: Vec<f64> = (0..n)
-                .map(|bit| {
-                    let ones = shots.shots.iter().filter(|shot| shot[bit]).count();
-                    1.0 - 2.0 * ones as f64 / SHOTS as f64
-                })
-                .collect();
+            let seen = z_means(&shots.shots, n);
             let error = max_error(&seen, &exact);
             assert!(
                 error < 5.0 / (SHOTS as f64).sqrt(),
@@ -563,14 +564,12 @@ fn auto_exact_shots_on_a_mixed_parity_chain_match_the_statevector() {
     }
 }
 
-#[test]
-fn auto_noisy_expectations_with_a_routed_gate_match_the_statevector() {
-    let n = 16;
+// Site 4 has three neighbours, so no chain order makes every pair adjacent.
+fn routed_circuit(n: usize) -> Circuit {
     let mut circuit = Circuit::new(n, 0);
     for q in 0..n {
         circuit.add_gate(Gate::Ry(1.0 + 0.03 * q as f64), &[q]);
     }
-    // Site 4 has three neighbours, so no chain order makes every pair adjacent.
     for (a, b) in [
         (6, 7),
         (10, 11),
@@ -586,14 +585,14 @@ fn auto_noisy_expectations_with_a_routed_gate_match_the_statevector() {
         circuit.add_gate(Gate::Ry(0.9), &[a]);
         circuit.add_gate(Gate::Rx(1.0), &[b]);
     }
-    let noise = with_channel(
-        &circuit,
-        &NoiseChannel::Pauli {
-            px: 0.0005,
-            py: 0.0005,
-            pz: 0.0,
-        },
-    );
+    circuit
+}
+
+#[test]
+fn auto_noisy_expectations_with_a_routed_gate_match_the_statevector() {
+    let n = 16;
+    let circuit = routed_circuit(n);
+    let noise = with_channel(&circuit, &LIGHT_PAULI);
     let mut obs = Vec::new();
     for q in 0..n {
         for r in q + 1..n {
@@ -601,19 +600,9 @@ fn auto_noisy_expectations_with_a_routed_gate_match_the_statevector() {
             obs.push(vec![PauliTerm::z(q), PauliTerm::x(r)]);
         }
     }
-    let mut measured = circuit.clone();
-    measured.num_classical_bits = n;
-    for q in 0..n {
-        measured.add_measure(q, q);
-    }
-    let shot_noise = with_channel(
-        &measured,
-        &NoiseChannel::Pauli {
-            px: 0.0005,
-            py: 0.0005,
-            pz: 0.0,
-        },
-    );
+    let native: Vec<usize> = (0..n).collect();
+    let measured = measured_in(&circuit, &native);
+    let shot_noise = with_channel(&measured, &LIGHT_PAULI);
     let expectations = |kind, limits| {
         simulate(&circuit)
             .backend(kind)
@@ -668,14 +657,7 @@ fn auto_noisy_shots_answer_require_exact_when_the_chain_cuts_small_values() {
     for q in 0..n {
         circuit.add_measure(q, q);
     }
-    let noise = with_channel(
-        &circuit,
-        &NoiseChannel::Pauli {
-            px: 0.0005,
-            py: 0.0005,
-            pz: 0.0,
-        },
-    );
+    let noise = with_channel(&circuit, &LIGHT_PAULI);
     let run = || simulate(&circuit).noise(&noise).seed(SEED);
     let plain = run().shots(64).unwrap();
     assert_eq!(plain.metadata.backend, ResolvedBackend::Mps);
@@ -692,23 +674,8 @@ fn auto_noisy_shots_answer_require_exact_when_the_chain_cuts_small_values() {
 fn noisy_dynamic_program_repeats_on_the_statevector_when_the_chain_truncates() {
     let n = 16;
     let mut builder = DynamicProgramBuilder::new(n, n);
-    for q in 0..n {
-        builder.add_gate(Gate::Ry(1.0 + 0.03 * q as f64), &[q]);
-    }
-    for (a, b) in [
-        (6, 7),
-        (10, 11),
-        (7, 8),
-        (9, 10),
-        (3, 4),
-        (8, 9),
-        (4, 9),
-        (9, 10),
-        (4, 5),
-    ] {
-        builder.add_gate(Gate::Cx, &[a, b]);
-        builder.add_gate(Gate::Ry(0.9), &[a]);
-        builder.add_gate(Gate::Rx(1.0), &[b]);
+    for instruction in routed_circuit(n).instructions {
+        builder.add_instruction(instruction);
     }
     builder.add_measure(3, 0);
     builder.begin_if(ClassicalExpr::Bit(0));

@@ -6,7 +6,7 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 
 use super::branching::{self, BranchLimits};
-use super::dispatch::{BackendPlan, ExecutionPlan};
+use super::dispatch::{BackendPlan, ExecutionPlan, is_low_bond_trial, with_low_bond_fallback};
 use super::noise::{NoiseBuilder, NoiseEvent, NoiseModel, ReadoutError};
 use super::trajectory::{self, MemorySpec, PreparedNoise, ShotMemory};
 use super::{
@@ -154,7 +154,7 @@ impl SimulateProgram<'_, Seeded> {
                 None => run_shots_with(self.kind, circuit, num_shots, seed, limits),
             };
         }
-        let prepared = Prepared::new(
+        let mut prepared = Prepared::new(
             self.program,
             &self.kind,
             seed,
@@ -162,23 +162,13 @@ impl SimulateProgram<'_, Seeded> {
             limits,
             self.noise,
         )?;
-        let strict = prepared.noise.as_ref().and_then(|_| {
-            super::dispatch::low_bond_trial_limits(
-                &self.kind,
-                &prepared.plan,
-                self.program.num_qubits(),
-                limits,
-            )
-        });
-        let Some(strict) = strict else {
+        if prepared.noise.is_none() {
             return prepared.run(&self.kind, num_shots, seed);
-        };
-        let mut prepared = prepared;
-        prepared.limits = strict;
-        prepared.run(&self.kind, num_shots, seed).or_else(|_| {
+        }
+        let (plan, width) = (prepared.plan.clone(), self.program.num_qubits());
+        with_low_bond_fallback(&self.kind, &plan, width, limits, |plan, limits| {
+            prepared.plan = plan.clone();
             prepared.limits = *limits;
-            prepared.plan = super::dispatch::low_bond_fallback();
-            prepared.site_order = None;
             prepared.run(&self.kind, num_shots, seed)
         })
     }
@@ -441,11 +431,7 @@ impl<'p> Prepared<'p> {
         let mut plan = decide_noisy_program(kind, summary, &channels, limits)?;
         // The summary holds a loop body once, so a bond bound read off it does not cover
         // the passes that follow.
-        if kind.is_auto()
-            && matches!(plan, BackendPlan::Mps { .. })
-            && summary.num_qubits <= limits.statevector_qubits.value
-            && program.has_loop()
-        {
+        if is_low_bond_trial(kind, &plan, summary.num_qubits, limits) && program.has_loop() {
             plan = super::plan_for_family(
                 kind,
                 super::Family::Statevector,

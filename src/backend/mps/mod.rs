@@ -97,6 +97,7 @@ use measure::require_weight;
 pub(crate) use mitm_contract::MitmContractKernel;
 pub(crate) use mitm_contract::{PAULI_I, PAULI_X, PAULI_Y, PAULI_Z, SitePauliTerm};
 pub(crate) use sample::sampling_batch_size;
+pub(crate) use site_order::grow_bond_bounds;
 
 // Benchmark-only surface: benches link the crate externally and cannot see
 // pub(crate), so the SVD entry points are pub; doc(hidden) keeps them out of

@@ -316,18 +316,8 @@ impl<'c> Simulate<'c, Seeded> {
                 plan.resolved(),
             )
         };
-        let result = match dispatch::low_bond_trial_limits(
-            &self.kind,
-            &plan,
-            self.circuit.num_qubits,
-            limits,
-        ) {
-            Some(strict) => {
-                run(&plan, &strict).or_else(|_| run(&dispatch::low_bond_fallback(), limits))
-            }
-            None => run(&plan, limits),
-        };
-        result.map(|mut result| {
+        let width = self.circuit.num_qubits;
+        dispatch::with_low_bond_fallback(&self.kind, &plan, width, limits, run).map(|mut result| {
             if plan.is_gpu() && result.metadata.placement == Placement::Host {
                 result.metadata.reason = RouteRule::DeviceInitializationFallback;
             }

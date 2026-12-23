@@ -54,7 +54,8 @@ through their own routes or standalone APIs (see
 | Pauli Path / MitM / PauliDagAd / Surrogate | Yes | Scalar | Yes | Scalar | No | No | No |
 | Spectral DM | Yes | SIMD | Yes | SIMD | Yes (adjoint) | No | No |
 | Amplitude evaluator | Yes | SIMD (word kernels) | Yes | SIMD (word kernels) | No | No | No |
-| Orbit / CubicPhase / SuperSite / HyperTableau / Coherent bMPS / Majorana | Yes | Scalar | Yes | Scalar | No | No | No |
+| SuperSite | Yes | Scalar | Yes | Scalar | Yes | No | No |
+| Orbit / CubicPhase / HyperTableau / Coherent bMPS / Majorana | Yes | Scalar | Yes | Scalar | No | No | No |
 
 Notes:
 
@@ -65,8 +66,9 @@ Notes:
 - **NEON**: a `SIMD` backend's NEON kernel mirrors its x86-64 path.
 - **CUDA**: the optional `gpu` feature. The complex statevector, real statevector,
   stabilizer, density matrix, and spectral density-matrix adjoint gradient have device
-  kernels, MPS supports opt-in cuSOLVER SVD offload at high bond dimension, and every
-  other backend runs on CPU. The density matrix runs on the device only when selected
+  kernels, as does the super-site engine through `SuperSiteState::new_with_gpu`. MPS
+  supports opt-in cuSOLVER SVD offload at high bond dimension, and every other backend
+  runs on CPU. The density matrix runs on the device only when selected
   explicitly (`BackendKind::DensityMatrixGpu`). Exact noisy density-matrix requests of at
   least 8 qubits starting from `|0...0>` with one-qubit and two-qubit gates use the
   internal real Pauli transfer matrix path automatically on both CPU and CUDA. See the

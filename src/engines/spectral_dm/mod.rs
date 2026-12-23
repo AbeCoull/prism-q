@@ -191,6 +191,8 @@ pub struct SpectralDmState {
     compression_steps: usize,
 }
 
+#[cfg(feature = "gpu")]
+pub(crate) use gpu::apply_gate_to_buffer;
 use gradient::apply_gate_to_kets;
 pub use gradient::run_spectral_dm_gradient;
 #[cfg(feature = "gpu")]

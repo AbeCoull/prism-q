@@ -52,6 +52,10 @@ pub(crate) struct RouteThresholds {
     pub(crate) causal_cone_max_sv_qubits: usize,
     pub(crate) causal_cone_sv_amplitudes_per_mps_unit: f64,
     pub(crate) causal_cone_cluster_mps_overhead: f64,
+    pub(crate) dense_mixture_entry_cost: usize,
+    pub(crate) mixture_split_planning_entries: usize,
+    #[cfg(feature = "parallel")]
+    pub(crate) max_parallel_mixture_cluster_qubits: usize,
     pub(crate) register_pass_statevector_amplitudes: f64,
     pub(crate) min_auto_register_expectation_qubits: usize,
     pub(crate) max_register_subset_qubits: usize,
@@ -129,6 +133,10 @@ impl RouteThresholds {
         causal_cone_max_sv_qubits: 14,
         causal_cone_sv_amplitudes_per_mps_unit: 16.0,
         causal_cone_cluster_mps_overhead: 512.0,
+        dense_mixture_entry_cost: 8,
+        mixture_split_planning_entries: 8_192,
+        #[cfg(feature = "parallel")]
+        max_parallel_mixture_cluster_qubits: 10,
         register_pass_statevector_amplitudes: 8.0,
         min_auto_register_expectation_qubits: 12,
         max_register_subset_qubits: 10,
@@ -339,6 +347,20 @@ pub(crate) const CAUSAL_CONE_SV_AMPLITUDES_PER_MPS_UNIT: f64 =
 /// Fixed per-cluster setup overhead in `mps_apply_cost` units for causal cone clustering
 /// on exact 1D MPS circuits.
 pub(crate) const CAUSAL_CONE_CLUSTER_MPS_OVERHEAD: f64 = DEFAULT.causal_cone_cluster_mps_overhead;
+
+/// Cost of one density matrix entry update on the dense engine, below
+/// [`MIN_PTM_CPU_QUBITS`], in entry updates of the Pauli transfer engine.
+pub(crate) const DENSE_MIXTURE_ENTRY_COST: usize = DEFAULT.dense_mixture_entry_cost;
+
+/// Density matrix entry updates per gate and observable that a merged noisy cone must cost
+/// before a split into narrower cones is planned, which bounds planning to a few percent.
+/// Bracketed by `expectation/causal_cone_prepass` (`noisy_dm_split_zz4` against `noisy_dm_merged_zz3` and `noisy_dm_merged_xyz6`).
+pub(crate) const MIXTURE_SPLIT_PLANNING_ENTRIES: usize = DEFAULT.mixture_split_planning_entries;
+
+/// Widest noisy cone cluster evaluated concurrently with its siblings.
+#[cfg(feature = "parallel")]
+pub(crate) const MAX_PARALLEL_MIXTURE_CLUSTER_QUBITS: usize =
+    DEFAULT.max_parallel_mixture_cluster_qubits;
 
 /// Ratio of statevector amplitudes to Clifford register units used to decide register vs
 /// dense sampling.

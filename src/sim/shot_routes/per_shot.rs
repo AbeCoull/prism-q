@@ -522,10 +522,24 @@ pub(in crate::sim) fn execute_noisy_shots(
         }
         NoisyRoute::Trajectory(plan) => plan,
     };
+    let run = |plan: &BackendPlan, limits: &ResolvedLimits| {
+        run_noisy_plan(plan, circuit, noise_model, num_shots, seed, limits)
+    };
+    dispatch::with_low_bond_fallback(&kind, &plan, circuit.num_qubits, limits, run)
+}
+
+fn run_noisy_plan(
+    plan: &BackendPlan,
+    circuit: &Circuit,
+    noise_model: &noise::NoiseModel,
+    num_shots: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<ShotsResult> {
     #[cfg(feature = "gpu")]
     if let BackendPlan::Statevector {
         accel: dispatch::Accel::Gpu { context, soft },
-    } = &plan
+    } = plan
         && let Some(groups) = trajectory::PauliGroups::sample(circuit, noise_model, num_shots, seed)
     {
         return trajectory::run_gpu_statevector_groups(trajectory::GpuGroupRun {
@@ -552,10 +566,11 @@ pub(in crate::sim) fn execute_noisy_shots(
         && crate::backend::tensor_probability_len("tensor network", circuit.num_qubits, limits)
             .is_ok();
     let mps_pauli_groups = matches!(plan, BackendPlan::Mps { .. });
+    let site_order = plan.trajectory_site_order(circuit);
+    let build = |s| plan.build_in_order(s, limits, site_order.as_ref());
     if (host_statevector || dense_tensor_network || mps_pauli_groups)
         && let Some(groups) = trajectory::PauliGroups::sample(circuit, noise_model, num_shots, seed)
     {
-        let build = |s| plan.build(s, limits);
         return trajectory::run_pauli_groups(
             &groups,
             circuit,
@@ -606,7 +621,7 @@ pub(in crate::sim) fn execute_noisy_shots(
     }
     let route = plan.resolved();
     trajectory::run_trajectories(
-        |s| plan.build(s, limits),
+        |s| build(s),
         circuit,
         noise_model,
         num_shots,

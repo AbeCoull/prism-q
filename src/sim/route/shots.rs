@@ -482,13 +482,14 @@ fn trajectory_plan(
         if matches!(plan, BackendPlan::Statevector { .. })
             && !plan.is_gpu()
             && noise_favors_low_bond_mps(circuit.num_qubits, noise_model)
-            && let Some(max_bond_dim) = dispatch::exact_mps_bond_bound(
+            && let Some(bound) = dispatch::exact_mps_bond_bound(
                 circuit,
                 dispatch::AUTO_NOISY_EXACT_MPS_MAX_BOND.min(limits.auto_mps_bond_dim.value),
             )
         {
             plan = BackendPlan::Mps {
-                max_bond_dim,
+                max_bond_dim: (bound * dispatch::AUTO_NOISY_MPS_CAP_HEADROOM)
+                    .min(limits.auto_mps_bond_dim.value),
                 exact: false,
             };
         }

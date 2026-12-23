@@ -302,18 +302,22 @@ impl<'c> Simulate<'c, Seeded> {
         #[cfg(not(feature = "distributed"))]
         let is_distributed = false;
         let force_serial = plan.is_gpu() || is_distributed;
-        trajectory::run_trajectory_expectations(
-            |s| plan.build(s, limits),
-            self.circuit,
-            noise_model,
-            initial_amps,
-            observables,
-            trajectories,
-            seed,
-            force_serial,
-            plan.resolved(),
-        )
-        .map(|mut result| {
+        let run = |plan: &BackendPlan, limits: &ResolvedLimits| {
+            let site_order = plan.trajectory_site_order(self.circuit);
+            trajectory::run_trajectory_expectations(
+                |s| plan.build_in_order(s, limits, site_order.as_ref()),
+                self.circuit,
+                noise_model,
+                initial_amps,
+                observables,
+                trajectories,
+                seed,
+                force_serial,
+                plan.resolved(),
+            )
+        };
+        let width = self.circuit.num_qubits;
+        dispatch::with_low_bond_fallback(&self.kind, &plan, width, limits, run).map(|mut result| {
             if plan.is_gpu() && result.metadata.placement == Placement::Host {
                 result.metadata.reason = RouteRule::DeviceInitializationFallback;
             }

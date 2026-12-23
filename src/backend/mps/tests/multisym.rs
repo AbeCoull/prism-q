@@ -544,3 +544,107 @@ fn multisym_truncated_16q_discarded_and_fidelity_bound_parity_vs_dense() {
         }
     }
 }
+
+/// Smallest power of two the dense path of `circuit` stays within.
+fn dense_path_cap(circuit: &Circuit) -> usize {
+    let mut probe = MpsBackend::new(1, 1);
+    probe.init(circuit.num_qubits, 0).unwrap();
+    while !probe.dense_path_fits_cap(&circuit.instructions) {
+        probe.max_bond_dim *= 2;
+    }
+    probe.max_bond_dim
+}
+
+#[test]
+fn symmetric_prefixes_stay_exact_at_the_dense_path_bond() {
+    let n = 9;
+    let mut capped = 0;
+    for seed in 0..160u64 {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let mut c = Circuit::new(n, 0);
+        let hop = seed % 2 == 0;
+        for q in 0..n {
+            if !hop {
+                c.add_gate(Gate::Rx(rng.random_range(0.2..2.8)), &[q]);
+            } else if rng.random() {
+                c.add_gate(Gate::X, &[q]);
+            }
+        }
+        for _ in 0..8 {
+            let q = rng.random_range(0..n - 1);
+            let gate = match rng.random_range(0..5) {
+                0 => Gate::Swap,
+                _ if hop => Gate::Fused2q(Box::new(xy_hop_gate(0.4, 1.3))),
+                1 => Gate::Fused2q(Box::new(kitaev_gate(0.4, 0.9, -0.6, 0.5))),
+                _ => Gate::Rzz(rng.random_range(0.2..2.5)),
+            };
+            c.add_gate(gate, &[q, q + 1]);
+        }
+        let cap = dense_path_cap(&c);
+        capped += usize::from(cap < 1 << (n / 2));
+
+        let mut mps = MpsBackend::new(1, cap);
+        mps.init(n, 0).unwrap();
+        mps.apply_instructions(&c.instructions).unwrap();
+        let mut sv = StatevectorBackend::new(1);
+        sv.init(n, 0).unwrap();
+        sv.apply_instructions(&c.instructions).unwrap();
+        let err = state_l2_diff(
+            &sv.export_statevector().unwrap(),
+            &mps.export_statevector().unwrap(),
+        );
+        assert!(err < 1e-10, "seed {seed} cap {cap}: L2 diff {err:.3e}");
+        assert_eq!(mps.exactness(), crate::metadata::Exactness::Exact);
+    }
+    assert!(capped > 100, "{capped} circuits below full rank");
+}
+
+#[test]
+fn symmetric_prefix_fallback_leaves_no_trace_of_the_abandoned_run() {
+    let mut fell_back = 0;
+    for seed in 0..200u64 {
+        let mut rng = ChaCha8Rng::seed_from_u64(seed);
+        let n = 8;
+        let mut c = Circuit::new(n, 0);
+        for q in 0..n {
+            c.add_gate(Gate::Rx(rng.random_range(0.2..2.8)), &[q]);
+        }
+        for _ in 0..7 {
+            let q = rng.random_range(0..n - 1);
+            c.add_gate(Gate::Rzz(rng.random_range(0.2..2.5)), &[q, q + 1]);
+        }
+        let cap = dense_path_cap(&c);
+        let mut dense = MpsBackend::new(1, cap);
+        dense.init(n, 0).unwrap();
+        dense.fresh_zero = false;
+        dense.apply_instructions(&c.instructions).unwrap();
+
+        for floor in [None, Some(1.0)] {
+            let mut mps = MpsBackend::new(1, cap);
+            mps.min_fidelity_estimate = floor;
+            mps.init(n, 0).unwrap();
+            let kept = mps.try_apply_u1_prefix(&c.instructions).unwrap().is_some();
+            if kept {
+                continue;
+            }
+            fell_back += 1;
+            assert_eq!(mps.truncation_discarded, 0.0, "seed {seed}");
+            assert_eq!(mps.truncation_angle, 0.0, "seed {seed}");
+            assert_eq!(mps.bond_high_water, 1, "seed {seed}");
+            mps.apply_instructions(&c.instructions).unwrap();
+            assert_eq!(mps.bond_high_water, dense.bond_high_water, "seed {seed}");
+        }
+    }
+    assert!(fell_back > 20, "{fell_back} fallbacks");
+}
+
+#[test]
+fn dense_path_bound_rejects_routed_gates() {
+    let mut mps = MpsBackend::new(1, 64);
+    mps.init(4, 0).unwrap();
+    let mut c = Circuit::new(4, 0);
+    c.add_gate(Gate::Rzz(0.4), &[0, 1]);
+    assert!(mps.dense_path_fits_cap(&c.instructions));
+    c.add_gate(Gate::Rzz(0.4), &[0, 2]);
+    assert!(!mps.dense_path_fits_cap(&c.instructions));
+}

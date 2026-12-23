@@ -1,6 +1,7 @@
 //! Cost estimators and sparse support probes for automatic dispatch.
 
 use super::*;
+use crate::backend::mps::grow_bond_bounds;
 
 ///
 /// Each gate on two or more qubits multiplies the bond at every cut it spans by
@@ -97,7 +98,9 @@ pub(in crate::sim) fn mps_apply_cost(circuit: &Circuit, max_bond: usize) -> (f64
 /// of it under single-qubit channels or Pauli pairs, whose operators are products and
 /// never increase Schmidt rank), returning
 /// `None` if any gate is unsupported by raw MPS trajectories or any cut's bound exceeds
-/// `max_bond`.
+/// `max_bond`. Holds on the chain order [`BackendPlan::trajectory_site_order`] recovers
+/// while every gate is adjacent on it. Swap routing reorders the sites, so a circuit with
+/// other gates needs [`with_low_bond_fallback`] around its run.
 pub(in crate::sim) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -> Option<usize> {
     let n = circuit.num_qubits;
     if n < 2 || max_bond == 0 {
@@ -118,16 +121,7 @@ pub(in crate::sim) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -
                     let s1 = map_q(targets[1]);
                     let lo = s0.min(s1);
                     let hi = s0.max(s1);
-                    for (cut, b) in bond.iter_mut().enumerate().take(hi).skip(lo) {
-                        let cut_cap = crate::limits::checked_pow2((cut + 1).min(n - cut - 1))
-                            .unwrap_or(usize::MAX);
-                        let next = b.saturating_mul(rank).min(cut_cap);
-                        if next > max_bond {
-                            return None;
-                        }
-                        *b = next;
-                        max_seen = max_seen.max(next);
-                    }
+                    max_seen = max_seen.max(grow_bond_bounds(&mut bond, lo..hi, rank, max_bond)?);
                 }
             }
             Instruction::Measure { .. }
@@ -139,6 +133,37 @@ pub(in crate::sim) fn exact_mps_bond_bound(circuit: &Circuit, max_bond: usize) -
         }
     }
     Some(max_seen)
+}
+
+/// Whether `Auto` put noisy trajectories on an MPS that the statevector could hold.
+pub(in crate::sim) fn is_low_bond_trial(
+    kind: &BackendKind,
+    plan: &BackendPlan,
+    num_qubits: usize,
+    limits: &ResolvedLimits,
+) -> bool {
+    kind.is_auto()
+        && matches!(plan, BackendPlan::Mps { .. })
+        && num_qubits <= limits.statevector_qubits.value
+}
+
+/// Call `run` with `plan`. When [`is_low_bond_trial`] holds, that run fails at its first
+/// truncation and `run` is called again on the CPU statevector.
+pub(in crate::sim) fn with_low_bond_fallback<T>(
+    kind: &BackendKind,
+    plan: &BackendPlan,
+    num_qubits: usize,
+    limits: &ResolvedLimits,
+    mut run: impl FnMut(&BackendPlan, &ResolvedLimits) -> Result<T>,
+) -> Result<T> {
+    if !is_low_bond_trial(kind, plan, num_qubits, limits) {
+        return run(plan, limits);
+    }
+    let floor = limits.min_fidelity_estimate.unwrap_or(0.0);
+    let mut strict = *limits;
+    strict.min_fidelity_estimate = Some(floor.max(AUTO_NOISY_MPS_FIDELITY_FLOOR));
+    let dense = BackendPlan::Statevector { accel: Accel::Cpu };
+    run(plan, &strict).or_else(|_| run(&dense, limits))
 }
 
 pub(in crate::sim) fn auto_sparse_support_cap(circuit: &Circuit, limits: &ResolvedLimits) -> usize {

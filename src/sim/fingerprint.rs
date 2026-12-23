@@ -2,6 +2,7 @@
 
 use num_complex::Complex64;
 
+use crate::backend::mps::grow_bond_bounds;
 use crate::backend::sparse::SparseBackend;
 use crate::circuit::{Circuit, Instruction};
 use crate::gates::{DiagEntry, Gate, is_antidiagonal_2x2, is_diagonal_2x2};
@@ -163,13 +164,7 @@ fn exact_1d_bond_under_map(
                     if hi != lo + 1 {
                         return None;
                     }
-                    let cut_cap =
-                        crate::limits::checked_pow2((lo + 1).min(n - lo - 1)).unwrap_or(usize::MAX);
-                    let next = bonds[lo].saturating_mul(rank).min(cut_cap);
-                    if next > max_exact_bond {
-                        return None;
-                    }
-                    bonds[lo] = next;
+                    let next = grow_bond_bounds(&mut bonds, lo..hi, rank, max_exact_bond)?;
                     max_bond_seen = max_bond_seen.max(next);
                 }
             }

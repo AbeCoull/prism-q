@@ -107,6 +107,9 @@ pub(super) struct AutoWaterfallOptions<'a> {
     /// for shots, expectations, and marginals; false for dense probability or
     /// statevector terminals).
     pub(super) allow_below_cap_exact_mps: bool,
+    /// Permit [`AutoWaterfallOutcome::FermionicGaussian`]. False for a caller that needs
+    /// a buildable [`BackendPlan`], such as a trajectory loop or a Schmidt readout.
+    pub(super) allow_fermionic: bool,
     /// Observables offered to the bounded scalar tensor-network planner
     /// (`decide_tensor_expectations` below cap and
     /// `decide_tensor_over_mps_for_plan` above cap).
@@ -204,7 +207,8 @@ pub(super) fn select_auto_waterfall(
                 None,
             ));
         }
-        if !opts.decomposed
+        if opts.allow_fermionic
+            && !opts.decomposed
             && let Some(max_rank) = fermionic::auto_fermionic_rank(circuit)
         {
             return Ok(AutoWaterfallOutcome::FermionicGaussian { max_rank });
@@ -330,6 +334,8 @@ pub(super) fn select_auto_waterfall(
     ))
 }
 
+/// The `Auto` choice among buildable backends, for callers that hold a backend's state
+/// rather than hand the whole request to an engine.
 pub(super) fn select_auto_backend_plan_with_probe(
     kind: &BackendKind,
     circuit: &Circuit,
@@ -345,20 +351,16 @@ pub(super) fn select_auto_backend_plan_with_probe(
             has_partial_independence,
             decomposed: false,
             allow_below_cap_exact_mps,
+            allow_fermionic: false,
             tensor_observables: None,
         },
     )
     .expect("tensor_observables is None so waterfall is infallible")
     {
         AutoWaterfallOutcome::Plan(plan, probe) => (plan, probe.map(|p| *p)),
-        AutoWaterfallOutcome::FermionicGaussian { .. } => (
-            BackendPlan::Mps {
-                max_bond_dim: limits.auto_mps_bond_dim.value,
-                exact: false,
-            },
-            None,
-        ),
-        AutoWaterfallOutcome::Tensor(_, _) | AutoWaterfallOutcome::DecomposedFallback => {
+        AutoWaterfallOutcome::FermionicGaussian { .. }
+        | AutoWaterfallOutcome::Tensor(_, _)
+        | AutoWaterfallOutcome::DecomposedFallback => {
             unreachable!("disabled in options")
         }
     }

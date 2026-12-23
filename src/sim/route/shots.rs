@@ -250,6 +250,7 @@ pub(in crate::sim) fn decide_shots_with_probe(
                         has_partial_independence,
                         decomposed: false,
                         allow_below_cap_exact_mps: true,
+                        allow_fermionic: true,
                         tensor_observables: None,
                     },
                 )

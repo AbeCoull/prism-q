@@ -11,8 +11,8 @@ use super::noise::{NoiseBuilder, NoiseEvent, NoiseModel, ReadoutError};
 use super::trajectory::{self, MemorySpec, PreparedNoise, ShotMemory};
 use super::{
     BackendKind, CountsResult, RunMetadata, Seeded, ShotsResult, Unseeded, backend_metadata,
-    decide_noisy_program, expand_for_backend, fuse_for_backend, mix_seed, resolve, run_counts_with,
-    run_shots_with, run_shots_with_noise, validate_explicit_backend,
+    decide_noisy_program, expand_for_backend, fuse_for_backend, mix_seed, resolve_held,
+    run_counts_with, run_shots_with, run_shots_with_noise, validate_explicit_backend,
 };
 use crate::backend::Backend;
 use crate::backend::stabilizer::StabilizerBackend;
@@ -378,7 +378,7 @@ impl<'p> Prepared<'p> {
 
     fn plan(kind: &BackendKind, summary: &Circuit, limits: &ResolvedLimits) -> Result<BackendPlan> {
         validate_explicit_backend(kind, summary, limits)?;
-        match resolve(kind, summary, false, limits) {
+        match resolve_held(kind, summary, false, limits) {
             #[cfg(feature = "distributed")]
             ExecutionPlan::Backend(BackendPlan::Distributed(_)) => {
                 Err(decline(kind, DISTRIBUTED_LOCKSTEP))

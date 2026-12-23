@@ -76,7 +76,7 @@ caps. `auto_mps_bond_dim` (default 256) has no variable.
 | `max_tn_slices` | `PRISM_MAX_TN_SLICES` | `1024` | Max tensor-network slices to fit the peak cap (`1` disables slicing) |
 | `max_stabilizer_cluster_qubits` | `PRISM_MAX_STABILIZER_CLUSTER_QUBITS` | detected | Factored stabilizer merged cluster width |
 | `max_qec_reference_qubits` | `PRISM_MAX_QEC_REFERENCE_QUBITS` | `20` | Widest `EXP_VAL` program sent to the reference runner (not a memory cap) |
-| `max_amplitude_branches` | `PRISM_MAX_AMPLITUDE_BRANCHES` | `20` | Rays one bitstring may hold in `AmplitudeEvaluator` (`2^b`, not a memory cap) |
+| `max_amplitude_branches` | `PRISM_MAX_AMPLITUDE_BRANCHES` | `20` | Distinct rays one bitstring may hold in `AmplitudeEvaluator` (`2^b`, not a memory cap) |
 | `min_fidelity_estimate` | none | `None` | Certified Fubini-Study fidelity lower bound floor for MPS runs; aborts mid-circuit if truncation drops below it (not a memory cap) |
 
 ### Tuning (environment only)

@@ -1,4 +1,4 @@
-use std::f64::consts::{FRAC_PI_4, PI};
+use std::f64::consts::{FRAC_1_SQRT_2, FRAC_PI_4, PI};
 
 use num_complex::Complex64;
 use rand::{RngExt, SeedableRng};
@@ -508,6 +508,28 @@ fn a_mixing_circuit_is_refused_with_the_limit_that_admits_it() {
 }
 
 #[test]
+fn a_limit_past_the_word_size_admits_a_merging_circuit() {
+    let n = 80;
+    let mut circuit = Circuit::new(n, 0);
+    circuit.add_gate(Gate::H, &[0]);
+    for round in 0..3 {
+        for q in 1..n {
+            circuit.add_gate(Gate::cu(Gate::H.matrix_2x2()), &[0, q]);
+            circuit.add_gate(Gate::T, &[q]);
+            if round == 1 {
+                circuit.add_gate(Gate::Cx, &[0, q]);
+            }
+        }
+    }
+    for limit in [64, usize::MAX] {
+        let limits = Limits::new().max_amplitude_branches(limit);
+        let evaluator = AmplitudeEvaluator::with_limits(&circuit, &limits).unwrap();
+        let amplitude = evaluator.amplitude(&vec![false; n]).unwrap();
+        assert!((amplitude - FRAC_1_SQRT_2).norm() < EPS, "{amplitude}");
+    }
+}
+
+#[test]
 fn a_mixing_circuit_is_refused_without_reading_its_middle() {
     let layers = mixing_circuit(70);
     let mut circuit = Circuit::new(71, 0);
@@ -637,6 +659,11 @@ fn thousands_of_hadamards_keep_the_amplitudes_in_range() {
             circuit.add_gate(Gate::T, &[0]);
         }
         assert_matches_statevector(&circuit);
+        // More bitstrings than threads, so a worker's buffers serve several walks.
+        let evaluator = AmplitudeEvaluator::new(&circuit).unwrap();
+        let one = evaluator.amplitude(&[true, true]).unwrap();
+        let batch = evaluator.amplitudes(&vec![[true, true]; 256]).unwrap();
+        assert!(batch.iter().all(|&amplitude| amplitude == one));
         for step in 0..depth {
             circuit.add_gate(Gate::H, &[0]);
             circuit.add_gate(Gate::Ry(0.1 * step as f64), &[0]);

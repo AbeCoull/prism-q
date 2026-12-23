@@ -70,8 +70,8 @@ pub struct Limits {
     pub max_qec_reference_qubits: Option<usize>,
     /// Rays one bitstring may hold in an
     /// [`AmplitudeEvaluator`](crate::engines::amplitude::AmplitudeEvaluator)
-    /// (`PRISM_MAX_AMPLITUDE_BRANCHES`, default 20): at most `2^b` between gates and four
-    /// times that while one gate is applied. Fixed rather than derived from memory because
+    /// (`PRISM_MAX_AMPLITUDE_BRANCHES`, default 20): at most `2^b` distinct ones, and four
+    /// times that with the copies a later merge sums. Fixed rather than derived from memory because
     /// the walk costs time, rays times gates, first. The bound is a rank of 64-bit hashes
     /// and saturates at 64.
     pub max_amplitude_branches: Option<usize>,

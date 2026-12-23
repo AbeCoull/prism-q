@@ -572,7 +572,7 @@ impl Rays {
     fn merge(&mut self, log2_bound: usize) {
         self.flush_octants();
         self.repack(true);
-        debug_assert!(self.live() <= 1 << log2_bound);
+        debug_assert!(self.live() <= 1 << log2_bound.min(63));
     }
 
     /// Rebuild the lanes from the live rays. Each is packed into a key holding its

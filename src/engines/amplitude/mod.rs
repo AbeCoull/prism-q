@@ -32,7 +32,9 @@
 //! # When NOT to use this engine
 //!
 //! Circuits that keep mixing every qubit. The planner bounds the ray count before it
-//! allocates any and refuses past [`Limits::max_amplitude_branches`].
+//! allocates any and refuses past [`Limits::max_amplitude_branches`]. The bound counts
+//! rays and not time: a circuit that mixes no more qubits than the limit is admitted at
+//! any depth, and the statevector answers it sooner.
 
 mod lower;
 mod plan;

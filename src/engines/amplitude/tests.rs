@@ -5,15 +5,13 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use super::AmplitudeEvaluator;
-use crate::backend::Backend;
-use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::fusion::fuse_circuit;
 use crate::circuit::{Circuit, Instruction, SaveSpec};
-use crate::error::{PrismError, ResourceKind};
+use crate::error::{PrismError, ResourceKind, Result};
 use crate::gates::Gate;
 use crate::limits::{LimitKnob, LimitSource, Limits};
 use crate::pauli::{PauliAxis, PauliTerm};
-use crate::test_support::assert_amps_close;
+use crate::test_support::{assert_amps_close, statevector};
 
 const EPS: f64 = 1e-12;
 
@@ -21,13 +19,8 @@ fn bits_of(index: usize, n: usize) -> Vec<bool> {
     (0..n).map(|q| index >> q & 1 == 1).collect()
 }
 
-fn statevector(circuit: &Circuit) -> Vec<Complex64> {
-    let mut sv = StatevectorBackend::new(42);
-    sv.init(circuit.num_qubits, 0).unwrap();
-    for instruction in &circuit.instructions {
-        sv.apply(instruction).unwrap();
-    }
-    sv.export_statevector().unwrap()
+fn capped(circuit: &Circuit, log2: usize) -> Result<AmplitudeEvaluator> {
+    AmplitudeEvaluator::with_limits(circuit, &Limits::new().max_amplitude_branches(log2))
 }
 
 /// Check every amplitude at the default limit and at the tightest one that admits
@@ -41,16 +34,13 @@ fn assert_matches_statevector(circuit: &Circuit) {
     assert_amps_close(&evaluator.amplitudes(&states).unwrap(), &expected, EPS);
 
     let bound = evaluator.log2_ray_bound();
-    let capped = |log2| {
-        AmplitudeEvaluator::with_limits(circuit, &Limits::new().max_amplitude_branches(log2))
-    };
-    let tight = capped(bound).unwrap();
+    let tight = capped(circuit, bound).unwrap();
     assert_eq!(tight.log2_ray_bound(), bound);
     assert!(tight.program.log2_lanes <= bound + 2);
     assert_amps_close(&tight.amplitudes(&states).unwrap(), &expected, EPS);
     if bound > 0 {
         assert!(matches!(
-            capped(bound - 1),
+            capped(circuit, bound - 1),
             Err(PrismError::ResourceLimit(_))
         ));
     }
@@ -313,8 +303,7 @@ fn rays_apart_only_past_the_first_key_word_are_not_merged() {
             })
             .collect();
         let bound = AmplitudeEvaluator::new(&wide).unwrap().log2_ray_bound();
-        let tight = Limits::new().max_amplitude_branches(bound);
-        let evaluator = AmplitudeEvaluator::with_limits(&wide, &tight).unwrap();
+        let evaluator = capped(&wide, bound).unwrap();
         assert_amps_close(&evaluator.amplitudes(&states).unwrap(), &expected, EPS);
     }
 }
@@ -496,14 +485,12 @@ fn a_mixing_circuit_is_refused_with_the_limit_that_admits_it() {
     assert!(error.to_string().contains("max_amplitude_branches"));
 
     let small = mixing_circuit(8);
-    let tight = Limits::new().max_amplitude_branches(7);
-    let error = AmplitudeEvaluator::with_limits(&small, &tight).unwrap_err();
+    let error = capped(&small, 7).unwrap_err();
     assert!(
         matches!(&error, PrismError::ResourceLimit(l) if l.limit_source == LimitSource::Request),
         "{error}"
     );
-    let enough = Limits::new().max_amplitude_branches(8);
-    assert!(AmplitudeEvaluator::with_limits(&small, &enough).is_ok());
+    assert!(capped(&small, 8).is_ok());
     assert_matches_statevector(&small);
 }
 
@@ -522,8 +509,7 @@ fn a_limit_past_the_word_size_admits_a_merging_circuit() {
         }
     }
     for limit in [64, usize::MAX] {
-        let limits = Limits::new().max_amplitude_branches(limit);
-        let evaluator = AmplitudeEvaluator::with_limits(&circuit, &limits).unwrap();
+        let evaluator = capped(&circuit, limit).unwrap();
         let amplitude = evaluator.amplitude(&vec![false; n]).unwrap();
         assert!((amplitude - FRAC_1_SQRT_2).norm() < EPS, "{amplitude}");
     }
@@ -573,9 +559,6 @@ fn a_qubit_first_used_late_matches_the_statevector() {
 fn an_early_refusal_agrees_with_the_whole_circuit() {
     let (n, early) = (24, 20);
     let first: Vec<usize> = (0..early).collect();
-    let capped = |circuit: &Circuit, log2| {
-        AmplitudeEvaluator::with_limits(circuit, &Limits::new().max_amplitude_branches(log2))
-    };
     let mut bounds = Vec::new();
     for seed in 0..40 {
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
@@ -619,8 +602,7 @@ fn rays_that_all_cancel_at_a_merge_give_zero() {
     circuit.add_gate(Gate::Cx, &[1, 0]);
     circuit.add_gate(Gate::H, &[2]);
     circuit.add_gate(Gate::H, &[2]);
-    let tight = Limits::new().max_amplitude_branches(1);
-    let evaluator = AmplitudeEvaluator::with_limits(&circuit, &tight).unwrap();
+    let evaluator = capped(&circuit, 1).unwrap();
     assert_eq!(
         evaluator.amplitude(&[true, false, false]).unwrap(),
         Complex64::default()

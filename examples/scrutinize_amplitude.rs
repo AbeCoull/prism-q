@@ -22,8 +22,10 @@ use prism_q::{BackendKind, Circuit, Gate, Instruction, SparseBackend, simulate};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
-const SEED: u64 = 0xDEAD_BEEF;
-const STATES: usize = 100;
+#[path = "../benches/common/amplitude.rs"]
+mod cases;
+use cases::{SEED, STATES, reachable_states, superposed};
+
 const REPS: usize = 31;
 /// Branching gates past which the routes that hold every ray are left out.
 const MAX_REFERENCE_BRANCHES: usize = 16;
@@ -63,17 +65,8 @@ struct Case {
 
 impl Case {
     fn new(name: String, inputs: usize, body: Circuit) -> Self {
-        let mut circuit = Circuit::new(body.num_qubits, 0);
-        for q in 0..inputs {
-            circuit.add_gate(Gate::H, &[q]);
-        }
-        circuit
-            .instructions
-            .extend(body.instructions.iter().cloned());
-        let mut rng = ChaCha8Rng::seed_from_u64(SEED);
-        let states = (0..STATES)
-            .map(|_| reachable_state(&body, inputs, &mut rng))
-            .collect();
+        let circuit = superposed(inputs, &body);
+        let states = reachable_states(&circuit);
         Self {
             name,
             inputs,
@@ -89,25 +82,6 @@ fn gates(circuit: &Circuit) -> impl DoubleEndedIterator<Item = (&Gate, &[usize])
         Instruction::Gate { gate, targets } => Some((gate, targets.as_slice())),
         _ => None,
     })
-}
-
-/// End of one random path, so ancilla constraints do not make every amplitude zero.
-fn reachable_state(body: &Circuit, inputs: usize, rng: &mut ChaCha8Rng) -> Vec<bool> {
-    let mut bits: Vec<bool> = (0..body.num_qubits)
-        .map(|q| q < inputs && rng.random())
-        .collect();
-    for (gate, t) in gates(body) {
-        match gate {
-            Gate::X => bits[t[0]] = !bits[t[0]],
-            Gate::Cx => bits[t[1]] ^= bits[t[0]],
-            Gate::Mcu(data) if data.mat()[0][0] == Complex64::default() => {
-                bits[t[2]] ^= bits[t[0]] && bits[t[1]];
-            }
-            Gate::H | Gate::Rx(_) => bits[t[0]] = rng.random(),
-            _ => {}
-        }
-    }
-    bits
 }
 
 /// The same backward walk over a stdlib hash map, one ray at a time.
@@ -180,30 +154,12 @@ fn distinct(rng: &mut ChaCha8Rng, n: usize) -> [usize; 3] {
     }
 }
 
-/// `length` random Toffoli, CNOT, X and Clifford+T phase gates with `branches` Hadamards
-/// spread evenly between them.
 fn reversible(n: usize, inputs: usize, length: usize, branches: usize) -> Case {
-    let mut rng = ChaCha8Rng::seed_from_u64(SEED);
-    let mut body = Circuit::new(n, 0);
-    let every = length / branches;
-    for i in 0..length {
-        if i % every == every / 2 && i / every < branches {
-            body.add_gate(Gate::H, &[rng.random_range(0..n)]);
-        }
-        let q = distinct(&mut rng, n);
-        match rng.random_range(0..10) {
-            0..4 => body.add_gate(Gate::mcu(Gate::X.matrix_2x2(), 2), &q),
-            4..7 => body.add_gate(Gate::Cx, &q[..2]),
-            7 => body.add_gate(Gate::X, &q[..1]),
-            8 => body.add_gate(Gate::T, &q[..1]),
-            _ => body.add_gate(Gate::mcu(Gate::Z.matrix_2x2(), 2), &q),
-        }
-    }
     let name = format!("reversible n={n} inputs={inputs} gates={length} b={branches}");
-    Case::new(name, inputs, body)
+    Case::new(name, inputs, cases::reversible(n, length, branches))
 }
 
-/// [`reversible`] with random `Rzz` angles for its phase gates and its branches, `Rx` by
+/// Like [`reversible`] with random `Rzz` angles for its phase gates and its branches, `Rx` by
 /// random angles, just ahead of the last 20 gates, where the walk meets them first.
 fn late_rotations(n: usize, length: usize, branches: usize, seed: u64) -> Case {
     let mut rng = ChaCha8Rng::seed_from_u64(seed);
@@ -226,51 +182,14 @@ fn late_rotations(n: usize, length: usize, branches: usize, seed: u64) -> Case {
     Case::new(name, n, body)
 }
 
-/// One QAOA round with every pair coupled, whose mixer acts on `mixed` qubits.
 fn sparse_mixer_qaoa(n: usize, mixed: usize) -> Case {
-    let mut rng = ChaCha8Rng::seed_from_u64(SEED);
-    let mut body = Circuit::new(n, 0);
-    let mut layer = |body: &mut Circuit| {
-        for a in 0..n {
-            for b in a + 1..n {
-                body.add_gate(Gate::Rzz(rng.random::<f64>() * PI), &[a, b]);
-            }
-        }
-    };
-    layer(&mut body);
-    for q in 0..mixed {
-        body.add_gate(Gate::Rx(0.3 + 0.1 * q as f64), &[q * (n / mixed)]);
-    }
-    layer(&mut body);
-    Case::new(format!("qaoa n={n} every pair b={mixed}"), n, body)
+    let name = format!("qaoa n={n} every pair b={mixed}");
+    Case::new(name, n, cases::sparse_mixer_qaoa(n, mixed))
 }
 
-/// Ripple-carry adder over superposed addends, phased and uncomputed, with `branches`
-/// Hadamards on the sum before the uncompute.
 fn adder(width: usize, branches: usize) -> Case {
-    let (a, b, carry) = (0, width, 2 * width);
-    let n = 3 * width + 1;
-    let mut body = Circuit::new(n, 0);
-    let ccx = Gate::mcu(Gate::X.matrix_2x2(), 2);
-    for i in 0..width {
-        body.add_gate(ccx.clone(), &[a + i, b + i, carry + i + 1]);
-        body.add_gate(Gate::Cx, &[a + i, b + i]);
-        body.add_gate(ccx.clone(), &[carry + i, b + i, carry + i + 1]);
-        body.add_gate(Gate::Cx, &[carry + i, b + i]);
-    }
-    for i in 0..width {
-        body.add_gate(Gate::T, &[b + i]);
-    }
-    for i in 0..branches {
-        body.add_gate(Gate::H, &[b + i]);
-    }
-    for i in (0..width).rev() {
-        body.add_gate(Gate::Cx, &[carry + i, b + i]);
-        body.add_gate(ccx.clone(), &[carry + i, b + i, carry + i + 1]);
-        body.add_gate(Gate::Cx, &[a + i, b + i]);
-        body.add_gate(ccx.clone(), &[a + i, b + i, carry + i + 1]);
-    }
-    Case::new(format!("adder n={n} b={branches}"), 2 * width, body)
+    let name = format!("adder n={} b={branches}", 3 * width + 1);
+    Case::new(name, 2 * width, cases::adder(width, branches))
 }
 
 fn mixer(n: usize, depth: usize) -> Circuit {

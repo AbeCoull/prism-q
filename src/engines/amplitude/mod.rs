@@ -17,7 +17,8 @@
 //!
 //! Nothing is pruned and results are exact to rounding. A gate matrix entry of modulus
 //! below 1e-15 is read as the zero it rounds, such as `cos(pi / 2)`, so an amplitude that
-//! rests on a rotation by a smaller angle comes out as zero.
+//! rests on a rotation by a smaller angle comes out as zero. A fused two-qubit gate counts
+//! as diagonal when its other entries are all below 1e-12.
 //!
 //! # Gate support
 //!
@@ -44,7 +45,7 @@ mod schedule;
 mod tests;
 
 #[cfg(feature = "parallel")]
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::Mutex;
 
 use num_complex::Complex64;
 #[cfg(feature = "parallel")]
@@ -60,11 +61,6 @@ use rays::Rays;
 /// do not multiply the peak memory by the thread count.
 #[cfg(feature = "parallel")]
 const MAX_PAR_LOG2_LANES: usize = 18;
-
-#[cfg(feature = "parallel")]
-fn lock(scratch: &Mutex<Vec<Rays>>) -> MutexGuard<'_, Vec<Rays>> {
-    scratch.lock().unwrap_or_else(PoisonError::into_inner)
-}
 
 /// Exact amplitude evaluator for one circuit, compiled once and queried by bitstring.
 ///
@@ -137,9 +133,9 @@ impl AmplitudeEvaluator {
             // a job would be allocated again for almost every bitstring.
             let scratch = Mutex::new(Vec::new());
             let walk = |bits: &B| {
-                let mut rays: Rays = lock(&scratch).pop().unwrap_or_default();
+                let mut rays: Rays = scratch.lock().unwrap().pop().unwrap_or_default();
                 let amplitude = rays.trace(&self.program, bits.as_ref());
-                lock(&scratch).push(rays);
+                scratch.lock().unwrap().push(rays);
                 amplitude
             };
             return Ok(states.par_iter().map(walk).collect());

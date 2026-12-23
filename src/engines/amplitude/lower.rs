@@ -57,7 +57,7 @@ impl Op {
                 *target = wires[*target];
                 rename(controls);
             }
-            Op::Swap(a, b) => (*a, *b) = (wires[*a], wires[*b]),
+            Op::Swap(..) => unreachable!("the walk renames wires at a swap"),
             Op::Phase { wires: read, .. } => rename(read),
             Op::Split(split) => {
                 rename(&mut split.controls);
@@ -199,6 +199,12 @@ fn lower_diag_entry(entry: &DiagEntry, out: &mut Vec<Op>) {
     });
 }
 
+/// `exp(-i theta Z..Z / 2)` on `wires`.
+fn z_rotation(theta: f64, wires: Wires) -> Op {
+    let (sin, cos) = (0.5 * theta).sin_cos();
+    parity(wires, [Complex64::new(cos, -sin), Complex64::new(cos, sin)])
+}
+
 /// `exp(-i theta P / 2)`: row `x` keeps `cos(theta / 2)` and reaches `x` with the X and Y
 /// wires flipped with weight `-i sin(theta / 2) <x|P|y>`.
 fn lower_pauli_rotation(theta: f64, targets: &[usize], axes: &[PauliAxis], out: &mut Vec<Op>) {
@@ -218,10 +224,7 @@ fn lower_pauli_rotation(theta: f64, targets: &[usize], axes: &[PauliAxis], out: 
         }
     }
     if flips.is_empty() {
-        out.push(parity(
-            selector,
-            [Complex64::new(cos, -sin), Complex64::new(cos, sin)],
-        ));
+        out.push(z_rotation(theta, selector));
         return;
     }
     let (stay, hop) = ([Complex64::new(cos, 0.0); 2], [weight, -weight]);
@@ -336,13 +339,7 @@ pub(super) fn lower_gate(gate: &Gate, targets: &[usize], out: &mut Vec<Op>) {
         | Gate::Rz(_)
         | Gate::P(_)
         | Gate::Fused(_) => lower_2x2(&gate.matrix_2x2(), &[], targets[0], out),
-        Gate::Rzz(theta) => {
-            let (sin, cos) = (0.5 * theta).sin_cos();
-            out.push(parity(
-                targets.into(),
-                [Complex64::new(cos, -sin), Complex64::new(cos, sin)],
-            ));
-        }
+        Gate::Rzz(theta) => out.push(z_rotation(*theta, targets.into())),
         Gate::Cx => out.push(Op::Flip {
             target: targets[1],
             controls: smallvec![targets[0]],
@@ -387,24 +384,7 @@ pub(super) fn lower_gate(gate: &Gate, targets: &[usize], out: &mut Vec<Op>) {
                 lower_4x4(mat, *q0, *q1, out);
             }
         }
-        Gate::QftBlock {
-            start,
-            num,
-            inverse,
-            swaps,
-            big_endian,
-        } => {
-            let steps = qft_textbook_steps(
-                *start as usize,
-                *num as usize,
-                *inverse,
-                *swaps,
-                *big_endian,
-            );
-            for step in steps {
-                lower_qft_step(step, out);
-            }
-        }
+        Gate::QftBlock { .. } => unreachable!("a QFT block is lowered step by step"),
         Gate::PauliRot(data) => lower_pauli_rotation(data.theta(), targets, data.axes(), out),
         Gate::MultiPauliRot(data) => data.for_each_rotation(|theta, targets, axes| {
             lower_pauli_rotation(theta, targets, axes, out);

@@ -71,9 +71,8 @@ pub struct Limits {
     /// Rays one bitstring may hold in an
     /// [`AmplitudeEvaluator`](crate::engines::amplitude::AmplitudeEvaluator)
     /// (`PRISM_MAX_AMPLITUDE_BRANCHES`, default 20): at most `2^b` distinct ones, and four
-    /// times that with the copies a later merge sums. Fixed rather than derived from memory because
-    /// the walk costs time, rays times gates, first. The bound is a rank of 64-bit hashes
-    /// and saturates at 64.
+    /// times that with the copies a later merge sums. Fixed rather than derived from memory
+    /// because the walk costs time, rays times gates, first.
     pub max_amplitude_branches: Option<usize>,
     /// Minimum certified Fubini-Study truncation fidelity lower bound
     /// ([`MpsBackend::fidelity_lower_bound`]) an MPS run must maintain before aborting

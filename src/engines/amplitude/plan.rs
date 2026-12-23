@@ -16,6 +16,7 @@ use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, ResourceKind, Result};
 use crate::gates::Gate;
 use crate::limits::{Limit, LimitKnob, resource_limit_error};
+use crate::rng::splitmix64;
 
 pub(super) const BACKEND: &str = "amplitude";
 
@@ -155,13 +156,6 @@ pub(super) struct Program {
     pub(super) log2_lanes: usize,
 }
 
-fn mix(seed: u64) -> u64 {
-    let mut z = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
-    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
-    z ^ (z >> 31)
-}
-
 /// GF(2) form of one wire over the branch choices, the requested bits and the products
 /// of earlier forms, each generator hashed to a random word so a sum is one xor.
 ///
@@ -192,8 +186,12 @@ impl Form {
         } else if a.id == b.id {
             a
         } else {
-            let id = mix(a.id.min(b.id) ^ a.id.max(b.id).rotate_left(32));
-            let free = if a.free | b.free == 0 { 0 } else { mix(id) };
+            let id = splitmix64(a.id.min(b.id) ^ a.id.max(b.id).rotate_left(32));
+            let free = if a.free | b.free == 0 {
+                0
+            } else {
+                splitmix64(id)
+            };
             Form {
                 id,
                 free,
@@ -273,7 +271,7 @@ impl RayBound {
         Self {
             forms: (0..num_qubits)
                 .map(|q| Form {
-                    id: mix(q as u64),
+                    id: splitmix64(q as u64),
                     ..Form::default()
                 })
                 .collect(),
@@ -331,10 +329,10 @@ impl RayBound {
         for (i, &q) in flips.iter().enumerate() {
             if i == 0 || independent {
                 self.drawn += 1;
-                let id = mix(self.drawn | 1 << 63);
+                let id = splitmix64(self.drawn | 1 << 63);
                 fresh = Form {
                     id,
-                    free: mix(id),
+                    free: splitmix64(id),
                     negated: false,
                 };
             }

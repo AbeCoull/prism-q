@@ -36,10 +36,7 @@ impl Task {
                 controls.iter().for_each(|&q| visit(q, true));
                 visit(*target, false);
             }
-            Task::Op(Op::Swap(a, b)) => {
-                visit(*a, false);
-                visit(*b, false);
-            }
+            Task::Op(Op::Swap(..)) => unreachable!("the walk renames wires at a swap"),
             Task::Op(Op::Phase { wires, .. }) => wires.iter().for_each(|&q| visit(q, true)),
             Task::Op(Op::Split(split)) => {
                 split.controls.iter().for_each(|&q| visit(q, true));

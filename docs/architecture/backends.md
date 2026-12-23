@@ -408,8 +408,9 @@ back from the output.
   limit admits it. The rank is taken over 64-bit hashes of the wires, so it saturates at
   `2^64`, and a collision could understate it. Amplitudes do not depend on it.
 - **Scope.** Results are exact to rounding, and nothing is pruned. Gate matrix entries of
-  modulus below `1e-15` are read as zero. Measurement, reset, classical control and save
-  points are rejected. `simulate` does not route here.
+  modulus below `1e-15` are read as zero, and a fused two-qubit gate counts as diagonal
+  when its other entries are all below `1e-12`. Measurement, reset, classical control and
+  save points are rejected. `simulate` does not route here.
 
 The tensor network serves circuits that mix every qubit but keep a small cut, such as
 shallow nearest-neighbor layers. The sparse backend serves circuits with few nonzero

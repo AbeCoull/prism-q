@@ -512,7 +512,7 @@ the mean. A round whose two invocations of one variant disagree by more than the
 threshold on the median row is dropped as disturbed and replaced, up to half as many
 rounds again. That test never compares A with B, so it cannot bias the change.
 
-A row reports the median over the undisturbed rounds, 16 at most, with a 95% interval
+A row reports the median over the undisturbed rounds, 12 at most, with a 95% interval
 from the order statistics. From the sixth undisturbed round on, verdicts are computed
 after every round, and the run stops once each filter interval lies wholly on one side
 of the threshold, each control median sits inside half the threshold, and no control
@@ -526,11 +526,11 @@ the threshold reads wide, and forces a RERUN only when some filter row's |change
 under three times the control's half-width: a 45% effect with a one-point interval
 stands on its own.
 
-Two same-code runs of six `circuits` rows took 17 minutes each and held every interval
-within -3.6% to +2.9%, the widest on the 180 us row. A 94 us busy wait injected into
-`statevector/random_d10/16` (7.9% of its 1.19 ms) read +9.4%, interval +5.7% to +11.0%,
-and failed the gate, while the five rows it did not reach and a control row read flat.
-The same filter through `bench_ab.sh` costs two builds of about 7 minutes each before
+Two same-code runs of six `circuits` rows took 17 minutes each at 16 rounds and held
+every interval within -3.6% to +2.9%, the widest on the 180 us row. A 94 us busy wait
+injected into `statevector/random_d10/16` (7.9% of its 1.19 ms) read +9.4%, interval
++5.7% to +11.0%, and failed the gate, while the five rows it did not reach and a control
+row read flat. The same filter through `bench_ab.sh` costs two builds of about 7 minutes each before
 its passes.
 
 Use `bench_ab.sh` for anything a switch cannot express: a change spread across many

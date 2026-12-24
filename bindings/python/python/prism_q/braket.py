@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import functools
 import re
+import secrets
 import sys
 import uuid
 from typing import Any
@@ -265,13 +266,14 @@ class PrismQSimulator(StateVectorSimulator):
         source = _inline_inputs(openqasm_ir.source, openqasm_ir.inputs)
         program = prism_q.parse_braket(source)
 
+        # Braket's own simulators draw afresh on every run, where PRISM-Q's default seed
+        # would repeat the same shots.
         seed = kwargs.get("seed")
+        if seed is None:
+            seed = secrets.randbits(64)
         result_types: list[ResultTypeValue] = []
         if result_irs:
-            eval_kwargs: dict[str, Any] = {"shots": shots}
-            if seed is not None:
-                eval_kwargs["seed"] = seed
-            values = program.evaluate(**eval_kwargs)
+            values = program.evaluate(seed=seed, shots=shots)
             for ir, entry in zip(result_irs, values, strict=True):
                 value = entry["value"]
                 # PRISM-Q always returns a list for expectation/variance/sample;
@@ -295,9 +297,7 @@ class PrismQSimulator(StateVectorSimulator):
             else:
                 circuit, noise = program.circuit, program.noise
                 slot_indices = [bit_index for _, bit_index, _ in slots]
-            sim = prism_q.simulate(circuit)
-            if seed is not None:
-                sim = sim.seed(seed)
+            sim = prism_q.simulate(circuit).seed(seed)
             if noise is not None:
                 sim = sim.noise(noise)
             bits = np.asarray(sim.shots(shots).shots, dtype=np.uint8)

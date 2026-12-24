@@ -82,8 +82,9 @@ struct GateCase {
     /// upward so the assembled unitary is the gate's own matrix.
     call: &'static str,
     num_qubits: usize,
-    /// True when the source angles mean different things under each dialect.
-    native_family: bool,
+    /// True when the call means different things under each dialect, and `expected`
+    /// is what Braket reads.
+    braket_reading: bool,
     expected: fn() -> Vec<Vec<Complex64>>,
 }
 
@@ -95,12 +96,12 @@ const fn case(
     GateCase {
         call,
         num_qubits,
-        native_family: false,
+        braket_reading: false,
         expected,
     }
 }
 
-const fn native_case(
+const fn braket_case(
     call: &'static str,
     num_qubits: usize,
     expected: fn() -> Vec<Vec<Complex64>>,
@@ -108,7 +109,7 @@ const fn native_case(
     GateCase {
         call,
         num_qubits,
-        native_family: true,
+        braket_reading: true,
         expected,
     }
 }
@@ -177,17 +178,17 @@ fn braket_cases() -> Vec<GateCase> {
                 &[off * phase(PHI), c(co, 0.0)],
             ])
         }),
-        case("U(0.7, 0.3, 0.4) q[0];", 1, || {
+        braket_case("U(0.7, 0.3, 0.4) q[0];", 1, || {
             let (co, si) = ((THETA / 2.0).cos(), (THETA / 2.0).sin());
             mat(&[
                 &[c(co, 0.0), -phase(LAMBDA) * si],
                 &[phase(PHI) * si, phase(PHI + LAMBDA) * co],
             ])
         }),
-        native_case("gpi(0.3) q[0];", 1, || {
+        braket_case("gpi(0.3) q[0];", 1, || {
             mat(&[&[zero(), phase(-PHI)], &[phase(PHI), zero()]])
         }),
-        native_case("gpi2(0.3) q[0];", 1, || {
+        braket_case("gpi2(0.3) q[0];", 1, || {
             let r = c(FRAC_1_SQRT_2, 0.0);
             let off = c(0.0, -FRAC_1_SQRT_2);
             mat(&[&[r, off * phase(-PHI)], &[off * phase(PHI), r]])
@@ -275,7 +276,7 @@ fn braket_cases() -> Vec<GateCase> {
         case("cphaseshift10(0.7) q[0], q[1];", 2, || {
             diagonal_phase(4, 2, THETA)
         }),
-        native_case("ms(0.3, 0.4, 0.7) q[0], q[1];", 2, || {
+        braket_case("ms(0.3, 0.4, 0.7) q[0], q[1];", 2, || {
             let (co, si) = ((THETA / 2.0).cos(), (THETA / 2.0).sin());
             let (d, o) = (c(co, 0.0), c(0.0, -si));
             let (sum, diff) = (PHI + LAMBDA, PHI - LAMBDA);
@@ -305,7 +306,7 @@ fn unitary_of(call: &str, num_qubits: usize, dialect: Dialect) -> Vec<Vec<Comple
 #[test]
 fn braket_gate_matrices() {
     for case in braket_cases() {
-        let dialect = if case.native_family {
+        let dialect = if case.braket_reading {
             Dialect::Braket
         } else {
             Dialect::Native
@@ -315,10 +316,10 @@ fn braket_gate_matrices() {
     }
 }
 
-// Only the hardware-native family reads its angles differently, so every other
-// name must be untouched by the dialect it is parsed under.
+// Only the hardware-native family and the built-in `U` read differently, so every
+// other name must be untouched by the dialect it is parsed under.
 #[test]
-fn dialect_moves_only_the_native_family() {
+fn dialect_moves_only_the_native_gates_and_builtin_u() {
     for case in braket_cases() {
         let native = unitary_of(case.call, case.num_qubits, Dialect::Native);
         let braket = unitary_of(case.call, case.num_qubits, Dialect::Braket);
@@ -327,7 +328,7 @@ fn dialect_moves_only_the_native_family() {
             .zip(&braket)
             .any(|(a, b)| a.iter().zip(b).any(|(x, y)| (x - y).norm() > SV_EPS));
         assert_eq!(
-            differs, case.native_family,
+            differs, case.braket_reading,
             "`{}` dialect sensitivity",
             case.call
         );
@@ -405,7 +406,7 @@ fn xy_is_the_interaction_not_a_pauli_rotation() {
 #[test]
 fn every_gate_round_trips_through_export() {
     for case in braket_cases() {
-        let dialect = if case.native_family {
+        let dialect = if case.braket_reading {
             Dialect::Braket
         } else {
             Dialect::Native

@@ -421,7 +421,8 @@ impl<'a> Parser<'a> {
         line_num: usize,
         out: &mut Vec<Instruction>,
     ) -> Result<()> {
-        let controlled = match gate_name {
+        let library_name = self.dialect.library_name(gate_name);
+        let controlled = match library_name {
             "rx" => Some("crx"),
             "ry" => Some("cry"),
             "rz" => Some("crz"),
@@ -442,7 +443,11 @@ impl<'a> Parser<'a> {
         let mut angles: SmallVec<[f64; 4]> = SmallVec::from_slice(params);
         if controlled == "cu" {
             gate_library::expect_param_count(gate_name, params, 3, line_num)?;
-            angles.push(0.0);
+            // `U` is `u3` times `e^(i theta/2)`.
+            angles.push(match library_name {
+                "U" => self.mix(&[(0.5, params[0])], 0.0),
+                _ => 0.0,
+            });
         } else {
             gate_library::expect_param_count(gate_name, params, 1, line_num)?;
         }
@@ -581,6 +586,7 @@ impl<'a> Parser<'a> {
             )?);
             return Ok(());
         }
+        let gate_name = self.dialect.library_name(gate_name);
 
         if let Some(instrs) =
             gate_library::resolve_decomposed_gate(gate_name, params, qubits, line_num)?

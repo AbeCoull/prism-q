@@ -602,9 +602,14 @@ fn test_phase_alias() {
 fn test_uppercase_u_gate() {
     let qasm = "OPENQASM 3.0;\nqubit[1] q;\nU(pi/2, 0, pi) q[0];";
     let c = parse(qasm).unwrap();
+    // The specification calls this a Hadamard "up to a non-standard global phase".
+    let phase = num_complex::Complex64::from_polar(1.0, std::f64::consts::FRAC_PI_4);
+    let expected = Gate::H
+        .matrix_2x2()
+        .map(|row| row.map(|entry| phase * entry));
     if let Instruction::Gate { gate, .. } = &c.instructions[0] {
         if let Gate::Fused(mat) = gate {
-            assert_mat_close(mat, &Gate::H.matrix_2x2(), 1e-12);
+            assert_mat_close(mat, &expected, 1e-12);
         } else {
             panic!("expected Fused");
         }

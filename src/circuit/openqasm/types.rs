@@ -89,7 +89,18 @@ pub(super) trait AngleEmitter {
                 let quarter = self.constant(std::f64::consts::FRAC_PI_2);
                 self.emit_euler(quarter, angles[0].clone(), angles[1].clone(), qubits[0]);
             }
-            "u3" | "u" | "U" => {
+            // `h p(theta) h` is `e^(i theta/2) rx(theta)`, and `s`, `sdg` turn the
+            // x axis into y, so the factor `U` carries needs no rotation of its own.
+            "U" => {
+                self.emit_rotation_nonzero(RotationKind::Phase, qubits, angles[2].clone());
+                self.emit_gate(Gate::Sdg, qubits);
+                self.emit_gate(Gate::H, qubits);
+                self.emit_rotation_nonzero(RotationKind::Phase, qubits, angles[0].clone());
+                self.emit_gate(Gate::H, qubits);
+                self.emit_gate(Gate::S, qubits);
+                self.emit_rotation_nonzero(RotationKind::Phase, qubits, angles[1].clone());
+            }
+            "u3" | "u" => {
                 self.emit_euler(
                     angles[0].clone(),
                     angles[1].clone(),

@@ -302,7 +302,15 @@ pub(crate) fn resolve_decomposed_gate(
             ];
             Ok(Some(vec![ig(Gate::Fused(Box::new(mat)), &[qubits[0]])]))
         }
-        "u3" | "u" | "U" => {
+        // The built-in `U` of OpenQASM 3 is `u3` times `e^(i theta/2)`, which makes
+        // it periodic in `2 pi`. A control turns that factor into a phase on itself.
+        "U" => {
+            expect_param_count(name, params, 3, line_num)?;
+            check_arity(name, qubits, 1)?;
+            let mat = cu_target_matrix(params[0], params[1], params[2], params[0] / 2.0);
+            Ok(Some(vec![ig(Gate::Fused(Box::new(mat)), &[qubits[0]])]))
+        }
+        "u3" | "u" => {
             expect_param_count(name, params, 3, line_num)?;
             check_arity(name, qubits, 1)?;
             let theta = params[0];

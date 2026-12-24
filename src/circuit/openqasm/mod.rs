@@ -178,23 +178,37 @@ mod types;
 pub(super) use types::unsupported;
 use types::*;
 
-/// Angle convention a program is read under.
+/// Vendor convention a program is read under.
 ///
 /// Vendors disagree on the units of the hardware-native family (`gpi`, `gpi2`,
 /// `ms`): IonQ's transpiler emits turns, Amazon Braket emits radians, and the
 /// gate names are the same either way. Every other gate takes radians under
 /// both.
+///
+/// The built-in `U` also differs. OpenQASM 3 defines it as `u3` times
+/// `e^(i theta/2)`, which a control or an amplitude shows, and Amazon Braket
+/// leaves that factor out.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 #[non_exhaustive]
 pub enum Dialect {
-    /// IonQ's reading: `gpi`, `gpi2`, and `ms` take turns.
+    /// IonQ's reading: `gpi`, `gpi2`, and `ms` take turns. `U` is the
+    /// specification's.
     #[default]
     Native,
-    /// Amazon Braket's reading: `gpi`, `gpi2`, and `ms` take radians.
+    /// Amazon Braket's reading: `gpi`, `gpi2`, and `ms` take radians, and `U`
+    /// is `u3`.
     Braket,
 }
 
 impl Dialect {
+    /// The gate-library name a built-in gate resolves under.
+    pub(crate) fn library_name(self, name: &str) -> &str {
+        match (self, name) {
+            (Dialect::Braket, "U") => "u",
+            _ => name,
+        }
+    }
+
     /// Convert a source angle for the hardware-native family into turns, the
     /// unit [`gate_library::ms_matrix`] and its peers take.
     pub(crate) fn native_turns(self, angle: f64) -> f64 {

@@ -33,6 +33,12 @@ impl<'c> Simulate<'c, Seeded> {
         observables: &[Vec<PauliTerm>],
     ) -> Result<ExpectationResult> {
         self.reject_saves("expectation_values_reported")?;
+        if let Some(named) = self.named_clifford() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .expectation_values_reported(observables);
+        }
         validate_observables(observables, self.circuit.num_qubits)?;
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
@@ -247,6 +253,12 @@ impl<'c> Simulate<'c, Seeded> {
         trajectories: usize,
     ) -> Result<ExpectationResult> {
         self.reject_saves("expectation_values_sampled")?;
+        if let Some(named) = self.named_clifford() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .expectation_values_sampled(observables, trajectories);
+        }
         if trajectories == 0 {
             return Err(PrismError::InvalidParameter {
                 message: "trajectories must be at least 1".into(),
@@ -342,6 +354,12 @@ impl<'c> Simulate<'c, Seeded> {
         observable: &PauliObservable,
     ) -> Result<ObservableExpectation> {
         self.reject_saves("observable_expectation")?;
+        if let Some(named) = self.named_clifford_past_dense() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .observable_expectation(observable);
+        }
         self.observable_expectation_ref(observable)
     }
 
@@ -649,6 +667,12 @@ impl<'c> Simulate<'c, Seeded> {
     /// terms over `H`'s `T` terms.
     pub fn observable_variance(self, observable: &PauliObservable) -> Result<ObservableVariance> {
         self.reject_saves("observable_variance")?;
+        if let Some(named) = self.named_clifford() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .observable_variance(observable);
+        }
         validate_weighted_observable(observable.terms(), self.circuit.num_qubits)?;
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;

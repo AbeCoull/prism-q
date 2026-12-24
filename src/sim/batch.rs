@@ -813,6 +813,10 @@ pub(super) fn run_batch_entry(
     held: &mut HeldBackend,
     limits: &ResolvedLimits,
 ) -> Result<RunOutcome> {
+    let named = (kind.is_auto() && circuit.save_count() == 0)
+        .then(|| named_clifford_form(circuit, limits))
+        .flatten();
+    let circuit = named.as_ref().unwrap_or(circuit);
     let Some(plan) = batch_plan(kind, circuit, limits) else {
         *held = None;
         return run_with_internal(kind.clone(), circuit, seed, SimOptions::default(), limits);

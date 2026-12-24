@@ -152,6 +152,19 @@ impl<SeedState> Simulate<'_, SeedState> {
         query: Query<'_>,
         limits: &ResolvedLimits,
     ) -> Result<Plan> {
+        // Gradients differentiate the circuit's own angles and a state vector shows its
+        // phase, so neither reads the named form.
+        let named = match query {
+            Query::Gradient { .. } | Query::GradientShift { .. } | Query::StateVector => None,
+            Query::Observable(_) => self.named_clifford_past_dense(),
+            _ => self.named_clifford(),
+        };
+        if let Some(named) = named {
+            let mut plan = self.over(&named).plan_with_limits(query, limits)?;
+            // An explicit backend runs the circuit as written.
+            plan.alternatives = self.rejected_alternatives(limits);
+            return Ok(plan);
+        }
         validate_kind_parameters(&self.kind)?;
         match query {
             Query::Gradient {
@@ -235,11 +248,7 @@ impl<SeedState> Simulate<'_, SeedState> {
                 reason: "require_exact declines a route that may approximate its result".into(),
             });
         }
-        for (kind, backend) in registry::explicit_plan_alternatives(limits) {
-            if let Err(error) = validate_explicit_backend(&kind, self.circuit, limits) {
-                plan.alternatives.push((backend, RejectReason { error }));
-            }
-        }
+        plan.alternatives.extend(self.rejected_alternatives(limits));
         if matches!(query, Query::Run) && plan.would_fail.is_none() {
             plan.would_fail =
                 check_probability_width(&plan, self.circuit.num_qubits, limits, false).err();
@@ -249,6 +258,20 @@ impl<SeedState> Simulate<'_, SeedState> {
                 estimate_buffers(&plan, self.circuit, query, self.noise_model.is_some());
         }
         Ok(plan)
+    }
+
+    fn rejected_alternatives(
+        &self,
+        limits: &ResolvedLimits,
+    ) -> Vec<(ResolvedBackend, RejectReason)> {
+        registry::explicit_plan_alternatives(limits)
+            .into_iter()
+            .filter_map(|(kind, backend)| {
+                validate_explicit_backend(&kind, self.circuit, limits)
+                    .err()
+                    .map(|error| (backend, RejectReason { error }))
+            })
+            .collect()
     }
 }
 

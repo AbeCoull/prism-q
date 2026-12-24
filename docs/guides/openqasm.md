@@ -29,7 +29,8 @@ let result = simulate(&circuit).seed(42).run().unwrap();
 | `parse_braket` | A `BraketProgram`: circuit, parameters, result requests and noise (see [Amazon Braket Programs](./braket.md)) |
 
 `Dialect::Native`, the default, reads `gpi`, `gpi2` and `ms` angles in turns;
-`Dialect::Braket` reads them in radians and accepts `#pragma braket` lines.
+`Dialect::Braket` reads them in radians and accepts `#pragma braket` lines. The two also
+differ in the phase of the built-in `U` (see [Supported gates](#supported-gates)).
 
 ## Exporting
 
@@ -286,6 +287,10 @@ A `box[d]` whose delays run past `d` is a `Parse` error.
   cu1, cu3, u0, u1, u2, u3/u/U, c3sqrtx. The legacy `qelib1.inc` names follow that file's
   definitions: `cu1` is `cp`, `cu3(θ, φ, λ)` is `cu(θ, φ, λ, 0)`, `u0` is the identity
   and `c3sqrtx` is `sx` under three controls.
+- The built-in `U(θ, φ, λ)` is the specification's: `u3(θ, φ, λ)` times `e^(iθ/2)`. The
+  factor is a global phase until a control makes it a phase on the control qubit, so
+  `ctrl @ U(θ, φ, λ)` is `cu(θ, φ, λ, θ/2)`. Qiskit and Amazon Braket leave the factor
+  out: `Dialect::Braket` reads `U` that way, and `u` and `u3` never carry it.
 - Braket spellings: si, ti, v, vi, phaseshift, cphaseshift, cphaseshift00,
   cphaseshift01, cphaseshift10, cv, ccnot, prx, pswap, xy, xx, yy, zz. Most name a gate
   the list above carries; `cphaseshift00/01/10`, `pswap` and `xy` are their own matrices.
@@ -540,7 +545,8 @@ emitted as the rotations it equals, global phase included:
 
 | Call | Emitted |
 |---|---|
-| `U(theta, phi, lam)`, `u3`, `u2`, `u1` | `p(lam)`, `ry(theta)`, `p(phi)` |
+| `u3(theta, phi, lam)`, `u2`, `u1` | `p(lam)`, `ry(theta)`, `p(phi)` |
+| `U(theta, phi, lam)` | `p(lam)`, `p(theta)` between basis changes, `p(phi)` |
 | `r(theta, phi)`, `prx` | `rz(-phi)`, `rx(theta)`, `rz(phi)` |
 | `cp(lam) a, b`, `cphase`, `cphaseshift` | `p(lam / 2) a`, `rz(lam / 2) b`, `rzz(-lam / 2) a, b` |
 | `crz(theta) c, t` | `rz(theta / 2) t`, `rzz(-theta / 2) c, t` |

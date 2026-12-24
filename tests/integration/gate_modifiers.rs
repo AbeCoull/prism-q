@@ -695,3 +695,144 @@ fn closed_form_fractional_powers_reach_wide_controls_and_pauli_rotations() {
         "pow(0.5) @ rzz(5*pi/2)",
     );
 }
+
+/// `U(theta, phi, lambda)` as the OpenQASM 3 specification writes it.
+fn spec_u(theta: f64, phi: f64, lambda: f64) -> Vec<Vec<Complex64>> {
+    let i = Complex64::i();
+    let e = |angle: f64| Complex64::from_polar(1.0, angle);
+    let (plus, minus) = (1.0 + e(theta), 1.0 - e(theta));
+    vec![
+        vec![plus * 0.5, -i * e(lambda) * minus * 0.5],
+        vec![i * e(phi) * minus * 0.5, e(phi + lambda) * plus * 0.5],
+    ]
+}
+
+const U_ANGLES: [(f64, f64, f64); 4] = [
+    (0.7, -1.3, 2.1),
+    (std::f64::consts::PI, 0.0, std::f64::consts::PI),
+    (std::f64::consts::FRAC_PI_2, 0.0, std::f64::consts::PI),
+    (-2.4, 0.9, 0.0),
+];
+
+#[test]
+fn builtin_u_is_the_matrix_the_specification_gives() {
+    for (theta, phi, lambda) in U_ANGLES {
+        let call = format!("U({theta}, {phi}, {lambda})");
+        let expected = spec_u(theta, phi, lambda);
+        let close = |actual: &[Vec<Complex64>], expected: &[Vec<Complex64>], label: &str| {
+            common::assert_unitary_close(actual, expected, SV_EPS, &format!("{label} {call}"));
+        };
+        close(&unitary(1, &format!("{call} q[0];")), &expected, "plain");
+        close(
+            &unitary(2, &format!("ctrl @ {call} q[0], q[1];")),
+            &controlled(&expected, true),
+            "ctrl @",
+        );
+        close(
+            &unitary(2, &format!("negctrl @ {call} q[0], q[1];")),
+            &controlled(&expected, false),
+            "negctrl @",
+        );
+        close(
+            &unitary(3, &format!("ctrl(2) @ {call} q[0], q[1], q[2];")),
+            &controlled(&controlled(&expected, true), true),
+            "ctrl(2) @",
+        );
+        close(
+            &unitary(2, &format!("ctrl @ inv @ {call} q[0], q[1];")),
+            &controlled(&spec_u(-theta, -lambda, -phi), true),
+            "ctrl @ inv @",
+        );
+    }
+}
+
+// The definitions `stdgates.inc` builds from `U` and `gphase`. A wrong phase on
+// `U` leaves the plain gate right and turns the controlled one into another gate.
+#[test]
+fn a_control_on_a_gate_defined_from_u_matches_the_standard_gate() {
+    for (definition, call, standard) in [
+        ("gate g a { U(pi, 0, pi) a; gphase(-pi/2); }", "g", "cx"),
+        (
+            "gate g a { U(pi, pi/2, pi/2) a; gphase(-pi/2); }",
+            "g",
+            "cy",
+        ),
+        ("gate g a { U(pi/2, 0, pi) a; gphase(-pi/4); }", "g", "ch"),
+        (
+            "gate g(t) a { U(t, -pi/2, pi/2) a; gphase(-t/2); }",
+            "g(0.7)",
+            "crx(0.7)",
+        ),
+        (
+            "gate g(t) a { U(t, 0, 0) a; gphase(-t/2); }",
+            "g(0.7)",
+            "cry(0.7)",
+        ),
+    ] {
+        common::assert_unitary_close(
+            &unitary(2, &format!("{definition}\nctrl @ {call} q[0], q[1];")),
+            &unitary(2, &format!("{standard} q[0], q[1];")),
+            SV_EPS,
+            standard,
+        );
+    }
+    common::assert_unitary_close(
+        &unitary(
+            2,
+            "p(0.4 - 0.7/2) q[0];\nctrl @ U(0.7, -1.3, 2.1) q[0], q[1];",
+        ),
+        &unitary(2, "cu(0.7, -1.3, 2.1, 0.4) q[0], q[1];"),
+        SV_EPS,
+        "cu",
+    );
+}
+
+#[test]
+fn a_u_reading_an_input_binds_to_the_same_unitary() {
+    for body in [
+        "U(a, b, c) q[0];",
+        "U(a, 0.3, -0.4) q[0];",
+        "U(0.7, b, c) q[0];",
+        "ctrl @ U(a, b, c) q[0], q[1];",
+        "negctrl @ U(a, b, c) q[0], q[1];",
+        "ctrl @ U(0.7, b, c) q[0], q[1];",
+        "gate g(t) x { U(t, 0, 0) x; }\ng(2 * a) q[0];",
+    ] {
+        let source = format!(
+            "OPENQASM 3.0;\ninput float a;\ninput float b;\ninput float c;\nqubit[2] q;\n{body}\n"
+        );
+        let (template, params) = openqasm::parse_parametric(&source).unwrap();
+        let values = [0.7, -1.3, 2.1];
+        let bound = params.bind(&template, &values).unwrap();
+        let literal = "const float a = 0.7;\nconst float b = -1.3;\nconst float c = 2.1;\n";
+        common::assert_unitary_close(
+            &circuit_unitary(&bound),
+            &unitary(2, &format!("{literal}{body}")),
+            SV_EPS,
+            body,
+        );
+    }
+}
+
+// Braket's own simulator reads `U` without the factor, the way `u` and `u3` are
+// read everywhere.
+#[test]
+fn the_braket_dialect_reads_u_without_the_phase() {
+    let braket = |body: &str| {
+        let source = format!("OPENQASM 3.0;\nqubit[2] q;\n{body}\n");
+        circuit_unitary(&openqasm::parse_with(&source, openqasm::Dialect::Braket).unwrap())
+    };
+    for modifier in ["", "ctrl @ ", "negctrl @ "] {
+        let qubits = if modifier.is_empty() {
+            "q[1]"
+        } else {
+            "q[0], q[1]"
+        };
+        let upper = braket(&format!("{modifier}U(0.7, -1.3, 2.1) {qubits};"));
+        for lower in ["u", "u3"] {
+            let call = format!("{modifier}{lower}(0.7, -1.3, 2.1) {qubits};");
+            common::assert_unitary_close(&upper, &braket(&call), SV_EPS, &call);
+            common::assert_unitary_close(&upper, &unitary(2, &call), SV_EPS, &call);
+        }
+    }
+}

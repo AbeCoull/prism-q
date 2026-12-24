@@ -363,7 +363,7 @@ fn test_scalar_expectation_with_idle_qubits() {
     assert!((actual - expected).abs() < EPS, "{actual} vs {expected}");
 }
 
-// Fourteen brickwork layers on 14 qubits under Z on every qubit stay below
+// Fourteen brickwork layers on 14 qubits under X on every qubit stay below
 // `HYPERCUT_PEAK_THRESHOLD` and `PARALLEL_THRESHOLD_QUBITS` while planning
 // lower fused (total 381897 against 398793 at peak 65536), so the fused
 // network is the one contracted across all derived host tile budgets.

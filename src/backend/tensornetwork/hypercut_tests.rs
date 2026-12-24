@@ -417,33 +417,37 @@ fn test_hypercut_runs_on_a_large_total_under_the_peak_threshold() {
 }
 
 // The plain network's greedy plan peaks at the refinement threshold while the
-// fused one stays under it, so the fused plan is contracted without a search.
+// fused one stays under it, so the fused plan is kept without a search. Fusing
+// without statevector batching keeps the input the same on every cache size.
 #[test]
 fn test_a_cheap_fused_plan_skips_refining_the_plain_one() {
+    use crate::circuit::fusion::{FusionProfile, fuse_circuit_for_backend};
+
     let hea = crate::circuits::hardware_efficient_ansatz(20, 7, 42);
     let terms = [PauliTerm::z(0), PauliTerm::z(10)];
-    let net = ScalarExpectationNetwork::for_observable(&hea, &terms).unwrap();
-    let metas: Vec<TensorMeta> = net.tensors.iter().map(TensorMeta::of).collect();
-    let greedy = plan_pairs(metas, None, usize::MAX, usize::MAX).unwrap();
-    assert!(greedy.peak >= HYPERCUT_PEAK_THRESHOLD, "{}", greedy.peak);
+    let greedy_peak = |net: &ScalarExpectationNetwork| {
+        let metas: Vec<TensorMeta> = net.tensors.iter().map(TensorMeta::of).collect();
+        plan_pairs(metas, None, usize::MAX, usize::MAX)
+            .unwrap()
+            .peak
+    };
+    let plain = ScalarExpectationNetwork::for_observable(&hea, &terms).unwrap();
+    assert!(greedy_peak(&plain) >= HYPERCUT_PEAK_THRESHOLD);
+    let fused = fuse_circuit_for_backend(&hea, true, 20, FusionProfile::Host, false);
+    let fused = ScalarExpectationNetwork::for_observable(&fused, &terms).unwrap();
+    assert!(greedy_peak(&fused) < HYPERCUT_PEAK_THRESHOLD);
 
-    let limits = crate::limits::ResolvedLimits::process_default();
     HYPERCUT_CALLS.with(|calls| calls.set(0));
-    let value = super::expectation::expectation_zero_state(&hea, &terms, &limits).unwrap();
-    let batch = super::expectation::plan_expectations(&hea, &[terms.to_vec()], &limits)
-        .unwrap()
-        .contract(&limits)
-        .unwrap();
+    let (mut network, kept, plan) =
+        super::expectation::plan_against_fused(plain, "plain", || Ok(Some((fused, "fused"))))
+            .unwrap();
     assert_eq!(HYPERCUT_CALLS.with(|calls| calls.get()), 0);
+    assert_eq!(kept, "fused");
 
-    let mut sv = crate::backend::statevector::StatevectorBackend::new(42);
-    crate::backend::Backend::init(&mut sv, 20, 0).unwrap();
-    crate::backend::Backend::apply_instructions(&mut sv, &hea.instructions).unwrap();
-    let want = crate::backend::Backend::pauli_expectations(&sv, &[terms.to_vec()]).unwrap()[0];
-    assert!((value - want).abs() < 1e-10, "{value} against {want}");
-    assert!(
-        (batch[0] - want).abs() < 1e-10,
-        "{} against {want}",
-        batch[0]
-    );
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(20, 0).unwrap();
+    sv.apply_instructions(&hea.instructions).unwrap();
+    let want = sv.pauli_expectations(&[terms.to_vec()]).unwrap()[0];
+    let got = replay_plan(&mut network.tensors, &plan).data[0].re;
+    assert!((got - want).abs() < 1e-10, "{got} against {want}");
 }

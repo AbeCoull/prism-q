@@ -544,7 +544,7 @@ fn plan_scalar(
 /// The two greedy plans are compared before either is refined: refinement costs
 /// more than contracting a plan under its thresholds, and one network often
 /// stays under them when the other does not.
-fn plan_against_fused<S>(
+pub(super) fn plan_against_fused<S>(
     network: ScalarExpectationNetwork,
     slots: S,
     fused: impl FnOnce() -> Result<Option<(ScalarExpectationNetwork, S)>>,

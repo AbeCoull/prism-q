@@ -67,7 +67,10 @@ cx q[0], q[1];
 c[0] = measure q[0]; // OQ3 measurement
 ```
 
-OpenQASM 2.0 `qreg q[3];`, `creg c[3];` and `measure q[0] -> c[0];` also work.
+OpenQASM 2.0 `qreg q[3];`, `creg c[3];` and `measure q[0] -> c[0];` also work. Under an
+`OPENQASM 2.0;` header the angles of a gate call follow that version: every number is a
+real, so `rx(1/2)` turns by 0.5, and `^` is a power. Under 3.0, or with no header, `1/2` is
+the integer 0 and `^` is exclusive or.
 
 A `bit` declaration may take a value: `bit b = measure q[0];` measures into it, and
 `bit[2] f = "00";` or `bit b = 0;` spell out the cleared register it starts as anyway. Bit

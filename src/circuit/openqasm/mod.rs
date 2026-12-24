@@ -7,7 +7,7 @@
 //!
 //! | Construct | Example | Notes |
 //! |-----------|---------|-------|
-//! | Header | `OPENQASM 3.0;` | 2.0 also accepted for compat; a later major version is rejected rather than read as 3 |
+//! | Header | `OPENQASM 3.0;` | 2.0 also accepted for compat, with its own reading of gate angles: every number is a real and `^` is a power. A later major version is rejected rather than read as 3 |
 //! | Include | `include "stdgates.inc";` | Accepted, ignored (gates built-in) |
 //! | Qubit declaration | `qubit[4] q;` | OQ3 syntax (primary) |
 //! | Bit declaration | `bit[4] c;` `bit b = measure q[0];` `bit[2] f = "00";` | OQ3 syntax (primary). An initializer is a measurement, or a bit string (most significant bit first) or value of all zeros |

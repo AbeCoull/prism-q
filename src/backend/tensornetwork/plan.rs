@@ -76,6 +76,14 @@ pub(super) const RESTART_PEAK_THRESHOLD: usize = 1 << 22;
 /// partitioning and reconfiguration overhead would rival execution time.
 pub(super) const HYPERCUT_PEAK_THRESHOLD: usize = 1 << 20;
 
+/// Planned elements at which the same refinement runs under
+/// [`HYPERCUT_PEAK_THRESHOLD`].
+///
+/// A light-cone network can hold a low peak across many contractions. From
+/// `1 << 21` elements in all, those take longer than the refinement does to plan
+/// them; near `1 << 20` the two break even.
+pub(super) const HYPERCUT_TOTAL_THRESHOLD: usize = 1 << 21;
+
 /// Noise scales for the restart sweep, in doublings of the size key.
 ///
 /// Measured on `hardware_efficient_ansatz(n, 7)` scalar networks under the
@@ -381,18 +389,32 @@ thread_local! {
 }
 
 /// Plan greedily, then refine with HyperCut and subtree reconfiguration once
-/// the greedy peak reaches [`HYPERCUT_PEAK_THRESHOLD`], and with noisy restarts
-/// once it reaches [`RESTART_PEAK_THRESHOLD`], keeping the best plan by peak
-/// then total.
+/// the greedy peak reaches [`HYPERCUT_PEAK_THRESHOLD`] or its total reaches
+/// [`HYPERCUT_TOTAL_THRESHOLD`], and with noisy restarts once the peak reaches
+/// [`RESTART_PEAK_THRESHOLD`], keeping the best plan by peak then total.
 ///
-/// The greedy plan competes, so the peak never rises. Below both thresholds
+/// The greedy plan competes, so the peak never rises. Below every threshold
 /// the single pass pays one metadata copy and no more.
 pub(super) fn plan_with_restarts(tensors: &[Tensor]) -> ContractionPlan {
+    refine_plan(tensors, greedy_plan(tensors))
+}
+
+/// The single greedy pass [`plan_with_restarts`] starts from.
+pub(super) fn greedy_plan(tensors: &[Tensor]) -> ContractionPlan {
     #[cfg(test)]
     PLANNER_CALLS.with(|calls| calls.set(calls.get() + 1));
     let slots: Vec<TensorMeta> = tensors.iter().map(TensorMeta::of).collect();
-    let greedy = plan_pairs(slots, None, usize::MAX, usize::MAX).expect("unbounded pass completes");
-    let run_hypercut = greedy.peak >= HYPERCUT_PEAK_THRESHOLD;
+    plan_pairs(slots, None, usize::MAX, usize::MAX).expect("unbounded pass completes")
+}
+
+/// Whether [`refine_plan`] would search past `greedy`.
+pub(super) fn needs_refinement(greedy: &ContractionPlan) -> bool {
+    greedy.peak >= HYPERCUT_PEAK_THRESHOLD || greedy.total >= HYPERCUT_TOTAL_THRESHOLD
+}
+
+/// The refinement half of [`plan_with_restarts`], on `tensors`' greedy plan.
+pub(super) fn refine_plan(tensors: &[Tensor], greedy: ContractionPlan) -> ContractionPlan {
+    let run_hypercut = needs_refinement(&greedy);
     let run_restarts = greedy.peak >= RESTART_PEAK_THRESHOLD;
     if !run_hypercut && !run_restarts {
         return greedy;

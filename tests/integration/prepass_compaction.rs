@@ -178,8 +178,9 @@ fn noiseless_shallow_grid_compaction_and_clustering_match_oracle() {
 
 #[test]
 fn wide_shallow_grid_exact_auto_past_sv_cap_and_plan_parity() {
-    // 32q 3-regular QAOA (p = 2): expander topology declines TN and would fall to
-    // approximate MPS, while every local 2-hop cone fits in <= 14 qubits for exact SV rescue.
+    // 32q 3-regular QAOA (p = 2): every local 2-hop cone fits in <= 14 qubits. The tensor
+    // network takes it by default; under a peak cap too small for it, clustered exact
+    // statevectors do, where approximate MPS would otherwise answer.
     let n = 32usize;
     let mut edges = Vec::new();
     for i in 0..n {
@@ -227,12 +228,21 @@ fn wide_shallow_grid_exact_auto_past_sv_cap_and_plan_parity() {
     assert_eq!(r_single.metadata.reason, p_single.rule);
     assert_eq!(r_single.metadata.exactness, Exactness::Exact);
 
-    // Full MaxCut Hamiltonian (all 2q ZZ edges): clustered exact Statevector past sv_cap.
+    // Full MaxCut Hamiltonian (all 2q ZZ edges).
     let terms: Vec<(f64, Vec<PauliTerm>)> = edges
         .iter()
         .map(|&(a, b)| (-0.5, vec![PauliTerm::z(a), PauliTerm::z(b)]))
         .collect();
     let ham = PauliObservable::from_terms(terms).unwrap();
+    let r_tensor = simulate(&c)
+        .limits(tight)
+        .require_exact()
+        .seed(SEED)
+        .observable_expectation(&ham)
+        .unwrap();
+    assert_eq!(r_tensor.metadata.backend, ResolvedBackend::TensorNetwork);
+
+    let tight = tight.max_tn_peak_qubits(4);
     let p_ham = simulate(&c)
         .limits(tight)
         .require_exact()
@@ -249,7 +259,12 @@ fn wide_shallow_grid_exact_auto_past_sv_cap_and_plan_parity() {
         .unwrap();
     assert_eq!(r_ham.metadata.backend, p_ham.backend);
     assert_eq!(r_ham.metadata.reason, p_ham.rule);
-    assert!(r_ham.mean.is_finite());
+    assert!(
+        (r_ham.mean - r_tensor.mean).abs() < 1e-10,
+        "clusters {} against tensor network {}",
+        r_ham.mean,
+        r_tensor.mean
+    );
 
     let p_marg = simulate(&c)
         .limits(tight)

@@ -8,7 +8,8 @@ use super::TensorNetworkBackend;
 use super::expectation::{ScalarExpectationNetwork, expectation_zero_state};
 use super::hypercut::plan_hypercut_reconf;
 use super::plan::{
-    HYPERCUT_CALLS, HYPERCUT_PEAK_THRESHOLD, TensorMeta, plan_pairs, plan_with_restarts,
+    HYPERCUT_CALLS, HYPERCUT_PEAK_THRESHOLD, HYPERCUT_TOTAL_THRESHOLD, TensorMeta, plan_pairs,
+    plan_with_restarts,
 };
 use super::slice::replay_plan;
 use super::tensor::Tensor;
@@ -341,19 +342,19 @@ fn test_hypercut_best_of_both_guard_never_exceeds_greedy_peak() {
 
 #[test]
 fn test_hypercut_achieves_peak_reduction_on_grid_and_qaoa() {
-    let grid5 = grid_2d_circuit(5, 5, 4, 0xDEAD_BEEF);
-    let grid5_net = ScalarExpectationNetwork::for_observable(&grid5, &[PauliTerm::z(12)]).unwrap();
+    let grid5 = grid_2d_circuit(5, 5, 5, 0xDEAD_BEEF);
+    let grid5_net = ScalarExpectationNetwork::for_observable(&grid5, &[PauliTerm::x(12)]).unwrap();
     let grid5_metas: Vec<TensorMeta> = grid5_net.tensors.iter().map(TensorMeta::of).collect();
     let grid5_greedy = plan_pairs(grid5_metas.clone(), None, usize::MAX, usize::MAX).unwrap();
     assert!(
         grid5_greedy.peak >= HYPERCUT_PEAK_THRESHOLD,
-        "5x5 d=4 <Z_12> greedy peak {} below threshold",
+        "5x5 d=5 <X_12> greedy peak {} below threshold",
         grid5_greedy.peak
     );
     let grid5_hc = plan_hypercut_reconf(&grid5_metas, &grid5_greedy).unwrap();
     assert!(
         grid5_hc.peak * 4 <= grid5_greedy.peak,
-        "5x5 d=4 <Z_12> expected >=4x peak reduction: greedy={}, hypercut={}",
+        "5x5 d=5 <X_12> expected >=4x peak reduction: greedy={}, hypercut={}",
         grid5_greedy.peak,
         grid5_hc.peak
     );
@@ -390,4 +391,59 @@ fn test_hypercut_skips_easy_1d_brickwork_below_threshold() {
     assert_eq!(planned.pairs, greedy.pairs);
     assert_eq!(planned.peak, greedy.peak);
     assert_eq!(planned.total, greedy.total);
+}
+
+// The light cone of `Z_0 Z_20` peaks under the peak threshold on every greedy step, so
+// only the total sends it to the refinement.
+#[test]
+fn test_hypercut_runs_on_a_large_total_under_the_peak_threshold() {
+    let hea = crate::circuits::hardware_efficient_ansatz(40, 6, 42);
+    let net = ScalarExpectationNetwork::for_observable(&hea, &[PauliTerm::z(0), PauliTerm::z(20)])
+        .unwrap();
+    let metas: Vec<TensorMeta> = net.tensors.iter().map(TensorMeta::of).collect();
+    let greedy = plan_pairs(metas, None, usize::MAX, usize::MAX).unwrap();
+    assert!(greedy.peak < HYPERCUT_PEAK_THRESHOLD, "{}", greedy.peak);
+    assert!(greedy.total >= HYPERCUT_TOTAL_THRESHOLD, "{}", greedy.total);
+
+    HYPERCUT_CALLS.with(|calls| calls.set(0));
+    let plan = plan_with_restarts(&net.tensors);
+    assert_eq!(HYPERCUT_CALLS.with(|calls| calls.get()), 1);
+    assert!(
+        plan.total * 2 <= greedy.total,
+        "refined total {} against greedy {}",
+        plan.total,
+        greedy.total
+    );
+}
+
+// The plain network's greedy plan peaks at the refinement threshold while the
+// fused one stays under it, so the fused plan is contracted without a search.
+#[test]
+fn test_a_cheap_fused_plan_skips_refining_the_plain_one() {
+    let hea = crate::circuits::hardware_efficient_ansatz(20, 7, 42);
+    let terms = [PauliTerm::z(0), PauliTerm::z(10)];
+    let net = ScalarExpectationNetwork::for_observable(&hea, &terms).unwrap();
+    let metas: Vec<TensorMeta> = net.tensors.iter().map(TensorMeta::of).collect();
+    let greedy = plan_pairs(metas, None, usize::MAX, usize::MAX).unwrap();
+    assert!(greedy.peak >= HYPERCUT_PEAK_THRESHOLD, "{}", greedy.peak);
+
+    let limits = crate::limits::ResolvedLimits::process_default();
+    HYPERCUT_CALLS.with(|calls| calls.set(0));
+    let value = super::expectation::expectation_zero_state(&hea, &terms, &limits).unwrap();
+    let batch = super::expectation::plan_expectations(&hea, &[terms.to_vec()], &limits)
+        .unwrap()
+        .contract(&limits)
+        .unwrap();
+    assert_eq!(HYPERCUT_CALLS.with(|calls| calls.get()), 0);
+
+    let mut sv = crate::backend::statevector::StatevectorBackend::new(42);
+    crate::backend::Backend::init(&mut sv, 20, 0).unwrap();
+    crate::backend::Backend::apply_instructions(&mut sv, &hea.instructions).unwrap();
+    let want = crate::backend::Backend::pauli_expectations(&sv, &[terms.to_vec()]).unwrap()[0];
+    assert!((value - want).abs() < 1e-10, "{value} against {want}");
+    assert!(
+        (batch[0] - want).abs() < 1e-10,
+        "{} against {want}",
+        batch[0]
+    );
 }

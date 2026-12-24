@@ -700,6 +700,34 @@ fn below_cap_exact_low_bond_mps_routes_shots_and_expectations_with_zero_error() 
     }
 }
 
+// Every Rzz layer touches the whole register, so only a cone that drops the edges ZZ
+// commutes with stays small enough to undercut the MPS estimate.
+#[test]
+fn above_cap_qaoa_edge_expectation_takes_tensor() {
+    let n = 100;
+    let mut qaoa = Circuit::new(n, 0);
+    for q in 0..n {
+        qaoa.add_gate(Gate::H, &[q]);
+    }
+    for layer in 0..3 {
+        for q in 0..n {
+            qaoa.add_gate(Gate::Rzz(0.4 + 0.1 * layer as f64), &[q, (q + 1) % n]);
+        }
+        for q in 0..n / 2 {
+            qaoa.add_gate(Gate::Rzz(0.4 + 0.1 * layer as f64), &[q, q + n / 2]);
+        }
+        for q in 0..n {
+            qaoa.add_gate(Gate::Rx(0.9 - 0.2 * layer as f64), &[q]);
+        }
+    }
+    let obs = vec![vec![PauliTerm::z(0), PauliTerm::z(1)]];
+    let cap = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(24)));
+    assert!(matches!(
+        decide_expectations(&BackendKind::Auto, &qaoa, &obs, &cap).unwrap(),
+        ExpectationRoute::Common(CommonObservableRoute::Tensor(_, RouteRule::TensorOverMps))
+    ));
+}
+
 #[test]
 fn above_cap_2d_grid_local_expectations_take_tensor_without_scaled_sparse_probe() {
     // 6x6 2D grid (36q) with 4 layers of rotations + nearest-neighbor 2D CZ edges.

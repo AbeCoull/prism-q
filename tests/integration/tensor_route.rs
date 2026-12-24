@@ -232,12 +232,21 @@ fn above_the_cap_local_observables_on_a_long_chain_take_the_tensor_path() {
     }
 }
 
-// Twelve layers on 48 qubits widen every two-local cone until the planned
-// contraction costs more than the MPS estimate, so the dry run declines.
+// Each layer past eleven on 48 qubits widens every two-local cone, and the planned
+// contraction outgrows the MPS run, whose units get cheaper as the bond grows.
 #[test]
 fn above_the_cap_a_plan_dearer_than_mps_stays_on_mps() {
-    let circuit = brickwork_circuit(48, 12, SEED);
-    assert_eq!(auto_backend(&circuit, &two_local(48)), ResolvedBackend::Mps);
+    for (depth, backend) in [
+        (11, ResolvedBackend::TensorNetwork),
+        (12, ResolvedBackend::Mps),
+        (15, ResolvedBackend::Mps),
+    ] {
+        let circuit = brickwork_circuit(48, depth, SEED);
+        let plan = simulate(&circuit)
+            .plan(prism_q::Query::Expectation(&two_local(48)))
+            .unwrap();
+        assert_eq!(plan.backend, backend, "depth {depth}");
+    }
 }
 
 #[test]

@@ -49,6 +49,8 @@ pub(crate) struct RouteThresholds {
     pub(crate) tensor_route_mps_blocks_per_cone_gate: usize,
     pub(crate) tensor_plan_mps_cost_per_observable: f64,
     pub(crate) tensor_element_mps_cost: f64,
+    pub(crate) tensor_deep_mps_cost: f64,
+    pub(crate) tensor_element_deep_mps_cost: f64,
     pub(crate) causal_cone_max_sv_qubits: usize,
     pub(crate) causal_cone_sv_amplitudes_per_mps_unit: f64,
     pub(crate) causal_cone_cluster_mps_overhead: f64,
@@ -130,6 +132,8 @@ impl RouteThresholds {
         tensor_route_mps_blocks_per_cone_gate: 1,
         tensor_plan_mps_cost_per_observable: 4_000.0,
         tensor_element_mps_cost: 0.5,
+        tensor_deep_mps_cost: 1.5e6,
+        tensor_element_deep_mps_cost: 6.0,
         causal_cone_max_sv_qubits: 14,
         causal_cone_sv_amplitudes_per_mps_unit: 16.0,
         causal_cone_cluster_mps_overhead: 512.0,
@@ -343,6 +347,15 @@ pub(crate) const TENSOR_PLAN_MPS_COST_PER_OBSERVABLE: f64 =
 /// `mps_apply_cost` units one planned tensor-network element costs.
 /// Bracketed by `auto/expectation_above_cap` (`brickwork_d8_local/128` against `brickwork_d10_zz/48`).
 pub(crate) const TENSOR_ELEMENT_MPS_COST: f64 = DEFAULT.tensor_element_mps_cost;
+
+/// `mps_apply_cost` from which its units run several times faster, on wide bonds where the
+/// SVD and GEMM kernels fork. Units past it buy planned elements at
+/// [`TENSOR_ELEMENT_DEEP_MPS_COST`]. Bracketed by `brickwork_circuit(48, d)` under eight
+/// two-local `Z` observables (the tensor network wins at 11 layers and loses at 12).
+pub(crate) const TENSOR_DEEP_MPS_COST: f64 = DEFAULT.tensor_deep_mps_cost;
+
+/// Units past [`TENSOR_DEEP_MPS_COST`] that one planned tensor-network element costs.
+pub(crate) const TENSOR_ELEMENT_DEEP_MPS_COST: f64 = DEFAULT.tensor_element_deep_mps_cost;
 
 /// Maximum cluster width (in qubits) for causal cone clustering on exact 1D MPS circuits.
 pub(crate) const CAUSAL_CONE_MAX_SV_QUBITS: usize = DEFAULT.causal_cone_max_sv_qubits;

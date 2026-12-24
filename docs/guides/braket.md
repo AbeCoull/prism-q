@@ -137,6 +137,9 @@ reports a 1,000-qubit ceiling to avoid capping Clifford, sparse and MPS circuits
 dense statevector width; dense statevector and density matrix runs remain bounded by host
 memory.
 
+Each run draws fresh shots, as Braket's own simulators do, not from the seed of 42 that
+`simulate` defaults to. Pass a seed to repeat a run: `device.run(circuit, shots=100, seed=7)`.
+
 Known differences and limits:
 
 - Input parameters: supplied `float` and `angle` `input` declarations are rewritten as

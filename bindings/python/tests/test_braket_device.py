@@ -159,6 +159,38 @@ def test_mid_circuit_measurement_branching():
     assert pq.measured_qubits == sv.measured_qubits == [0, 1]
 
 
+def _drawn(circuit, **kwargs):
+    """Measurements and sampled result values of one 64-shot run."""
+    result = LocalSimulator("prism_q").run(circuit, shots=64, **kwargs).result()
+    return result.measurements.tolist(), [np.asarray(v).tolist() for v in result.values]
+
+
+def test_runs_without_a_seed_draw_afresh():
+    circuit = Circuit()
+    for q in range(8):
+        circuit.h(q)
+    # 512 fair bits a run, so two equal runs mean a repeated seed.
+    first, _ = _drawn(circuit)
+    second, _ = _drawn(circuit)
+    assert first != second
+
+    circuit.sample(observables.Z())
+    first, first_values = _drawn(circuit)
+    second, second_values = _drawn(circuit)
+    assert first != second
+    assert first_values != second_values
+
+
+def test_a_seed_repeats_a_run():
+    circuit = Circuit()
+    for q in range(8):
+        circuit.h(q)
+    circuit.sample(observables.Z())
+    for seed in (0, 7):
+        assert _drawn(circuit, seed=seed) == _drawn(circuit, seed=seed)
+    assert _drawn(circuit, seed=0) != _drawn(circuit, seed=7)
+
+
 def test_clifford_circuit_beyond_statevector_limit():
     ghz = Circuit().h(0)
     for q in range(39):

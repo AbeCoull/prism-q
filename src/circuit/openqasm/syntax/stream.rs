@@ -1,6 +1,7 @@
 //! Cursor over a token slice, shared by the expression and statement parsers.
 
 use super::lexer::{Kind, Token};
+use crate::circuit::dynamic::ClassicalValue;
 use crate::error::{PrismError, Result};
 
 /// Nesting past which a parse fails rather than recursing further, so no source
@@ -33,6 +34,10 @@ pub(crate) struct Stream<'t, 'a> {
     /// Read the grammar `parse_dynamic` accepts: loops, and conditions and
     /// values over the full classical operator set.
     dynamic: bool,
+    /// The program opened with an OpenQASM 2 header.
+    legacy: bool,
+    /// Read numbers as OpenQASM 2 does: every one is a real, and `^` is a power.
+    reals: bool,
     depth: usize,
 }
 
@@ -42,6 +47,8 @@ impl<'t, 'a> Stream<'t, 'a> {
             tokens,
             at: 0,
             dynamic: false,
+            legacy: false,
+            reals: false,
             depth: 0,
         }
     }
@@ -51,12 +58,61 @@ impl<'t, 'a> Stream<'t, 'a> {
             tokens,
             at: 0,
             dynamic: true,
+            legacy: false,
+            reals: false,
             depth: 0,
         }
     }
 
     pub(crate) fn is_dynamic(&self) -> bool {
         self.dynamic
+    }
+
+    pub(crate) fn set_legacy(&mut self, legacy: bool) {
+        self.legacy = legacy;
+    }
+
+    /// Consume a number token and read it with `number`, as the version in force
+    /// holds it.
+    pub(crate) fn literal(
+        &mut self,
+        number: impl FnOnce(&str, usize) -> Result<ClassicalValue>,
+    ) -> Result<ClassicalValue> {
+        let token = self.advance();
+        let value = number(token.text, token.line as usize)?;
+        Ok(if self.reals {
+            ClassicalValue::Float(value.to_float())
+        } else {
+            value
+        })
+    }
+
+    /// Consume a power operator: `**`, or the `^` OpenQASM 2 spells it with.
+    pub(crate) fn eat_power(&mut self) -> bool {
+        self.eat(Kind::Pow) || (self.reals && self.eat(Kind::Caret))
+    }
+
+    /// Run `parse` over gate angles, the only expressions OpenQASM 2 has, by that
+    /// version's rules when the program declared it.
+    pub(crate) fn angles<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.with_reals(self.legacy, parse)
+    }
+
+    /// Run `parse` over a subscript or a width, which counts in whole numbers
+    /// even inside an angle.
+    pub(crate) fn integers<T>(&mut self, parse: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.with_reals(false, parse)
+    }
+
+    fn with_reals<T>(
+        &mut self,
+        reals: bool,
+        parse: impl FnOnce(&mut Self) -> Result<T>,
+    ) -> Result<T> {
+        let outer = std::mem::replace(&mut self.reals, reals);
+        let result = parse(self);
+        self.reals = outer;
+        result
     }
 
     /// The token the cursor sits on. Never past the end: a stream always ends

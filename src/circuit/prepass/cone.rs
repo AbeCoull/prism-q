@@ -19,6 +19,35 @@ struct ConeAnalysis {
     filtered_rzz: Vec<Option<Vec<(usize, usize, f64)>>>,
 }
 
+/// Gates of a unitary circuit that can change any of a set of Pauli observables. A gate
+/// they all commute with when it is reached cancels against its adjoint and is left out.
+pub(crate) struct ObservableCone(ConeAnalysis);
+
+impl ObservableCone {
+    /// `None` when `circuit` holds a measurement, a classically controlled instruction or
+    /// a save point, or when an observable reaches an unexpanded QFT block. Every gate and
+    /// observable must name qubits inside the register.
+    pub(crate) fn new<'a>(
+        circuit: &Circuit,
+        observables: impl IntoIterator<Item = &'a [PauliTerm]>,
+    ) -> Option<Self> {
+        let mut init_bwd = vec![LETTER_I; circuit.num_qubits];
+        for term in observables.into_iter().flatten() {
+            init_bwd[term.qubit] |= axis_bit(term.axis);
+        }
+        analyze_causal_cone(circuit, None, &init_bwd, None, None).map(Self)
+    }
+
+    pub(crate) fn keeps(&self, instruction: usize) -> bool {
+        self.0.keep_inst[instruction]
+    }
+
+    /// Edges left of a kept `BatchRzz` when the cone drops some of them.
+    pub(crate) fn kept_edges(&self, instruction: usize) -> Option<&[(usize, usize, f64)]> {
+        self.0.filtered_rzz[instruction].as_deref()
+    }
+}
+
 /// Compacted subcircuit for an expectation query (`1B` peeling + `1A` qubit compaction).
 pub(crate) struct CompactedExpectation {
     /// `None` when every observable reduced to a constant identity term (`k == 0`).

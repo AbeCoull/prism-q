@@ -18,6 +18,7 @@ use crate::backend::BasisSamples;
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::Circuit;
 use crate::circuit::Instruction;
+use crate::circuit::prepass::cone::ObservableCone;
 use crate::gates::{Gate, MultiFusedData};
 use crate::limits::LimitSource;
 use crate::pauli::{PauliAxis, PauliTerm};
@@ -362,14 +363,14 @@ fn test_scalar_expectation_with_idle_qubits() {
     assert!((actual - expected).abs() < EPS, "{actual} vs {expected}");
 }
 
-// Fourteen brickwork layers on 14 qubits under Z on every qubit stay below
+// Fourteen brickwork layers on 14 qubits under X on every qubit stay below
 // `HYPERCUT_PEAK_THRESHOLD` and `PARALLEL_THRESHOLD_QUBITS` while planning
 // lower fused (total 381897 against 398793 at peak 65536), so the fused
 // network is the one contracted across all derived host tile budgets.
 #[test]
 fn test_scalar_expectation_takes_the_fused_network_when_it_plans_lower() {
     let circuit = crate::circuits::brickwork_circuit(14, 14, 42);
-    let terms: Vec<PauliTerm> = (0..14).map(PauliTerm::z).collect();
+    let terms: Vec<PauliTerm> = (0..14).map(PauliTerm::x).collect();
 
     let unfused = plan_with_restarts(&scalar_network(&circuit, &terms).tensors);
     let fused_circuit = crate::circuit::fusion::fuse_circuit(&circuit, true);
@@ -384,15 +385,19 @@ fn test_scalar_expectation_takes_the_fused_network_when_it_plans_lower() {
     assert!((actual - expected).abs() < EPS, "{actual} vs {expected}");
 }
 
-// The build before gates were screened by the cone: every gate's ops, then the
-// cone over ops, then idle tensors dropped from a network over every qubit.
+// The build before gates were screened by the cone: every op of the gates the
+// observable does not commute with, then the cone over ops, then idle tensors
+// dropped from a network over every qubit.
 fn unscreened_network(circuit: &Circuit, terms: &[PauliTerm]) -> ScalarExpectationNetwork {
+    let cone = ObservableCone::new(circuit, [terms]).unwrap();
     let n = circuit.num_qubits;
     let mut axes = vec![None; n];
     observable_axes(terms, &mut axes, "test").unwrap();
     let mut ops = Vec::new();
-    for instruction in &circuit.instructions {
-        if let Instruction::Gate { gate, targets } = instruction {
+    for (index, instruction) in circuit.instructions.iter().enumerate() {
+        if let Instruction::Gate { gate, targets } = instruction
+            && cone.keeps(index)
+        {
             for_each_gate_tensor(gate, targets, n, |op| {
                 ops.push(op);
                 Ok(())
@@ -510,7 +515,7 @@ fn scalar_network(circuit: &Circuit, terms: &[PauliTerm]) -> ScalarExpectationNe
 }
 
 // hardware_efficient_ansatz(30, 7) is a recorded case of the greedy tree
-// peaking at 16.8M elements, past RESTART_PEAK_THRESHOLD, so the restart
+// peaking at 4.2M elements, past RESTART_PEAK_THRESHOLD, so the restart
 // arm runs. Planning walks metadata only, so no contraction executes here.
 #[test]
 fn transpose_matches_an_index_by_index_permutation() {
@@ -1979,7 +1984,7 @@ fn plan_bounded_expectations_declines_wide_mcu_without_allocating() {
         Gate::Mcu(Box::new(crate::gates::McuData::new(z_mat, (n - 1) as u8))),
         &targets,
     );
-    let obs = [vec![crate::PauliTerm::z(0)]];
+    let obs = [vec![crate::PauliTerm::x(0)]];
     assert!(plan_bounded_expectations(&c, &obs, AUTO_EXPECTATION_PEAK_BOUND, usize::MAX).is_none());
 }
 

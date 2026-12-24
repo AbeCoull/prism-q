@@ -6,6 +6,7 @@ use num_complex::Complex64;
 use smallvec::SmallVec;
 
 use crate::backend::tensor_peak_error;
+use crate::circuit::prepass::cone::ObservableCone;
 use crate::circuit::{Circuit, Instruction};
 use crate::error::{PrismError, Result};
 use crate::gates::{Gate, mcu_matrix};
@@ -15,7 +16,9 @@ use crate::limits::ResolvedLimits;
 use crate::pauli::{PauliAxis, PauliTerm};
 
 use super::LegId;
-use super::plan::{ContractionPlan, TensorMeta, plan_pairs, plan_with_restarts};
+use super::plan::{
+    ContractionPlan, TensorMeta, greedy_plan, needs_refinement, plan_pairs, refine_plan,
+};
 use super::slice::{
     ContractionLimits, LAST_DISCARDED, LAST_SLICE_COUNT, SlicePlan, choose_slices, contract_slices,
     contract_within_with_pool,
@@ -24,7 +27,21 @@ use super::tensor::{BufferPool, Tensor};
 use crate::hash::FxHashMap;
 
 type PauliSlotList = SmallVec<[(usize, usize); 8]>;
-type SupportCache = FxHashMap<SmallVec<[usize; 8]>, (usize, PauliSlotList)>;
+type Support = SmallVec<[usize; 8]>;
+type SupportCache = FxHashMap<Support, (usize, PauliSlotList)>;
+
+/// Positions of the observables on each support. They share one network, so its cone has
+/// to hold for every axis the batch asks of that support.
+fn support_groups(observables: &[Vec<PauliTerm>]) -> FxHashMap<Support, Vec<usize>> {
+    let mut groups: FxHashMap<Support, Vec<usize>> = FxHashMap::default();
+    for (index, observable) in observables.iter().enumerate() {
+        groups
+            .entry(sorted_support(observable))
+            .or_default()
+            .push(index);
+    }
+    groups
+}
 
 /// Rank-`2k` tensor of a `k`-qubit gate on legs `[out.., in..]`, conjugated for
 /// the bra copy when `conjugate` is set.
@@ -82,11 +99,38 @@ pub(super) fn pauli_tensor(axis: Option<PauliAxis>, bra_leg: LegId, ket_leg: Leg
     gate_tensor(pauli_matrix_data(axis), &[bra_leg], &[ket_leg], false)
 }
 
-/// Reject any non-unitary instruction or save point in `circuit` once per batch.
+/// Reject any non-unitary instruction, save point, or gate whose targets do not fit it or
+/// the register, once per batch. The cone walk indexes targets without checking them.
 fn validate_scalar_circuit(circuit: &Circuit) -> Result<()> {
     for instruction in &circuit.instructions {
         match instruction {
-            Instruction::Gate { .. } | Instruction::Barrier { .. } => {}
+            Instruction::Gate { gate, targets } => {
+                let lists_own_qubits = matches!(
+                    gate,
+                    Gate::BatchRzz(_)
+                        | Gate::DiagonalBatch(_)
+                        | Gate::MultiFused(_)
+                        | Gate::Multi2q(_)
+                ) || (matches!(gate, Gate::BatchPhase(_))
+                    && !targets.is_empty());
+                if !lists_own_qubits && targets.len() != gate.num_qubits() {
+                    return Err(PrismError::GateArity {
+                        gate: gate.name().to_string(),
+                        expected: gate.num_qubits(),
+                        got: targets.len(),
+                    });
+                }
+                for_each_gate_tensor_qubit(gate, targets, |q| {
+                    if q >= circuit.num_qubits {
+                        return Err(PrismError::InvalidQubit {
+                            index: q,
+                            register_size: circuit.num_qubits,
+                        });
+                    }
+                    Ok(())
+                })?;
+            }
+            Instruction::Barrier { .. } => {}
             Instruction::Save { label, .. } => {
                 return Err(crate::backend::save_not_applied("TensorNetwork", label));
             }
@@ -139,6 +183,17 @@ pub(super) fn observable_axes(
         axes[term.qubit] = Some(term.axis);
     }
     Ok(())
+}
+
+/// Gates of a validated `circuit` that can change any of `observables`.
+fn observable_cone<'a>(
+    circuit: &Circuit,
+    observables: impl IntoIterator<Item = &'a [PauliTerm]>,
+) -> Result<ObservableCone> {
+    ObservableCone::new(circuit, observables).ok_or_else(|| PrismError::BackendUnsupported {
+        backend: "tensor_network_scalar".to_string(),
+        operation: "QFT block scalar contraction without prior expansion".to_string(),
+    })
 }
 
 pub(super) struct ScalarExpectationNetwork {
@@ -204,11 +259,11 @@ impl ScalarExpectationNetwork {
     }
 
     /// `<0| U^dag P U |0>` over the backward light cone of `terms`, rejecting any
-    /// instruction that is not a unitary gate or a barrier. A gate whose qubits all
-    /// lie outside the cone cancels against its adjoint, and a qubit no kept gate
-    /// touches closes to `<0|0> = 1`, so neither enters the network. Gates are
-    /// screened by the qubits they touch before any matrix is built, so the build
-    /// costs the cone rather than the circuit.
+    /// instruction that is not a unitary gate or a barrier. A gate outside the cone,
+    /// or one the observable commutes with when it is reached, cancels against its
+    /// adjoint, and a qubit no kept gate touches closes to `<0|0> = 1`, so neither
+    /// enters the network. Gates are screened before any matrix is built, so the
+    /// build costs the cone rather than the circuit.
     pub(super) fn for_observable(circuit: &Circuit, terms: &[PauliTerm]) -> Result<Self> {
         Self::for_observable_bounded(circuit, terms, None)?.ok_or_else(|| {
             PrismError::InvalidParameter {
@@ -226,76 +281,49 @@ impl ScalarExpectationNetwork {
         let mut axes = vec![None; num_qubits];
         observable_axes(terms, &mut axes, "tensor-network scalar")?;
         validate_scalar_circuit(circuit)?;
-        let mut in_cone = vec![false; num_qubits];
-        let mut reached = vec![false; circuit.instructions.len()];
-        Self::for_observable_validated(
-            circuit,
-            &axes,
-            max_gate_elements,
-            &mut in_cone,
-            &mut reached,
-        )
-        .map(|opt| opt.map(|(network, _)| network))
+        let cone = observable_cone(circuit, [terms])?;
+        Self::for_observable_validated(circuit, &axes, &cone, max_gate_elements)
+            .map(|opt| opt.map(|(network, _)| network))
     }
 
     /// Build the backward-cone network for a pre-validated unitary `circuit`
-    /// and `axes`, reusing `in_cone` and `reached` scratch buffers. Also
-    /// returns `(qubit, tensor_slot)` for every non-identity Pauli tensor so
-    /// later observables with identical support can clone and patch in place.
+    /// from the gates `cone` keeps. Also returns `(qubit, tensor_slot)` for every
+    /// non-identity Pauli tensor so later observables with identical support can
+    /// clone and patch in place.
     fn for_observable_validated(
         circuit: &Circuit,
         axes: &[Option<PauliAxis>],
+        cone: &ObservableCone,
         max_gate_elements: Option<usize>,
-        in_cone: &mut [bool],
-        reached: &mut [bool],
     ) -> Result<Option<(Self, PauliSlotList)>> {
         let num_qubits = circuit.num_qubits;
-        for (slot, axis) in in_cone.iter_mut().zip(axes) {
-            *slot = axis.is_some();
-        }
-        reached.fill(false);
-        for (hit, instruction) in reached.iter_mut().zip(&circuit.instructions).rev() {
+        let mut ops = Vec::new();
+        for (index, instruction) in circuit.instructions.iter().enumerate() {
             let Instruction::Gate { gate, targets } = instruction else {
                 continue;
             };
-            let mut touches = false;
-            for_each_gate_tensor_qubit(gate, targets, |q| {
-                if q >= num_qubits {
-                    return Err(PrismError::InvalidQubit {
-                        index: q,
-                        register_size: num_qubits,
-                    });
-                }
-                touches |= in_cone[q];
+            if !cone.keeps(index) {
+                continue;
+            }
+            if let Some(edges) = cone.kept_edges(index) {
+                ops.extend(edges.iter().map(|&(q0, q1, theta)| {
+                    GateTensorOp::TwoQ(q0, q1, Gate::Rzz(theta).matrix_4x4())
+                }));
+                continue;
+            }
+            if let Some(bound) = max_gate_elements
+                && gate_tensor_exceeds_bound(gate, bound)
+            {
+                return Ok(None);
+            }
+            for_each_gate_tensor(gate, targets, num_qubits, |op| {
+                ops.push(op);
                 Ok(())
             })?;
-            if touches {
-                *hit = true;
-                for_each_gate_tensor_qubit(gate, targets, |q| {
-                    in_cone[q] = true;
-                    Ok(())
-                })?;
-            }
         }
 
-        let mut ops = Vec::new();
-        for (instruction, &is_reached) in circuit.instructions.iter().zip(reached.iter()) {
-            if let (true, Instruction::Gate { gate, targets }) = (is_reached, instruction) {
-                if let Some(bound) = max_gate_elements
-                    && gate_tensor_exceeds_bound(gate, bound)
-                {
-                    return Ok(None);
-                }
-                for_each_gate_tensor(gate, targets, num_qubits, |op| {
-                    ops.push(op);
-                    Ok(())
-                })?;
-            }
-        }
-
-        for (slot, axis) in in_cone.iter_mut().zip(axes) {
-            *slot = axis.is_some();
-        }
+        // The cone keeps a batched gate whole; screen its members by the qubits they touch.
+        let mut in_cone: Vec<bool> = axes.iter().map(Option::is_some).collect();
         let mut keep = vec![false; ops.len()];
         for (kept, op) in keep.iter_mut().zip(&ops).rev() {
             let qubits = op.qubits();
@@ -307,7 +335,7 @@ impl ScalarExpectationNetwork {
             }
         }
 
-        let mut network = Self::new(num_qubits, in_cone);
+        let mut network = Self::new(num_qubits, &in_cone);
         for (op, kept) in ops.into_iter().zip(keep) {
             if kept {
                 network.append_op(op);
@@ -498,27 +526,64 @@ fn plan_scalar(
 ) -> Result<(ScalarExpectationNetwork, ContractionPlan)> {
     let circuit = expand_scalar_circuit(circuit);
     let network = ScalarExpectationNetwork::for_observable(&circuit, pauli_terms)?;
+    let (network, (), plan) = plan_against_fused(network, (), || {
+        match crate::circuit::fusion::fuse_circuit(&circuit, true) {
+            Cow::Owned(fused) => {
+                let network = ScalarExpectationNetwork::for_observable(&fused, pauli_terms)?;
+                Ok(Some((network, ())))
+            }
+            Cow::Borrowed(_) => Ok(None),
+        }
+    })?;
+    Ok((network, plan))
+}
+
+/// Plan `network`, or the fused circuit's network from `fused` when its plan is
+/// lower by peak then total. `slots` travels with whichever network is kept.
+///
+/// The two greedy plans are compared before either is refined: refinement costs
+/// more than contracting a plan under its thresholds, and one network often
+/// stays under them when the other does not.
+pub(super) fn plan_against_fused<S>(
+    network: ScalarExpectationNetwork,
+    slots: S,
+    fused: impl FnOnce() -> Result<Option<(ScalarExpectationNetwork, S)>>,
+) -> Result<(ScalarExpectationNetwork, S, ContractionPlan)> {
     if network.tensors.is_empty() {
-        return Ok((
-            network,
-            ContractionPlan {
-                pairs: Vec::new(),
-                peak: 1,
-                total: 0,
-            },
-        ));
+        let plan = ContractionPlan {
+            pairs: Vec::new(),
+            peak: 1,
+            total: 0,
+        };
+        return Ok((network, slots, plan));
     }
-    let plan = plan_with_restarts(&network.tensors);
-    if plan.total >= FUSED_PLAN_TOTAL
-        && let Cow::Owned(fused) = crate::circuit::fusion::fuse_circuit(&circuit, true)
-    {
-        let fused_network = ScalarExpectationNetwork::for_observable(&fused, pauli_terms)?;
-        let fused_plan = plan_with_restarts(&fused_network.tensors);
-        if (fused_plan.peak, fused_plan.total) < (plan.peak, plan.total) {
-            return Ok((fused_network, fused_plan));
+    let lower = |a: &ContractionPlan, b: &ContractionPlan| (a.peak, a.total) < (b.peak, b.total);
+    let greedy = greedy_plan(&network.tensors);
+    if greedy.total < FUSED_PLAN_TOTAL {
+        let plan = refine_plan(&network.tensors, greedy);
+        return Ok((network, slots, plan));
+    }
+    let Some((fused_network, fused_slots)) = fused()? else {
+        let plan = refine_plan(&network.tensors, greedy);
+        return Ok((network, slots, plan));
+    };
+    let fused_greedy = greedy_plan(&fused_network.tensors);
+    if lower(&fused_greedy, &greedy) {
+        if !needs_refinement(&fused_greedy) {
+            return Ok((fused_network, fused_slots, fused_greedy));
+        }
+    } else if !needs_refinement(&greedy) {
+        return Ok((network, slots, greedy));
+    }
+
+    let plan = refine_plan(&network.tensors, greedy);
+    if plan.total >= FUSED_PLAN_TOTAL {
+        let fused_plan = refine_plan(&fused_network.tensors, fused_greedy);
+        if lower(&fused_plan, &plan) {
+            return Ok((fused_network, fused_slots, fused_plan));
         }
     }
-    Ok((network, plan))
+    Ok((network, slots, plan))
 }
 
 /// Largest greedy-tree intermediate, in elements, under which the `Auto`
@@ -631,10 +696,9 @@ pub(crate) fn plan_bounded_expectations(
         return None;
     }
 
-    let mut in_cone = vec![false; num_qubits];
-    let mut reached = vec![false; circuit.instructions.len()];
     let mut planned: Vec<(ScalarExpectationNetwork, ContractionPlan, Option<SlicePlan>)> =
         Vec::with_capacity(observables.len());
+    let groups = support_groups(observables);
     let mut support_cache: SupportCache = FxHashMap::default();
     let mut spent = 0usize;
 
@@ -654,12 +718,13 @@ pub(crate) fn plan_bounded_expectations(
             planned.push((network, plan, None));
             continue;
         }
+        let members = || groups[&key].iter().map(|&i| observables[i].as_slice());
+        let cone = observable_cone(&circuit, members()).ok()?;
         let (network, support_slots) = ScalarExpectationNetwork::for_observable_validated(
             &circuit,
             &axes,
+            &cone,
             Some(peak_bound),
-            &mut in_cone,
-            &mut reached,
         )
         .ok()??;
         let slots: Vec<TensorMeta> = network.tensors.iter().map(TensorMeta::of).collect();
@@ -738,12 +803,10 @@ pub(crate) fn plan_expectations(
         validate_scalar_circuit(&circuit)?;
     }
 
-    let mut in_cone = vec![false; num_qubits];
-    let mut reached = vec![false; circuit.instructions.len()];
     let mut fused_circuit: Option<Option<Circuit>> = None;
-    let mut fused_reached: Vec<bool> = Vec::new();
     let mut planned: Vec<(ScalarExpectationNetwork, ContractionPlan, Option<SlicePlan>)> =
         Vec::with_capacity(observables.len());
+    let groups = support_groups(observables);
     let mut support_cache: SupportCache = FxHashMap::default();
 
     for observable in observables {
@@ -756,54 +819,34 @@ pub(crate) fn plan_expectations(
             planned.push((network, plan, None));
             continue;
         }
-        let (mut network, mut support_slots) = ScalarExpectationNetwork::for_observable_validated(
-            &circuit,
-            &axes,
-            None,
-            &mut in_cone,
-            &mut reached,
-        )?
-        .ok_or_else(|| PrismError::InvalidParameter {
-            message: "unbounded observable network unexpectedly exceeded gate bound".into(),
-        })?;
-        let mut plan = if network.tensors.is_empty() {
-            ContractionPlan {
-                pairs: Vec::new(),
-                peak: 1,
-                total: 0,
-            }
-        } else {
-            #[cfg(test)]
+        let members = || groups[&key].iter().map(|&i| observables[i].as_slice());
+        let cone = observable_cone(&circuit, members())?;
+        let (network, support_slots) =
+            ScalarExpectationNetwork::for_observable_validated(&circuit, &axes, &cone, None)?
+                .ok_or_else(|| PrismError::InvalidParameter {
+                    message: "unbounded observable network unexpectedly exceeded gate bound".into(),
+                })?;
+        #[cfg(test)]
+        if !network.tensors.is_empty() {
             SCALAR_PLAN_CALLS.with(|c| c.set(c.get() + 1));
-            plan_with_restarts(&network.tensors)
-        };
-        if plan.total >= FUSED_PLAN_TOTAL {
-            let fused_ref = fused_circuit.get_or_insert_with(|| {
+        }
+        let (network, support_slots, plan) = plan_against_fused(network, support_slots, || {
+            let fused = fused_circuit.get_or_insert_with(|| {
                 match crate::circuit::fusion::fuse_circuit(&circuit, true) {
                     Cow::Owned(fused) => Some(fused),
                     Cow::Borrowed(_) => None,
                 }
             });
-            if let Some(fused) = fused_ref {
-                fused_reached.resize(fused.instructions.len(), false);
-                if let Some((fused_net, fused_slots)) =
-                    ScalarExpectationNetwork::for_observable_validated(
-                        fused,
-                        &axes,
-                        None,
-                        &mut in_cone,
-                        &mut fused_reached,
-                    )?
-                {
-                    let fused_plan = plan_with_restarts(&fused_net.tensors);
-                    if (fused_plan.peak, fused_plan.total) < (plan.peak, plan.total) {
-                        network = fused_net;
-                        support_slots = fused_slots;
-                        plan = fused_plan;
-                    }
-                }
+            match fused {
+                Some(fused) => ScalarExpectationNetwork::for_observable_validated(
+                    fused,
+                    &axes,
+                    &observable_cone(fused, members())?,
+                    None,
+                ),
+                None => Ok(None),
             }
-        }
+        })?;
         let idx = planned.len();
         planned.push((network, plan, None));
         support_cache.insert(key, (idx, support_slots));

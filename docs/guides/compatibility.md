@@ -177,3 +177,8 @@ Seeded output has changed in these releases:
     partial or permuted map, walk the full state where they sampled a table keyed by the
     measured bits, so fixed-seed counts on those circuits changed. A run with more shots
     keeps the host sampler and its output, including the table for a partial map.
+- 0.41.0: `Auto` runs a Clifford circuit that spells a gate as a matrix or an angle, such
+  as `U(pi/2,0,pi)` or `rz(pi/2)`, on the stabilizer engines from 16 qubits, or past the
+  statevector cap. Those circuits move from the statevector, or past the cap from the MPS,
+  and a prepared circuit moves with them on the bindings that make it Clifford. Fixed-seed
+  shots, counts and measured bits on those circuits changed.

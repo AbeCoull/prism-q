@@ -303,6 +303,7 @@ impl PreparedCircuit {
     /// backend reports.
     pub fn run(&mut self, values: &[f64], seed: u64) -> Result<RunOutcome> {
         let fused = self.bind_for_route(values)?;
+        let named = self.bound_request().named_clifford().is_some();
         let Self {
             kind,
             limits,
@@ -313,10 +314,14 @@ impl PreparedCircuit {
             fused: fused_circuit,
             ..
         } = self;
-        let circuit = if fused { &*fused_circuit } else { &*bound };
+        let circuit = if fused && !named {
+            &*fused_circuit
+        } else {
+            &*bound
+        };
         match route {
-            Some(route) => route.run(circuit, seed),
-            None => request(
+            Some(route) if !named => route.run(circuit, seed),
+            _ => request(
                 circuit,
                 kind,
                 *limits,
@@ -336,12 +341,14 @@ impl PreparedCircuit {
     /// terminal reports.
     pub fn shots(&mut self, values: &[f64], num_shots: usize, seed: u64) -> Result<ShotsResult> {
         self.params.check_values(values)?;
-        if let Some(terminal) = self.terminal_shots.as_mut()
+        self.params.write_angles(&mut self.bound, values);
+        let named = self.bound_request().named_clifford().is_some();
+        if !named
+            && let Some(terminal) = self.terminal_shots.as_mut()
             && let Some(result) = terminal.shots(values, num_shots, seed)
         {
             return result;
         }
-        self.params.write_angles(&mut self.bound, values);
         request(
             &self.bound,
             &self.kind,
@@ -366,12 +373,14 @@ impl PreparedCircuit {
         seed: u64,
     ) -> Result<CountsResult> {
         self.params.check_values(values)?;
-        if let Some(terminal) = self.terminal_shots.as_mut()
+        self.params.write_angles(&mut self.bound, values);
+        let named = self.bound_request().named_clifford().is_some();
+        if !named
+            && let Some(terminal) = self.terminal_shots.as_mut()
             && let Some(result) = terminal.sample_counts(values, num_shots, seed)
         {
             return result;
         }
-        self.params.write_angles(&mut self.bound, values);
         request(
             &self.bound,
             &self.kind,
@@ -438,6 +447,7 @@ impl PreparedCircuit {
     ) -> Result<Vec<f64>> {
         validate_observables(observables, self.template.num_qubits)?;
         let fused = self.bind_shifted_for_route(values, shift)?;
+        let named = self.bound_request().named_clifford().is_some();
         let Self {
             kind,
             limits,
@@ -449,7 +459,7 @@ impl PreparedCircuit {
             ..
         } = self;
         let applied = if fused { &*fused_circuit } else { &*bound };
-        if let Some(result) = route.as_mut().and_then(|route| {
+        if let Some(result) = route.as_mut().filter(|_| !named).and_then(|route| {
             route.expectation_values(bound, applied, observables, seed, require_exact)
         }) {
             return result;
@@ -483,6 +493,7 @@ impl PreparedCircuit {
     ) -> Result<ObservableExpectation> {
         validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
         let fused = self.bind_for_route(values)?;
+        let named = self.bound_request().named_clifford_past_dense().is_some();
         let Self {
             kind,
             limits,
@@ -496,6 +507,7 @@ impl PreparedCircuit {
         let applied = if fused { &*fused_circuit } else { &*bound };
         if let Some(result) = route
             .as_mut()
+            .filter(|_| !named)
             .and_then(|route| route.observable_expectation(bound, applied, observable, seed))
         {
             return result;
@@ -924,6 +936,18 @@ impl PreparedCircuit {
             seed,
             false,
             split,
+        )
+    }
+
+    /// The request `simulate` would answer for the current binding, which leaves the held
+    /// route when `Auto` reads the binding as a Clifford circuit.
+    fn bound_request(&self) -> Simulate<'_, Unseeded> {
+        request(
+            &self.bound,
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
         )
     }
 

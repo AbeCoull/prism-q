@@ -124,10 +124,8 @@ impl SliceCost {
     }
 }
 
-/// Minimum contraction step multiply-adds (`m * k * n`) that dispatch in
-/// parallel inside faer when outer slices run sequentially.
 #[cfg(feature = "parallel")]
-const INNER_PAR_FLOPS_MIN: usize = 1 << 20;
+use crate::backend::gemm::MIN_FAER_PAR_WORK as INNER_PAR_FLOPS_MIN;
 
 /// Minimum total slice work (complex multiply-adds) before extending a slice
 /// plan for multi-wave Rayon parallelism. Below this threshold extra slicing
@@ -145,25 +143,24 @@ const PAR_SLICE_TARGET_WAVES: usize = 3;
 #[cfg(feature = "parallel")]
 const MAX_PAR_SLICE_FLOP_OVERHEAD: f64 = 2.0;
 
-/// Maximum combined intermediate elements across concurrent slice workers:
-/// 2^28 Complex64 elements (4 GiB), allowing full thread concurrency for
-/// slices up to 2^24 elements on a 16-thread host while capping worker count
-/// when individual slices are very large.
 #[cfg(feature = "parallel")]
-const MAX_CONCURRENT_SLICE_ELEMS: usize = 1 << 28;
+pub(super) fn concurrent_slice_mem_cap(peak_cap: usize) -> usize {
+    let host_elems = crate::limits::memory::detected_budget_bytes().map_or(1usize << 28, |bytes| {
+        ((bytes / (2 * std::mem::size_of::<Complex64>() as u64)) as usize).max(1usize << 25)
+    });
+    peak_cap.max(host_elems)
+}
 
-/// Worker count for parallel slice execution: bounded by available threads,
-/// slice count, and a combined intermediate memory ceiling across workers.
 #[cfg(feature = "parallel")]
 pub(super) fn slice_concurrency(
     slice_peak: usize,
     slice_count: usize,
-    peak_cap: usize,
+    mem_cap: usize,
     threads: usize,
 ) -> usize {
-    let mem_cap = peak_cap.max(MAX_CONCURRENT_SLICE_ELEMS);
-    let by_mem = mem_cap / slice_peak.max(1);
-    by_mem.clamp(1, slice_count.max(1)).min(threads.max(1))
+    (mem_cap / slice_peak.max(1))
+        .clamp(1, slice_count.max(1))
+        .min(threads.max(1))
 }
 
 fn contraction_flops(a: &TensorMeta, b: &TensorMeta) -> usize {
@@ -611,7 +608,8 @@ fn estimate_slice_wall(
         .map_or(8, |p| p.count)
         .min(threads)
         .max(1) as f64;
-    let conc = slice_concurrency(metrics.peak, count, peak_cap, threads);
+    let mem_cap = concurrent_slice_mem_cap(peak_cap);
+    let conc = slice_concurrency(metrics.peak, count, mem_cap, threads);
     let hoisted = metrics.hoisted_flops as f64 / inner_par.min(2.0);
     let active_wall = if conc <= 1 {
         let par_part = metrics.active_par_flops as f64 / inner_par;
@@ -701,7 +699,7 @@ pub(super) fn search_slices_for_threads(
                 .min(limits.slice_budget);
             if base_flops >= MIN_PAR_SLICE_WORK && count < target_slices {
                 let max_flops = (base_flops as f64) * MAX_PAR_SLICE_FLOP_OVERHEAD;
-                let mem_cap = limits.peak_cap.max(MAX_CONCURRENT_SLICE_ELEMS);
+                let mem_cap = concurrent_slice_mem_cap(limits.peak_cap);
                 let target_peak = (mem_cap / threads).max(1);
                 let mut best_wall =
                     estimate_slice_wall(&state.metrics, count, limits.peak_cap, threads);
@@ -1155,7 +1153,7 @@ pub(super) fn contract_slices(
                 slice_concurrency(
                     slice.peak,
                     slice.count,
-                    peak_cap,
+                    concurrent_slice_mem_cap(peak_cap),
                     rayon::current_num_threads().max(1),
                 )
             };

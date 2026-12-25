@@ -14,18 +14,76 @@ use crate::gates::{DiagEntry, Gate};
 use crate::pauli::PauliAxis;
 
 use super::expectation::{GateTensorOp, append_gate_tensor, for_each_gate_tensor, pauli_tensor};
+use super::frontier::{
+    contract_cached_with_frontier, replay_verified_frontier, try_contract_frontier,
+};
 use super::plan::greedy_contract;
 use super::slice::{
-    CachedPlan, ContractionLimits, contract_cached, contract_cached_with_frontier,
-    contract_cached_with_pool, doubled_metadata_fingerprint, last_discarded, preflight_peak,
-    try_contract_frontier,
+    CachedPlan, ContractionLimits, contract_cached, contract_cached_with_pool,
+    doubled_metadata_fingerprint, last_discarded, preflight_peak,
 };
-use super::tensor::{BufferPool, Tensor, contract, transpose};
+use super::tensor::{BufferPool, Tensor, transpose};
 
 use super::*;
 
 pub(super) fn is_unitary_phase(phase: Complex64) -> bool {
     phase.is_finite() && (phase.norm_sqr() - 1.0).abs() <= UNITARY_EPS
+}
+
+fn extract_1q_marginal(rho: &Tensor, ket_leg: LegId, bra_leg: LegId) -> [[Complex64; 2]; 2] {
+    let axis = |leg: LegId| {
+        rho.legs
+            .iter()
+            .position(|&l| l == leg)
+            .expect("partial trace leaves both open legs on the result")
+    };
+    let ket_stride = if axis(ket_leg) == 0 { 2 } else { 1 };
+    let bra_stride = if axis(bra_leg) == 0 { 2 } else { 1 };
+    [
+        [rho.data[0], rho.data[bra_stride]],
+        [rho.data[ket_stride], rho.data[ket_stride + bra_stride]],
+    ]
+}
+
+fn apply_collapse_in_place(
+    tensor: &mut Tensor,
+    axis: usize,
+    out_leg: LegId,
+    outcome: bool,
+    reset: bool,
+    inv_norm: f64,
+) {
+    debug_assert_eq!(tensor.shape[axis], 2);
+    let inner: usize = tensor.shape[axis + 1..].iter().product();
+    let zero = Complex64::new(0.0, 0.0);
+    let scale = Complex64::new(inv_norm, 0.0);
+    let in_idx = usize::from(outcome);
+    let out_idx = if reset { 0 } else { in_idx };
+    for chunk in tensor.data.chunks_exact_mut(2 * inner) {
+        let (s0, s1) = chunk.split_at_mut(inner);
+        match (in_idx, out_idx) {
+            (0, 0) => {
+                for x in s0 {
+                    *x *= scale;
+                }
+                s1.fill(zero);
+            }
+            (1, 1) => {
+                s0.fill(zero);
+                for x in s1 {
+                    *x *= scale;
+                }
+            }
+            (1, 0) => {
+                for (d, &s) in s0.iter_mut().zip(s1.iter()) {
+                    *d = s * scale;
+                }
+                s1.fill(zero);
+            }
+            _ => unreachable!("reset targets |0> and non-reset preserves outcome"),
+        }
+    }
+    tensor.legs[axis] = out_leg;
 }
 
 pub(super) fn is_unitary_dense(mat: &[Complex64], dim: usize) -> bool {
@@ -165,9 +223,11 @@ impl TensorNetworkBackend {
         seed: u64,
         mut plans: Option<&mut [Option<CachedPlan>]>,
     ) -> Result<BasisSamples> {
+        use rand::RngExt;
+
         let n = self.num_qubits;
         let mut samples = BasisSamples::new(num_shots, n);
-        if n == 0 {
+        if n == 0 || num_shots == 0 {
             return Ok(samples);
         }
 
@@ -183,19 +243,147 @@ impl TensorNetworkBackend {
         reserve_dense_output(&mut probe, probe_len, self.name(), "native sampling")?;
         drop(probe);
 
-        let tensors = self.tensors.clone();
-        let output_legs = self.output_legs.clone();
-        let next_leg = self.next_leg;
-        let is_unitary = self.is_unitary.clone();
+        let base_tensors = self.tensors.clone();
+        let base_output_legs = self.output_legs.clone();
+        let base_next_leg = self.next_leg;
+        let base_is_unitary = self.is_unitary.clone();
+
+        let owner_axes: Vec<(usize, usize)> = base_output_legs
+            .iter()
+            .map(|&leg| {
+                let owner = base_tensors
+                    .iter()
+                    .position(|t| t.legs.contains(&leg))
+                    .expect("every output leg has an owner");
+                let axis = base_tensors[owner]
+                    .legs
+                    .iter()
+                    .position(|&l| l == leg)
+                    .expect("owner holds output leg");
+                (owner, axis)
+            })
+            .collect();
+        let mut unique_owners: Vec<usize> = owner_axes.iter().map(|&(owner, _)| owner).collect();
+        unique_owners.sort_unstable();
+        unique_owners.dedup();
+
+        let restore_touched = |backend: &mut Self| {
+            for &owner in &unique_owners {
+                backend.tensors[owner]
+                    .data
+                    .copy_from_slice(&base_tensors[owner].data);
+                backend.tensors[owner].legs = base_tensors[owner].legs.clone();
+            }
+            backend.output_legs.copy_from_slice(&base_output_legs);
+            backend.next_leg = base_next_leg;
+            backend.is_unitary.copy_from_slice(&base_is_unitary);
+        };
 
         let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        for shot in 0..num_shots {
+        let first = self.sample_one_shot(&mut rng, 0, &mut samples, plans.as_deref_mut());
+        self.close_query();
+        restore_touched(self);
+        first?;
+
+        if num_shots == 1 {
+            return Ok(samples);
+        }
+
+        let all_frontiers = self.tolerance.is_none()
+            && plans.as_deref().is_some_and(|slots| {
+                slots
+                    .iter()
+                    .all(|slot| slot.as_ref().is_some_and(CachedPlan::has_frontier))
+            });
+
+        if all_frontiers {
+            let cached_plans = plans.as_deref().expect("checked is_some");
+            let remaining = num_shots - 1;
+            let uniforms: Vec<f64> = (0..remaining * n).map(|_| rng.random::<f64>()).collect();
+            let words_per_shot = samples.words_per_shot();
+            let tail_words = &mut samples.words_mut()[words_per_shot..];
+
+            let run_shot = |work: &mut Vec<Tensor>,
+                            slots: &mut Vec<Option<Tensor>>,
+                            pool: &mut BufferPool,
+                            shot_uniforms: &[f64],
+                            shot_words: &mut [u64]| {
+                for (q, &uniform) in shot_uniforms.iter().enumerate() {
+                    let cached = cached_plans[q].as_ref().expect("frontier verified");
+                    let rho = replay_verified_frontier(work, cached, slots, pool);
+                    let ket_leg = base_output_legs[q];
+                    let bra_leg = ket_leg + base_next_leg + q;
+                    let rho_2x2 = extract_1q_marginal(&rho, ket_leg, bra_leg);
+                    let trace = (rho_2x2[0][0].re + rho_2x2[1][1].re).max(NORM_CLAMP_MIN);
+                    let prob_one = (rho_2x2[1][1].re / trace).clamp(0.0, 1.0);
+                    let outcome = uniform < prob_one;
+                    if outcome {
+                        shot_words[q / 64] |= 1u64 << (q % 64);
+                    }
+                    let inv_norm = crate::backend::measurement_inv_norm(outcome, prob_one);
+                    let (owner, axis) = owner_axes[q];
+                    apply_collapse_in_place(
+                        &mut work[owner],
+                        axis,
+                        base_next_leg + q,
+                        outcome,
+                        false,
+                        inv_norm,
+                    );
+                }
+                for &owner in &unique_owners {
+                    work[owner].data.copy_from_slice(&base_tensors[owner].data);
+                    work[owner].legs = base_tensors[owner].legs.clone();
+                }
+            };
+
+            #[cfg(feature = "parallel")]
+            let ran_parallel = {
+                let max_peak = cached_plans
+                    .iter()
+                    .filter_map(|slot| slot.as_ref().map(CachedPlan::peak))
+                    .max()
+                    .unwrap_or(0);
+                let workers = rayon::current_num_threads().min(remaining);
+                let fits_cap = max_peak.saturating_mul(workers) <= self.limits.tn_peak_elements();
+                if remaining >= 2 && !crate::backend::serial_kernels() && fits_cap {
+                    tail_words
+                        .par_chunks_mut(words_per_shot)
+                        .zip(uniforms.par_chunks_exact(n))
+                        .for_each_init(
+                            || (base_tensors.clone(), Vec::new(), BufferPool::default()),
+                            |(work, slots, pool), (shot_words, shot_uniforms)| {
+                                crate::backend::with_serial_kernels(|| {
+                                    run_shot(work, slots, pool, shot_uniforms, shot_words);
+                                });
+                            },
+                        );
+                    true
+                } else {
+                    false
+                }
+            };
+            #[cfg(not(feature = "parallel"))]
+            let ran_parallel = false;
+
+            if !ran_parallel {
+                let mut work = base_tensors.clone();
+                let mut slots = Vec::new();
+                let mut pool = BufferPool::default();
+                for (shot_words, shot_uniforms) in tail_words
+                    .chunks_exact_mut(words_per_shot)
+                    .zip(uniforms.chunks_exact(n))
+                {
+                    run_shot(&mut work, &mut slots, &mut pool, shot_uniforms, shot_words);
+                }
+            }
+            return Ok(samples);
+        }
+
+        for shot in 1..num_shots {
             let drawn = self.sample_one_shot(&mut rng, shot, &mut samples, plans.as_deref_mut());
             self.close_query();
-            self.tensors.clone_from(&tensors);
-            self.output_legs.clone_from(&output_legs);
-            self.next_leg = next_leg;
-            self.is_unitary.clone_from(&is_unitary);
+            restore_touched(self);
             drawn?;
         }
         Ok(samples)
@@ -218,25 +406,24 @@ impl TensorNetworkBackend {
     ) -> usize {
         let in_leg = self.output_legs[qubit];
         let out_leg = self.fresh_leg();
-        let zero = Complex64::new(0.0, 0.0);
-        let scale = Complex64::new(inv_norm, 0.0);
-
-        let in_idx = usize::from(outcome);
-        let out_idx = if reset { 0 } else { in_idx };
-        let mut data = vec![zero; 4];
-        data[out_idx * 2 + in_idx] = scale;
-
-        let projector = Tensor {
-            data,
-            shape: smallvec::smallvec![2, 2],
-            legs: smallvec::smallvec![out_leg, in_leg],
-        };
         let owner = self
             .tensors
             .iter()
             .position(|t| t.legs.contains(&in_leg))
             .expect("every output leg has an owner");
-        self.tensors[owner] = contract(&self.tensors[owner], &projector);
+        let axis = self.tensors[owner]
+            .legs
+            .iter()
+            .position(|&l| l == in_leg)
+            .expect("owner holds output leg");
+        apply_collapse_in_place(
+            &mut self.tensors[owner],
+            axis,
+            out_leg,
+            outcome,
+            reset,
+            inv_norm,
+        );
         self.output_legs[qubit] = out_leg;
         self.is_unitary[qubit] = false;
         owner
@@ -268,17 +455,20 @@ impl TensorNetworkBackend {
         (0..self.next_leg).map(|leg| leg + self.next_leg).collect()
     }
 
-    pub(super) fn double_cone_topology(
+    fn double_cone_topology_inner(
         &self,
         is_open: impl Fn(usize) -> bool,
+        only_open_components: bool,
     ) -> (Vec<bool>, usize, Vec<LegId>) {
         let mut needed = vec![false; self.next_leg];
         let mut open_legs = vec![false; self.next_leg];
+        let mut has_non_unitary = false;
         for (q, &leg) in self.output_legs.iter().enumerate() {
             if is_open(q) {
                 open_legs[leg] = true;
                 needed[leg] = true;
             } else if !self.is_unitary[q] {
+                has_non_unitary = true;
                 needed[leg] = true;
             }
         }
@@ -296,6 +486,48 @@ impl TensorNetworkBackend {
         }
         if kept_count == 0 {
             return (keep, 0, Vec::new());
+        }
+
+        if only_open_components && has_non_unitary {
+            let mut leg_holders = vec![[usize::MAX; 2]; self.next_leg];
+            let mut reachable = vec![false; self.tensors.len()];
+            let mut stack = Vec::new();
+            for (idx, (tensor, &kept)) in self.tensors.iter().zip(&keep).enumerate() {
+                if !kept {
+                    continue;
+                }
+                let mut touches_open = false;
+                for &leg in &tensor.legs {
+                    if open_legs[leg] {
+                        touches_open = true;
+                    }
+                    let slot = &mut leg_holders[leg];
+                    if slot[0] == usize::MAX {
+                        slot[0] = idx;
+                    } else {
+                        slot[1] = idx;
+                    }
+                }
+                if touches_open {
+                    reachable[idx] = true;
+                    stack.push(idx);
+                }
+            }
+            while let Some(u) = stack.pop() {
+                for &leg in &self.tensors[u].legs {
+                    let [h0, h1] = leg_holders[leg];
+                    let other = if h0 == u { h1 } else { h0 };
+                    if other != usize::MAX && !reachable[other] {
+                        reachable[other] = true;
+                        stack.push(other);
+                    }
+                }
+            }
+            kept_count = reachable.iter().filter(|&&r| r).count();
+            keep = reachable;
+            if kept_count == 0 {
+                return (keep, 0, Vec::new());
+            }
         }
 
         let mut holders = vec![0u8; self.next_leg];
@@ -324,7 +556,16 @@ impl TensorNetworkBackend {
     /// (either a non-unitary output leg or an internal leg whose downstream
     /// unitary gate was pruned) is closed directly against its bra twin.
     pub(super) fn double_cone(&self, is_open: impl Fn(usize) -> bool) -> Vec<Tensor> {
-        let (keep, kept_count, bra_legs) = self.double_cone_topology(is_open);
+        self.double_cone_inner(is_open, false)
+    }
+
+    fn double_cone_inner(
+        &self,
+        is_open: impl Fn(usize) -> bool,
+        only_open_components: bool,
+    ) -> Vec<Tensor> {
+        let (keep, kept_count, bra_legs) =
+            self.double_cone_topology_inner(is_open, only_open_components);
         if kept_count == 0 {
             return Vec::new();
         }
@@ -346,13 +587,14 @@ impl TensorNetworkBackend {
     /// outside `kept`, leaving each kept qubit's ket and bra indices open.
     ///
     /// A kept qubit's ket leg is its output leg and its bra leg is that id plus
-    /// [`Self::next_leg`].
+    /// [`Self::next_leg`]. Disconnected non-unitary components contribute only a
+    /// positive scalar factor that trace normalization cancels, so they are omitted.
     pub(super) fn double_for_partial_trace(&self, kept: &[usize]) -> Vec<Tensor> {
         let mut open = vec![false; self.num_qubits];
         for &q in kept {
             open[q] = true;
         }
-        self.double_cone(|q| open[q])
+        self.double_cone_inner(|q| open[q], true)
     }
 
     /// Contract `tr_{q != qubit} |psi><psi|` to its four entries, replaying
@@ -376,7 +618,8 @@ impl TensorNetworkBackend {
         let operation = "reduced density matrix";
         let rho = match (plan, dirty_mask) {
             (Some(slot), Some(dirty_mask)) => {
-                let (keep, kept_count, bra_legs) = self.double_cone_topology(|q| q == qubit);
+                let (keep, kept_count, bra_legs) =
+                    self.double_cone_topology_inner(|q| q == qubit, true);
                 let fingerprint =
                     doubled_metadata_fingerprint(&self.tensors, &keep, kept_count, &bra_legs);
                 if let Some(hit) =
@@ -441,19 +684,7 @@ impl TensorNetworkBackend {
         };
         self.book_truncation();
 
-        let axis = |leg: LegId| {
-            rho.legs
-                .iter()
-                .position(|&l| l == leg)
-                .expect("partial trace leaves both open legs on the result")
-        };
-        let ket_stride = if axis(ket_leg) == 0 { 2 } else { 1 };
-        let bra_stride = if axis(bra_leg) == 0 { 2 } else { 1 };
-
-        Ok([
-            [rho.data[0], rho.data[bra_stride]],
-            [rho.data[ket_stride], rho.data[ket_stride + bra_stride]],
-        ])
+        Ok(extract_1q_marginal(&rho, ket_leg, bra_leg))
     }
 
     /// Contract `<psi|P|psi>` for one joint Pauli observable, unnormalized.

@@ -2240,3 +2240,40 @@ fn contract_mid_size_matches_naive_product() {
         }
     }
 }
+
+#[test]
+fn partial_trace_drops_disconnected_collapsed_components() {
+    let mut c = Circuit::new(4, 1);
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::Cx, &[0, 1]);
+    c.add_gate(Gate::H, &[2]);
+    c.add_gate(Gate::Cx, &[2, 3]);
+    c.add_measure(0, 0);
+
+    let mut tn = TensorNetworkBackend::new(42);
+    tn.init(4, 1).unwrap();
+    for inst in &c.instructions {
+        tn.apply(inst).unwrap();
+    }
+
+    let kept = tn.double_for_partial_trace(&[2]);
+    assert_eq!(kept.len(), 8, "only block [2, 3] doubled (4 ket + 4 bra)");
+
+    let rho = tn.reduced_density_matrix_1q(2).unwrap();
+    assert!((rho[0][0].re - 0.5).abs() < EPS);
+    assert!((rho[1][1].re - 0.5).abs() < EPS);
+}
+
+#[test]
+fn parallel_sample_sweep_matches_uncached_on_disjoint_and_shared_owner() {
+    let mut c = Circuit::new(8, 0);
+    for block in 0..4 {
+        let q = block * 2;
+        c.add_gate(Gate::Ry(0.7 + 0.2 * block as f64), &[q]);
+        c.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    let mut tn = loaded_backend(&c);
+    let cached = tn.sample_native(16, 42).unwrap();
+    let uncached = tn.sample_sweep(16, 42, None).unwrap();
+    assert_eq!(cached.words(), uncached.words());
+}

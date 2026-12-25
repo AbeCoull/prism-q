@@ -109,6 +109,7 @@ use rayon::prelude::*;
 
 mod backend_impl;
 pub(crate) mod expectation;
+mod frontier;
 mod hypercut;
 mod ops;
 mod plan;

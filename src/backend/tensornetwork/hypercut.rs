@@ -588,7 +588,8 @@ fn build_hypercut_tree(
 ) -> CoreTree {
     let mut tree = CoreTree::from_leaves(net, comp);
     let all_nodes: Vec<usize> = (0..comp.len()).collect();
-    let roots = recurse_bipartition(net, &mut tree, &all_nodes, cfg, rng);
+    let mut pos = vec![usize::MAX; net.core_slots.len()];
+    let roots = recurse_bipartition(net, &mut tree, &all_nodes, cfg, rng, &mut pos);
     tree.root = if roots.len() == 1 {
         roots[0]
     } else {
@@ -604,27 +605,30 @@ fn recurse_bipartition(
     subset: &[usize],
     cfg: TrialConfig,
     rng: &mut ChaCha8Rng,
+    pos: &mut [usize],
 ) -> Vec<usize> {
     if subset.len() <= 1 {
         return subset.to_vec();
     }
 
-    let sub_comps = induced_components(net, tree, subset);
+    let sub_comps = induced_components(net, tree, subset, pos);
+    let graph = (sub_comps.len() == 1 && subset.len() > LEAF_EXACT_LIMIT)
+        .then(|| build_induced_graph(net, tree, subset, pos));
+    for &node_id in subset {
+        pos[tree.nodes[node_id].core_leaf] = usize::MAX;
+    }
     if sub_comps.len() > 1 {
         let mut roots = Vec::with_capacity(sub_comps.len());
         for sub in sub_comps {
-            let sub_roots = recurse_bipartition(net, tree, &sub, cfg, rng);
+            let sub_roots = recurse_bipartition(net, tree, &sub, cfg, rng, pos);
             debug_assert_eq!(sub_roots.len(), 1);
             roots.push(sub_roots[0]);
         }
         return roots;
     }
-
-    if subset.len() <= LEAF_EXACT_LIMIT {
+    let Some(graph) = graph else {
         return vec![contract_subset_exact_or_greedy(tree, subset, &net.leg_dim)];
-    }
-
-    let graph = build_induced_graph(net, tree, subset);
+    };
     let sides = bipartition_multilevel(&graph, cfg, rng);
 
     let mut left = Vec::with_capacity(subset.len());
@@ -642,8 +646,8 @@ fn recurse_bipartition(
         right = subset[mid..].to_vec();
     }
 
-    let mut roots = recurse_bipartition(net, tree, &left, cfg, rng);
-    let right_roots = recurse_bipartition(net, tree, &right, cfg, rng);
+    let mut roots = recurse_bipartition(net, tree, &left, cfg, rng, pos);
+    let right_roots = recurse_bipartition(net, tree, &right, cfg, rng, pos);
     roots.extend(right_roots);
 
     if roots.len() == 2 {
@@ -653,13 +657,15 @@ fn recurse_bipartition(
     }
 }
 
+/// Leaves `pos[tree.nodes[node_id].core_leaf] == idx` populated for `subset` so a
+/// connected caller can pass `pos` directly into [`build_induced_graph`].
 fn induced_components(
     net: &SimplifiedNetwork,
     tree: &CoreTree,
     subset: &[usize],
+    pos: &mut [usize],
 ) -> Vec<Vec<usize>> {
     let n_sub = subset.len();
-    let mut pos = vec![usize::MAX; net.core_slots.len()];
     for (idx, &node_id) in subset.iter().enumerate() {
         pos[tree.nodes[node_id].core_leaf] = idx;
     }
@@ -706,23 +712,23 @@ struct WeightedGraph {
 }
 
 impl WeightedGraph {
-    fn from_edge_lists(
+    fn from_edge_lists<E: AsRef<[(usize, i64)]>>(
         node_weight: Vec<u32>,
         ext_weight: Vec<i64>,
-        edges: Vec<Vec<(usize, i64)>>,
+        edges: &[E],
     ) -> Self {
         let n = node_weight.len();
         let mut adj_start = Vec::with_capacity(n + 1);
         let mut total_edges = 0usize;
-        for list in &edges {
+        for list in edges {
             adj_start.push(total_edges);
-            total_edges += list.len();
+            total_edges += list.as_ref().len();
         }
         adj_start.push(total_edges);
         let mut adj_to = Vec::with_capacity(total_edges);
         let mut adj_w = Vec::with_capacity(total_edges);
         for list in edges {
-            for (to, w) in list {
+            for &(to, w) in list.as_ref() {
                 adj_to.push(to);
                 adj_w.push(w);
             }
@@ -751,16 +757,12 @@ fn build_induced_graph(
     net: &SimplifiedNetwork,
     tree: &CoreTree,
     subset: &[usize],
+    core_pos: &[usize],
 ) -> WeightedGraph {
     let n = subset.len();
-    let mut core_pos = vec![usize::MAX; net.core_slots.len()];
-    for (idx, &node_id) in subset.iter().enumerate() {
-        core_pos[tree.nodes[node_id].core_leaf] = idx;
-    }
-
     let node_weight = vec![1u32; n];
     let mut ext_weight = vec![0i64; n];
-    let mut adj: Vec<Vec<(usize, i64)>> = vec![Vec::new(); n];
+    let mut adj: Vec<SmallVec<[(usize, i64); 6]>> = vec![SmallVec::new(); n];
 
     for (u, &node_id) in subset.iter().enumerate() {
         let core_u = tree.nodes[node_id].core_leaf;
@@ -784,7 +786,7 @@ fn build_induced_graph(
         adj[u].sort_unstable_by_key(|&(v, _)| v);
     }
 
-    WeightedGraph::from_edge_lists(node_weight, ext_weight, adj)
+    WeightedGraph::from_edge_lists(node_weight, ext_weight, &adj)
 }
 
 #[inline(always)]
@@ -833,7 +835,6 @@ fn bipartition_multilevel(
 
     let coarsest = levels.last().unwrap_or(root_graph);
     let mut sides = initial_bipartition(coarsest, min_w, max_w, cfg.ext_mode, rng);
-    fm_refine(coarsest, &mut sides, min_w, max_w, cfg.ext_mode);
 
     while levels.pop().is_some() {
         let map = maps.pop().expect("map matches level");
@@ -897,7 +898,7 @@ fn coarsen_graph(
 
     let mut c_weight = vec![0u32; coarse_n];
     let mut c_ext = vec![0i64; coarse_n];
-    let mut c_adj: Vec<Vec<(usize, i64)>> = vec![Vec::new(); coarse_n];
+    let mut c_adj: Vec<SmallVec<[(usize, i64); 8]>> = vec![SmallVec::new(); coarse_n];
     for u in 0..g.n {
         let cu = map[u];
         c_weight[cu] += g.node_weight[u];
@@ -924,7 +925,7 @@ fn coarsen_graph(
         list.truncate(write);
     }
 
-    Some((WeightedGraph::from_edge_lists(c_weight, c_ext, c_adj), map))
+    Some((WeightedGraph::from_edge_lists(c_weight, c_ext, &c_adj), map))
 }
 
 fn bfs_distances(g: &WeightedGraph, start: usize) -> Vec<u32> {
@@ -1507,61 +1508,61 @@ fn solve_exact_dp(tree: &CoreTree, leaves: &[usize], leg_dim: &[usize]) -> Optio
         };
     }
 
-    let mut dp_peak = [u128::MAX; 256];
-    let mut dp_flops = [f64::INFINITY; 256];
-    let mut dp_total = [u128::MAX; 256];
-    let mut dp_split = [0u8; 256];
-
+    let (mut dp_peak, mut dp_flops, mut dp_total, mut dp_split) = (
+        [u128::MAX; 256],
+        [f64::INFINITY; 256],
+        [u128::MAX; 256],
+        [0u8; 256],
+    );
     for i in 0..k {
         let m = 1usize << i;
-        dp_peak[m] = 0;
-        dp_flops[m] = 0.0;
-        dp_total[m] = 0;
+        (dp_peak[m], dp_flops[m], dp_total[m]) = (0, 0.0, 0);
     }
 
     for mask in 1..n_masks {
         if mask.count_ones() < 2 {
             continue;
         }
-        let mut best_peak = u128::MAX;
-        let mut best_flops = f64::INFINITY;
-        let mut best_total = u128::MAX;
-        let mut best_sub = 0u8;
-
-        let mut sub = (mask - 1) & mask;
+        let (mut best_peak, mut best_flops, mut best_total, mut best_sub) =
+            (u128::MAX, f64::INFINITY, u128::MAX, 0u8);
+        let (mask_elems, mask_log, mask_f64) = (out_elems[mask], out_log[mask], out_f64[mask]);
+        let rest = mask ^ (1usize << (usize::BITS - 1 - mask.leading_zeros()));
+        let mut sub = rest;
         while sub > 0 {
             let other = mask ^ sub;
-            if sub < other
-                && dp_peak[sub] != u128::MAX
-                && dp_peak[other] != u128::MAX
+            let (sub_peak, other_peak) = (dp_peak[sub], dp_peak[other]);
+            if sub_peak != u128::MAX
+                && other_peak != u128::MAX
                 && (adj_union[sub] & (other as u8)) != 0
             {
-                let cand_peak = dp_peak[sub].max(dp_peak[other]).max(out_elems[mask]);
-                let step_flops = if out_log[sub] + out_log[other] + out_log[mask] < 900.0 {
-                    (out_f64[sub] * out_f64[other] * out_f64[mask]).sqrt()
-                } else {
-                    (0.5 * (out_log[sub] + out_log[other] + out_log[mask])).exp2()
-                };
-                let cand_flops = dp_flops[sub] + dp_flops[other] + step_flops;
-                let cand_total = dp_total[sub]
-                    .saturating_add(dp_total[other])
-                    .saturating_add(out_elems[mask]);
-                if is_better_cost(
-                    cand_peak, cand_flops, cand_total, best_peak, best_flops, best_total,
-                ) {
-                    best_peak = cand_peak;
-                    best_flops = cand_flops;
-                    best_total = cand_total;
-                    best_sub = sub as u8;
+                let cand_peak = sub_peak.max(other_peak).max(mask_elems);
+                if cand_peak <= best_peak {
+                    let log_sum = out_log[sub] + out_log[other] + mask_log;
+                    let step_flops = if log_sum < 900.0 {
+                        (out_f64[sub] * out_f64[other] * mask_f64).sqrt()
+                    } else {
+                        (0.5 * log_sum).exp2()
+                    };
+                    let cand_flops = dp_flops[sub] + dp_flops[other] + step_flops;
+                    let cand_total = dp_total[sub]
+                        .saturating_add(dp_total[other])
+                        .saturating_add(mask_elems);
+                    if is_better_cost(
+                        cand_peak, cand_flops, cand_total, best_peak, best_flops, best_total,
+                    ) {
+                        (best_peak, best_flops, best_total, best_sub) =
+                            (cand_peak, cand_flops, cand_total, sub as u8);
+                    }
                 }
             }
-            sub = (sub - 1) & mask;
+            sub = (sub - 1) & rest;
         }
-
-        dp_peak[mask] = best_peak;
-        dp_flops[mask] = best_flops;
-        dp_total[mask] = best_total;
-        dp_split[mask] = best_sub;
+        (
+            dp_peak[mask],
+            dp_flops[mask],
+            dp_total[mask],
+            dp_split[mask],
+        ) = (best_peak, best_flops, best_total, best_sub);
     }
 
     let full = n_masks - 1;
@@ -1698,18 +1699,17 @@ fn reconfigure_tree(tree: &mut CoreTree, leg_dim: &[usize]) {
                 .then_with(|| a.2.cmp(&b.2))
         });
 
+        let cold_floor = (order.first().map_or(0, |entry| entry.0) / 64).max(256);
         let mut improved_any = false;
-        for (rank, &(_, _, root)) in order.iter().enumerate() {
+        for (rank, &(local_peak, _, root)) in order.iter().enumerate() {
             let max_k = if rank < RECONF_HOT_NODES {
                 RECONF_MAX_LEAVES
-            } else if sweep == 0 {
+            } else if sweep == 0 && local_peak >= cold_floor {
                 RECONF_MAX_LEAVES - 1
             } else {
-                continue;
+                break;
             };
-            if reconfigure_subtree_at(tree, root, max_k, leg_dim) {
-                improved_any = true;
-            }
+            improved_any |= reconfigure_subtree_at(tree, root, max_k, leg_dim);
         }
         if !improved_any {
             break;

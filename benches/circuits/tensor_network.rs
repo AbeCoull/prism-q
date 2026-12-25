@@ -171,6 +171,35 @@ fn bench_tn_scalar_tree_quality(c: &mut Criterion) {
     group.finish();
 }
 
+/// Deep 16-qubit circuits contracted to full probabilities, where greedy
+/// ordering by result size peaks at `2^18` while ordering by net size change
+/// stays at `2^16`.
+fn bench_tn_deep_probs(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/deep_probs");
+    configure_group(&mut group);
+
+    let cases = [
+        ("brick_16q_d8", circuits::brickwork_circuit(16, 8, SEED)),
+        (
+            "hea_16q_l8",
+            circuits::hardware_efficient_ansatz(16, 8, SEED),
+        ),
+    ];
+    for (label, circuit) in &cases {
+        let mut tn = TensorNetworkBackend::new(SEED);
+        tn.init(circuit.num_qubits, 0).unwrap();
+        for inst in &circuit.instructions {
+            tn.apply(inst).unwrap();
+        }
+        group.bench_with_input(BenchmarkId::from_parameter(label), &tn, |b, backend| {
+            b.iter(|| {
+                black_box(backend.probabilities().unwrap());
+            });
+        });
+    }
+    group.finish();
+}
+
 #[cfg(not(feature = "bench-internal"))]
 fn bench_tn_sliced_contraction(_c: &mut Criterion) {}
 
@@ -687,6 +716,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_tn_scalar_depth(c);
     bench_tn_scalar_wide_deep(c);
     bench_tn_scalar_tree_quality(c);
+    bench_tn_deep_probs(c);
     bench_tn_sliced_contraction(c);
     bench_tn_bounded_contraction(c);
     bench_tn_grid_expectation(c);

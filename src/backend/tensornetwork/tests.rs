@@ -2406,3 +2406,59 @@ fn diagonal_split_reduces_qaoa_amplitude_peak_and_matches_dense() {
         "expected >=4x peak drop on 4x5 CZ grid: split={split_peak} dense={dense_peak}"
     );
 }
+
+#[test]
+fn memory_removed_greedy_reduces_high_depth_peak_and_matches_sv() {
+    use super::expectation::ScalarExpectationNetwork;
+    use super::plan::{
+        HYPERCUT_CALLS, RESTART_CALLS, RESTART_PEAK_THRESHOLD, TensorMeta, greedy_plan,
+        plan_mem_removed, plan_with_restarts,
+    };
+    use super::slice::replay_plan;
+
+    let circuit = crate::circuits::brickwork_circuit(14, 14, 0xDEAD_BEEF);
+    let terms = [PauliTerm::z(7)];
+    let mut net = ScalarExpectationNetwork::for_observable(&circuit, &terms).unwrap();
+    let greedy = greedy_plan(&net.tensors);
+    let metas: Vec<TensorMeta> = net.tensors.iter().map(TensorMeta::of).collect();
+    let mr =
+        plan_mem_removed(metas, greedy.peak, greedy.total).expect("net size change pass completes");
+    assert!(
+        mr.peak < greedy.peak && mr.total < greedy.total,
+        "expected net size change greedy to beat result size greedy: mr=({}, {}) vs greedy=({}, {})",
+        mr.peak,
+        mr.total,
+        greedy.peak,
+        greedy.total
+    );
+
+    let planned = plan_with_restarts(&net.tensors);
+    assert_eq!((planned.peak, planned.total), (mr.peak, mr.total));
+    let got = replay_plan(&mut net.tensors, &planned).data[0].re;
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(14, 0).unwrap();
+    sv.apply_instructions(&circuit.instructions).unwrap();
+    let want = sv.pauli_expectations(&[terms.to_vec()]).unwrap()[0];
+    assert!((got - want).abs() < EPS, "{got} vs {want}");
+
+    // Deep 16-qubit brickwork probabilities stay at 2^16 instead of 2^18.
+    let deep_brick = crate::circuits::brickwork_circuit(16, 8, 0xDEAD_BEEF);
+    let tn = loaded_backend(&deep_brick);
+    let brick_greedy = greedy_plan(&tn.tensors);
+    let brick_plan = plan_with_restarts(&tn.tensors);
+    assert!(brick_greedy.peak > (1 << 16));
+    assert_eq!(brick_plan.peak, 1 << 16);
+
+    // Wide deep HEA whose peak stays at or above RESTART_PEAK_THRESHOLD after
+    // HyperCut skips the 64 noisy restarts once HyperCut completes.
+    let hea = crate::circuits::hardware_efficient_ansatz(30, 10, 0xDEAD_BEEF);
+    let hea_net =
+        ScalarExpectationNetwork::for_observable(&hea, &[PauliTerm::z(0), PauliTerm::z(15)])
+            .unwrap();
+    HYPERCUT_CALLS.with(|calls| calls.set(0));
+    RESTART_CALLS.with(|calls| calls.set(0));
+    let hea_plan = plan_with_restarts(&hea_net.tensors);
+    assert!(hea_plan.peak >= RESTART_PEAK_THRESHOLD);
+    assert_eq!(HYPERCUT_CALLS.with(|calls| calls.get()), 1);
+    assert_eq!(RESTART_CALLS.with(|calls| calls.get()), 0);
+}

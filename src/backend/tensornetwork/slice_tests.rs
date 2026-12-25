@@ -9,12 +9,12 @@ use smallvec::SmallVec;
 
 use super::expectation::{ScalarExpectationNetwork, expectation_zero_state};
 use super::plan::{TensorMeta, plan_with_restarts};
-#[cfg(feature = "parallel")]
-use super::slice::slice_concurrency;
 use super::slice::{
     ContractionLimits, SlicePlan, choose_slices, contract_slices, replay_plan,
     search_slices_for_threads, slice_hoist_stats, sliced_cost,
 };
+#[cfg(feature = "parallel")]
+use super::slice::{concurrent_slice_mem_cap, slice_concurrency};
 use super::tensor::{Tensor, transpose};
 use crate::limits::{LimitSource, ResolvedLimits};
 use crate::pauli::PauliTerm;
@@ -266,10 +266,11 @@ fn search_slices_selects_multi_wave_parallel_slices_with_bounded_overhead() {
 #[cfg(feature = "parallel")]
 #[test]
 fn hea_l7_slicing_uses_parallel_concurrency_and_bounded_memory() {
-    assert_eq!(slice_concurrency(1 << 20, 16, 1 << 20, 24), 16);
-    assert_eq!(slice_concurrency(1 << 18, 32, 1 << 18, 24), 24);
-    assert_eq!(slice_concurrency(1 << 26, 16, 1 << 26, 24), 4);
+    assert_eq!(slice_concurrency(1 << 20, 16, 1 << 28, 24), 16);
+    assert_eq!(slice_concurrency(1 << 18, 32, 1 << 28, 24), 24);
+    assert_eq!(slice_concurrency(1 << 26, 16, 1 << 28, 24), 4);
     assert_eq!(slice_concurrency(1 << 29, 8, 1 << 29, 24), 1);
+    assert_eq!(slice_concurrency(1 << 26, 16, 1 << 30, 24), 16);
 
     let threads = rayon::current_num_threads().max(1);
     for (n, cap) in [(50usize, 1usize << 17), (40, 1 << 16)] {
@@ -307,7 +308,12 @@ fn hea_l7_slicing_uses_parallel_concurrency_and_bounded_memory() {
         assert_eq!(parallel.peak, p_cost.peak);
         assert!(parallel.peak <= cap);
 
-        let conc = slice_concurrency(parallel.peak, parallel.count, cap, threads);
+        let conc = slice_concurrency(
+            parallel.peak,
+            parallel.count,
+            concurrent_slice_mem_cap(cap),
+            threads,
+        );
         assert_eq!(conc, threads.min(parallel.count));
         if threads >= 8 {
             assert!(

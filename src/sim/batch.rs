@@ -703,7 +703,9 @@ pub(crate) fn prepared_route_with_params(
 ///
 /// Both decline a template the terminals reject, whose error `Simulate`
 /// reports, and a Clifford template under `Auto` or a stabilizer kind, which
-/// `Simulate` propagates through the Pauli route rather than a backend. The
+/// `Simulate` propagates through the Pauli route rather than a backend. They also
+/// decline where `Auto` settled on MPS past the statevector cap: `Simulate` weighs
+/// the scalar tensor network against it per query, and that MPS truncates. The
 /// weighted observable takes the grouped evaluator wherever `Simulate` would,
 /// so its variance survives, and declines when the held backend is not the
 /// statevector that evaluator reads.
@@ -715,14 +717,18 @@ pub(super) fn prepared_expectations(
 ) -> (PreparedValues, PreparedObservable) {
     let clifford_route =
         (kind.is_auto() || kind.is_stabilizer_family()) && template.is_clifford_only();
+    let fits_dense = template.num_qubits <= limits.statevector_qubits.value;
+    let mps_past_dense = kind.is_auto()
+        && !fits_dense
+        && matches!(probe.backend_ref(), crate::backend::BackendRef::Mps(_));
     if draws_randomness(template)
         || template.save_count() > 0
         || clifford_route
+        || mps_past_dense
         || !probe.supports_pauli_expectation()
     {
         return (PreparedValues::Simulate, PreparedObservable::Simulate);
     }
-    let fits_dense = template.num_qubits <= limits.statevector_qubits.value;
     let values = if kind.is_auto() && fits_dense && template.num_qubits >= TENSOR_ROUTE_MIN_QUBITS {
         PreparedValues::TensorFirst
     } else {

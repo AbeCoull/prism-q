@@ -313,6 +313,46 @@ fn bench_gradient_shift_small(c: &mut Criterion) {
     group.finish();
 }
 
+/// Parameter shift past the statevector cap, one parameter per gate and one ZZ term per
+/// edge: rows price how many terms each shifted evaluation contracts.
+fn bench_gradient_shift_wide(c: &mut Criterion) {
+    let mut group = c.benchmark_group("gradient/shift_wide");
+    configure_group(&mut group);
+
+    for (n, layers) in [(40, 1), (40, 2), (100, 1)] {
+        let edges: Vec<(usize, usize)> = (0..n)
+            .map(|q| (q, (q + 1) % n))
+            .chain((0..n / 2).map(|q| (q, q + n / 2)))
+            .collect();
+        let mut circuit = Circuit::new(n, 0);
+        for q in 0..n {
+            circuit.add_gate(Gate::H, &[q]);
+        }
+        for layer in 0..layers {
+            for (k, &(a, b)) in edges.iter().enumerate() {
+                let gamma = 0.3 + 0.1 * layer as f64 + 0.002 * k as f64;
+                circuit.add_gate(Gate::Rzz(gamma), &[a, b]);
+            }
+            for q in 0..n {
+                circuit.add_gate(Gate::Rx(0.7 - 0.1 * layer as f64 + 0.003 * q as f64), &[q]);
+            }
+        }
+        let params = Parameters::all_rotations(&circuit);
+        let ham = PauliObservable::from_terms(
+            edges
+                .iter()
+                .map(|&(a, b)| (1.0, vec![PauliTerm::z(a), PauliTerm::z(b)])),
+        )
+        .unwrap();
+        let id = BenchmarkId::from_parameter(format!("qaoa_3reg_{n}q_p{layers}"));
+        group.bench_with_input(id, &circuit, |b, circ| {
+            b.iter(|| black_box(run_expectation_gradient_shift(circ, &ham, &params, 42).unwrap()));
+        });
+    }
+
+    group.finish();
+}
+
 /// A 200-point parameter sweep: one ansatz shape, fresh angles per point. `loop`
 /// runs each circuit on its own and is the control for `run_batch`.
 fn bench_batch_sweep(c: &mut Criterion) {
@@ -1218,6 +1258,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_gradient_qaoa(c);
     bench_gradient_prefix(c);
     bench_gradient_shift_small(c);
+    bench_gradient_shift_wide(c);
     bench_gradient_jw(c);
     bench_batch_sweep(c);
     bench_prepared_energy(c);

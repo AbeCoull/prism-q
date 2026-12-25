@@ -117,7 +117,8 @@ fn weighted_energy(ham: &[(f64, Vec<PauliTerm>)], per_term: Vec<f64>) -> f64 {
 
 // Ten qubits splits the links across workers under `parallel` and replays a
 // fusion plan; the reference sums the same prepared terms in link order on
-// one thread, so the bits must agree.
+// one thread, so the bits must agree. Gates neither term sees contribute an exact
+// zero rather than the rounding left by two equal evaluations.
 #[test]
 fn shift_gradient_matches_a_sequential_sum_bit_for_bit() {
     let (circuit, params) = hea_with_shared_slots(10);
@@ -142,7 +143,12 @@ fn shift_gradient_matches_a_sequential_sum_bit_for_bit() {
     };
     let shift = std::f64::consts::FRAC_PI_2;
     let mut expected = vec![0.0; 3];
+    let selected = shift_terms(&circuit, links, &observables, false);
+    assert!(selected.iter().any(ShiftTerms::is_empty));
     for (k, link) in links.iter().enumerate() {
+        if selected[k].is_empty() {
+            continue;
+        }
         let mut values = base.clone();
         values[k] = base[k] + shift;
         let plus = energy(&values);
@@ -752,5 +758,125 @@ fn prepared_shift_split_workers_matches_sequential_at_tensor_width() {
         )
         .unwrap();
         assert_gradients_close(label, &par, &seq);
+    }
+}
+
+/// Every bindable kind between fixed gates, a third of the angles at 0, pi/2 or pi.
+fn mixed_rotation_circuit(n: usize, seed: u64) -> Circuit {
+    use rand::{RngExt, SeedableRng};
+    let mut rng = rand_chacha::ChaCha8Rng::seed_from_u64(seed);
+    let special = [0.0, std::f64::consts::FRAC_PI_2, std::f64::consts::PI];
+    let mut c = Circuit::new(n, 0);
+    for _ in 0..4 * n {
+        let angle = if rng.random_range(0..3) == 0 {
+            special[rng.random_range(0..3)]
+        } else {
+            rng.random::<f64>() * 6.0 - 3.0
+        };
+        let a = rng.random_range(0..n);
+        let b = (a + rng.random_range(1..n)) % n;
+        match rng.random_range(0..12) {
+            0 => c.add_gate(Gate::Rx(angle), &[a]),
+            1 => c.add_gate(Gate::Ry(angle), &[a]),
+            2 => c.add_gate(Gate::Rz(angle), &[a]),
+            3 => c.add_gate(Gate::P(angle), &[a]),
+            4 => c.add_gate(Gate::Rzz(angle), &[a, b]),
+            5 => c.add_pauli_rotation(angle, &[PauliTerm::x(a), PauliTerm::y(b)]),
+            6 => c.add_gate(Gate::H, &[a]),
+            7 => c.add_gate(Gate::T, &[a]),
+            8 => c.add_gate(Gate::S, &[a]),
+            9 => c.add_gate(Gate::Cz, &[a, b]),
+            10 => c.add_gate(Gate::Swap, &[a, b]),
+            _ => c.add_gate(Gate::Cx, &[a, b]),
+        };
+    }
+    c
+}
+
+#[test]
+fn a_term_left_out_of_a_shift_does_not_move() {
+    let n = 5;
+    let hamiltonian = mixed_hamiltonian(n);
+    let observables: Vec<Vec<PauliTerm>> =
+        hamiltonian.terms().iter().map(|(_, t)| t.clone()).collect();
+    let values = |c: &Circuit| {
+        super::super::run_expectation_values_with(
+            BackendKind::Statevector,
+            c,
+            &observables,
+            42,
+            &ResolvedLimits::process_default(),
+        )
+        .unwrap()
+    };
+    let mut left_out = 0;
+    for seed in 0..60 {
+        let circuit = mixed_rotation_circuit(n, seed);
+        let params = Parameters::all_rotations(&circuit);
+        let selected = shift_terms(&circuit, params.links(), &observables, true);
+        for (link, terms) in params.links().iter().zip(&selected) {
+            let ShiftTerms::Only(kept) = terms else {
+                continue;
+            };
+            let at = |delta: f64| {
+                let mut shifted = circuit.clone();
+                *angle_mut(&mut shifted.instructions[link.instruction]) += delta;
+                values(&shifted)
+            };
+            let (plus, minus) = (at(1.1), at(-0.4));
+            for index in (0..observables.len()).filter(|index| !kept.contains(index)) {
+                left_out += 1;
+                assert!(
+                    (plus[index] - minus[index]).abs() < 1e-12,
+                    "seed {seed} instruction {} term {index}",
+                    link.instruction
+                );
+            }
+        }
+    }
+    assert!(left_out > 500, "only {left_out} terms left out");
+}
+
+#[test]
+fn per_term_shift_matches_the_adjoint_at_special_angles() {
+    let n = 5;
+    let hamiltonian = mixed_hamiltonian(n);
+    for seed in 0..40 {
+        let circuit = mixed_rotation_circuit(n, seed);
+        let params = Parameters::all_rotations(&circuit);
+        let adjoint = run_expectation_gradient(&circuit, &hamiltonian, &params, 42).unwrap();
+        for kind in [BackendKind::TensorNetwork, BackendKind::Statevector] {
+            let shift = crate::simulate(&circuit)
+                .backend(kind.clone())
+                .seed(42)
+                .expectation_gradient_shift(&hamiltonian, &params)
+                .unwrap();
+            assert_gradients_close(&format!("seed {seed} {kind:?}"), &shift, &adjoint);
+        }
+    }
+}
+
+#[test]
+fn a_shift_reads_only_the_terms_its_gate_can_move() {
+    let n = 6;
+    let circuit = crate::circuits::qaoa_circuit(n, 1, 7);
+    let observables: Vec<Vec<PauliTerm>> = (0..n - 1)
+        .map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)])
+        .collect();
+    let links: Vec<ParamLink> = vec![ParamLink::new(0, 0), ParamLink::new(n - 1, 1)];
+    assert_eq!(
+        shift_terms(&circuit, &links, &observables, true),
+        [ShiftTerms::Only(vec![0, 1]), ShiftTerms::Only(vec![0])]
+    );
+    assert_eq!(
+        shift_terms(&circuit, &links, &observables, false),
+        [ShiftTerms::All, ShiftTerms::All]
+    );
+
+    let mut trailing = circuit;
+    trailing.add_gate(Gate::Rz(0.3), &[0]);
+    let last = [ParamLink::new(trailing.instructions.len() - 1, 0)];
+    for per_term in [true, false] {
+        assert!(shift_terms(&trailing, &last, &observables, per_term)[0].is_empty());
     }
 }

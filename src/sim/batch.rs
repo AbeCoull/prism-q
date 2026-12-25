@@ -698,6 +698,26 @@ pub(crate) fn prepared_route_with_params(
     })
 }
 
+/// Whether an expectation query on a prepared template pays for each observable on its
+/// own, so asking for fewer costs less. A held state answers any number of them from one
+/// evolution, except the tensor network, which contracts per support. `StochasticPauli`
+/// stays out because its samples depend on the query.
+pub(super) fn evaluates_terms_apart(
+    kind: &BackendKind,
+    route: Option<&PreparedRoute>,
+    tensor_chosen: bool,
+) -> bool {
+    match kind {
+        BackendKind::TensorNetwork | BackendKind::DeterministicPauli { .. } => true,
+        BackendKind::Auto => match route.map(|route| route.values) {
+            None | Some(PreparedValues::Simulate) => true,
+            Some(PreparedValues::TensorFirst) => tensor_chosen,
+            Some(PreparedValues::Held) => false,
+        },
+        _ => false,
+    }
+}
+
 /// Settle which expectation terminals the held backend `probe` answers the
 /// way `Simulate` answers them.
 ///

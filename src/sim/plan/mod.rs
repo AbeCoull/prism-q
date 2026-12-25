@@ -98,6 +98,7 @@ pub struct Plan {
     pub alternatives: Vec<(ResolvedBackend, RejectReason)>,
     pub fallbacks: Vec<PlanFallback>,
     /// Baseline, then plus/minus evaluations in parameter-link order for a shift gradient.
+    /// A link whose gate no term of the observable can see runs none and has no entry.
     pub evaluations: Vec<Plan>,
     /// A predictable execution failure; malformed query input is returned as `Err` instead.
     pub would_fail: Option<PrismError>,

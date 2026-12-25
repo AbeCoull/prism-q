@@ -939,6 +939,18 @@ impl PreparedCircuit {
         )
     }
 
+    /// The circuit at its latest binding, unfused.
+    pub(crate) fn bound(&self) -> &Circuit {
+        &self.bound
+    }
+
+    /// Whether an expectation query pays for each observable on its own, so asking for
+    /// fewer costs less. `tensor_chosen` is the scalar tensor route's verdict on this
+    /// template, where one was reached.
+    pub(crate) fn evaluates_terms_apart(&self, tensor_chosen: bool) -> bool {
+        super::batch::evaluates_terms_apart(&self.kind, self.route.as_ref(), tensor_chosen)
+    }
+
     /// The request `simulate` would answer for the current binding, which leaves the held
     /// route when `Auto` reads the binding as a Clifford circuit.
     fn bound_request(&self) -> Simulate<'_, Unseeded> {

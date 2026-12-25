@@ -161,8 +161,11 @@ Gates sharing a slot are shifted one at a time and their contributions summed. S
 them together gives a different quantity: two `Rx(θ)` on one qubit under `⟨Z⟩` give
 `cos 2θ`, whose joint ±π/2 shift is zero rather than `-2 sin 2θ`.
 
-Cost is `1 + 2 * links` evaluations against the adjoint's one, with no light cone
-pruning: a trainable gate with a zero gradient is still evaluated twice. Evaluations run
+Cost is at most `1 + 2 * links` evaluations against the adjoint's one. A backward cone
+finds the terms each trainable gate can move, judging the gate by its kind so the answer
+holds at every angle. A gate no term sees is not evaluated. Where the route pays for each
+term, as the tensor network does, a shift evaluates only the terms its gate can move; a
+held state answers every term from one run, so there it reads them all. Evaluations run
 in sequence, because each already drives a Rayon parallel backend run and several in
 flight would multiply peak state memory by the parameter count, the resource this path
 exists to stay under. With a noise model, only the density matrix kinds and `PauliPath`

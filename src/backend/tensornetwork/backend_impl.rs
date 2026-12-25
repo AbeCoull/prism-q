@@ -14,7 +14,7 @@ use crate::pauli::{PauliAxis, PauliTerm};
 use crate::backend::MIN_PAR_ELEMS;
 
 use super::expectation::{observable_axes, pauli_matrix_data, pauli_tensor, sorted_support};
-use super::plan::{ContractionPlan, greedy_contract, plan_with_restarts};
+use super::plan::{ContractionPlan, greedy_contract, plan_network};
 use super::slice::contract_within_with_pool;
 use super::tensor::{BufferPool, Tensor, transpose};
 use crate::hash::FxHashMap;
@@ -348,7 +348,7 @@ impl Backend for TensorNetworkBackend {
                 }
             }
             let plan = (!network.is_empty() && self.tolerance.is_none())
-                .then(|| plan_with_restarts(&network));
+                .then(|| plan_network(&mut network));
             let idx = templates.len();
             templates.push(SupportTemplate {
                 network,

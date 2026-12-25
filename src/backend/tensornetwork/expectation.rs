@@ -17,7 +17,7 @@ use crate::pauli::{PauliAxis, PauliTerm};
 
 use super::LegId;
 use super::plan::{
-    ContractionPlan, TensorMeta, greedy_plan, needs_refinement, plan_pairs, refine_plan,
+    ContractionPlan, TensorMeta, greedy_plan, needs_refinement, plan_pairs, refine_network,
 };
 use super::slice::{
     ContractionLimits, LAST_DISCARDED, LAST_SLICE_COUNT, SlicePlan, choose_slices, contract_slices,
@@ -545,7 +545,7 @@ fn plan_scalar(
 /// more than contracting a plan under its thresholds, and one network often
 /// stays under them when the other does not.
 pub(super) fn plan_against_fused<S>(
-    network: ScalarExpectationNetwork,
+    mut network: ScalarExpectationNetwork,
     slots: S,
     fused: impl FnOnce() -> Result<Option<(ScalarExpectationNetwork, S)>>,
 ) -> Result<(ScalarExpectationNetwork, S, ContractionPlan)> {
@@ -560,11 +560,11 @@ pub(super) fn plan_against_fused<S>(
     let lower = |a: &ContractionPlan, b: &ContractionPlan| (a.peak, a.total) < (b.peak, b.total);
     let greedy = greedy_plan(&network.tensors);
     if greedy.total < FUSED_PLAN_TOTAL {
-        let plan = refine_plan(&network.tensors, greedy);
+        let plan = refine_network(&mut network.tensors, greedy);
         return Ok((network, slots, plan));
     }
-    let Some((fused_network, fused_slots)) = fused()? else {
-        let plan = refine_plan(&network.tensors, greedy);
+    let Some((mut fused_network, fused_slots)) = fused()? else {
+        let plan = refine_network(&mut network.tensors, greedy);
         return Ok((network, slots, plan));
     };
     let fused_greedy = greedy_plan(&fused_network.tensors);
@@ -582,8 +582,8 @@ pub(super) fn plan_against_fused<S>(
         && needs_refinement(&fused_greedy)
     {
         let (plan, fused_plan) = rayon::join(
-            || refine_plan(&network.tensors, greedy),
-            || refine_plan(&fused_network.tensors, fused_greedy),
+            || refine_network(&mut network.tensors, greedy),
+            || refine_network(&mut fused_network.tensors, fused_greedy),
         );
         if plan.total >= FUSED_PLAN_TOTAL && lower(&fused_plan, &plan) {
             return Ok((fused_network, fused_slots, fused_plan));
@@ -591,9 +591,9 @@ pub(super) fn plan_against_fused<S>(
         return Ok((network, slots, plan));
     }
 
-    let plan = refine_plan(&network.tensors, greedy);
+    let plan = refine_network(&mut network.tensors, greedy);
     if plan.total >= FUSED_PLAN_TOTAL {
-        let fused_plan = refine_plan(&fused_network.tensors, fused_greedy);
+        let fused_plan = refine_network(&mut fused_network.tensors, fused_greedy);
         if lower(&fused_plan, &plan) {
             return Ok((fused_network, fused_slots, fused_plan));
         }

@@ -17,7 +17,7 @@ use super::expectation::{GateTensorOp, append_gate_tensor, for_each_gate_tensor,
 use super::frontier::{
     contract_cached_with_frontier, replay_verified_frontier, try_contract_frontier,
 };
-use super::plan::greedy_contract;
+use super::plan::{greedy_contract, prepare_diagonal_split_if_refined};
 use super::slice::{
     CachedPlan, ContractionLimits, contract_cached, contract_cached_with_pool,
     doubled_metadata_fingerprint, last_discarded, preflight_peak,
@@ -939,6 +939,7 @@ impl TensorNetworkBackend {
                 legs: smallvec::smallvec![leg],
             });
         }
+        prepare_diagonal_split_if_refined(&mut template);
 
         let limits = self.contraction_limits();
         let mut plan_slot: Option<CachedPlan> = None;

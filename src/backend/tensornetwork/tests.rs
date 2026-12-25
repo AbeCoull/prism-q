@@ -2277,3 +2277,132 @@ fn parallel_sample_sweep_matches_uncached_on_disjoint_and_shared_owner() {
     let uncached = tn.sample_sweep(16, 42, None).unwrap();
     assert_eq!(cached.words(), uncached.words());
 }
+
+#[test]
+fn split_diagonal_rank4_preserves_slot_indices_and_contraction_value() {
+    use super::plan::split_diagonal_rank4;
+
+    let mut c = Circuit::new(4, 0);
+    for q in 0..4 {
+        c.add_gate(Gate::H, &[q]);
+    }
+    c.add_gate(Gate::Cz, &[0, 1]);
+    c.add_gate(Gate::Rzz(0.65), &[1, 2]);
+    c.add_gate(Gate::Cx, &[2, 3]);
+    c.add_gate(Gate::Rx(0.4), &[1]);
+    c.add_gate(Gate::Cz, &[2, 3]);
+
+    let obs = [PauliTerm::z(0), PauliTerm::x(2)];
+    let orig = ScalarExpectationNetwork::for_observable(&c, &obs).unwrap();
+    let orig_len = orig.tensors.len();
+    let orig_plan = plan_with_restarts(&orig.tensors);
+    let mut orig_work = orig.tensors.clone();
+    let orig_val = replay_plan(&mut orig_work, &orig_plan).data[0];
+
+    let mut split = orig.tensors.clone();
+    assert!(split_diagonal_rank4(&mut split));
+    assert!(split.len() > orig_len);
+    // Pauli tensors sit at the tail of the original network; replacing the left
+    // factor in place and pushing the right keeps their original slot indices.
+    assert_eq!(split[orig_len - 1].shape, orig.tensors[orig_len - 1].shape);
+    assert_eq!(split[orig_len - 1].legs, orig.tensors[orig_len - 1].legs);
+
+    let split_plan = plan_with_restarts(&split);
+    let split_val = replay_plan(&mut split, &split_plan).data[0];
+    assert!(
+        (orig_val - split_val).norm() < EPS,
+        "split value {split_val} differs from dense {orig_val}"
+    );
+}
+
+#[test]
+fn diagonal_split_reduces_qaoa_amplitude_peak_and_matches_dense() {
+    use super::plan::split_diagonal_rank4;
+    use rand::{RngExt, SeedableRng};
+    use rand_chacha::ChaCha8Rng;
+
+    let n = 16usize;
+    let mut rng = ChaCha8Rng::seed_from_u64(0xDEAD_BEEF);
+    let mut edges = Vec::new();
+    for i in 0..n {
+        edges.push((i, (i + 1) % n));
+    }
+    let mut perm: Vec<usize> = (0..n).collect();
+    for i in (1..n).rev() {
+        let j = rng.random_range(0..=i);
+        perm.swap(i, j);
+    }
+    for &[a, b] in perm.as_chunks::<2>().0 {
+        let (u, v) = (a.min(b), a.max(b));
+        if v != (u + 1) % n && !(u == 0 && v == n - 1) {
+            edges.push((u, v));
+        }
+    }
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+    }
+    for layer in 0..3 {
+        for &(u, v) in &edges {
+            c.add_gate(Gate::Rzz(0.3 + 0.2 * layer as f64), &[u, v]);
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Rx(0.4 + 0.15 * layer as f64), &[q]);
+        }
+    }
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    for inst in &c.instructions {
+        sv.apply(inst).unwrap();
+    }
+    let sv_amp = sv.export_statevector().unwrap()[0];
+
+    let mut tn = TensorNetworkBackend::new(42);
+    tn.init(n, 0).unwrap();
+    for inst in &c.instructions {
+        tn.apply(inst).unwrap();
+    }
+    let tn_amp = tn.amplitudes_of(&[vec![false; n]]).unwrap()[0];
+    assert!(
+        (tn_amp - sv_amp).norm() < 1e-10,
+        "tn amplitude {tn_amp} vs statevector {sv_amp}"
+    );
+
+    // Also verify split directly lowers peak on a 4x5 depth-8 CZ grid.
+    let mut grid = Circuit::new(20, 0);
+    let mut grng = ChaCha8Rng::seed_from_u64(0xDEAD_BEEF);
+    let hp = std::f64::consts::FRAC_PI_2;
+    for cyc in 0..8 {
+        for q in 0..20 {
+            let g = match grng.random_range(0..3) {
+                0 => Gate::Rx(hp),
+                1 => Gate::Ry(hp),
+                _ => Gate::T,
+            };
+            grid.add_gate(g, &[q]);
+        }
+        let kind = cyc % 4;
+        for r in 0..4 {
+            for col in 0..5 {
+                let q = r * 5 + col;
+                if kind < 2 && col % 2 == kind && col + 1 < 5 {
+                    grid.add_gate(Gate::Cz, &[q, q + 1]);
+                }
+                if kind >= 2 && r % 2 == kind - 2 && r + 1 < 4 {
+                    grid.add_gate(Gate::Cz, &[q, q + 5]);
+                }
+            }
+        }
+    }
+    let all_z: Vec<PauliTerm> = (0..20).map(PauliTerm::z).collect();
+    let dense_net = ScalarExpectationNetwork::for_observable(&grid, &all_z).unwrap();
+    let dense_peak = plan_with_restarts(&dense_net.tensors).peak;
+    let mut split_tensors = dense_net.tensors.clone();
+    assert!(split_diagonal_rank4(&mut split_tensors));
+    let split_peak = plan_with_restarts(&split_tensors).peak;
+    assert!(
+        split_peak * 4 <= dense_peak,
+        "expected >=4x peak drop on 4x5 CZ grid: split={split_peak} dense={dense_peak}"
+    );
+}

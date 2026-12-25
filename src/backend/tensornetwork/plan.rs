@@ -3,6 +3,7 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
+use num_complex::Complex64;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use smallvec::SmallVec;
@@ -388,6 +389,126 @@ thread_local! {
     pub(super) static HYPERCUT_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+const DIAG_ZERO_SQ_TOL: f64 = 1e-24;
+
+fn is_diagonal_rank4(t: &Tensor) -> bool {
+    if t.shape.as_slice() != [2, 2, 2, 2] {
+        return false;
+    }
+    let l = &t.legs;
+    if l[0] == l[1] || l[0] == l[2] || l[0] == l[3] || l[1] == l[2] || l[1] == l[3] || l[2] == l[3]
+    {
+        return false;
+    }
+    for (idx, val) in t.data.iter().enumerate() {
+        if !matches!(idx, 0 | 5 | 10 | 15) && val.norm_sqr() > DIAG_ZERO_SQ_TOL {
+            return false;
+        }
+    }
+    true
+}
+
+/// Split diagonal `[2, 2, 2, 2]` tensors into rank-3 copy and phase factors
+/// joined by a fresh bond leg, replacing each tensor in place and pushing its
+/// partner to the end so existing slot indices stay valid.
+pub(super) fn split_diagonal_rank4(tensors: &mut Vec<Tensor>) -> bool {
+    let diag_count = tensors.iter().filter(|t| is_diagonal_rank4(t)).count();
+    if diag_count == 0 {
+        return false;
+    }
+    let mut next_leg = tensors
+        .iter()
+        .flat_map(|t| t.legs.iter().copied())
+        .max()
+        .map_or(0, |l| l + 1);
+    let zero = Complex64::new(0.0, 0.0);
+    let one = Complex64::new(1.0, 0.0);
+    let orig_len = tensors.len();
+    tensors.reserve(diag_count);
+    for idx in 0..orig_len {
+        if !is_diagonal_rank4(&tensors[idx]) {
+            continue;
+        }
+        let t = &tensors[idx];
+        let (l0, l1, l2, l3) = (t.legs[0], t.legs[1], t.legs[2], t.legs[3]);
+        let (d00, d01, d10, d11) = (t.data[0], t.data[5], t.data[10], t.data[15]);
+        let bond = next_leg;
+        next_leg += 1;
+        tensors[idx] = Tensor {
+            data: vec![one, zero, zero, zero, zero, zero, zero, one],
+            shape: smallvec::smallvec![2, 2, 2],
+            legs: smallvec::smallvec![l0, l2, bond],
+        };
+        tensors.push(Tensor {
+            data: vec![d00, zero, zero, d01, d10, zero, zero, d11],
+            shape: smallvec::smallvec![2, 2, 2],
+            legs: smallvec::smallvec![bond, l1, l3],
+        });
+    }
+    true
+}
+
+/// Product of dimensions of legs held by a single tensor (the irreducible
+/// element count of the final contracted tensor).
+fn open_output_elements(tensors: &[Tensor]) -> usize {
+    let max_leg = tensors
+        .iter()
+        .flat_map(|t| t.legs.iter().copied())
+        .max()
+        .map_or(0, |l| l + 1);
+    let mut counts = vec![0u8; max_leg];
+    let mut dims = vec![1usize; max_leg];
+    for t in tensors {
+        for (&leg, &dim) in t.legs.iter().zip(&t.shape) {
+            counts[leg] = counts[leg].saturating_add(1);
+            dims[leg] = dim;
+        }
+    }
+    let mut open = 1usize;
+    for (count, dim) in counts.into_iter().zip(dims) {
+        if count == 1 {
+            open = open.saturating_mul(dim);
+        }
+    }
+    open
+}
+
+/// Split diagonal rank-4 tensors in `tensors` when a greedy pass would trigger
+/// HyperCut refinement and the greedy peak exceeds the open output size,
+/// keeping existing slot indices unchanged.
+pub(super) fn prepare_diagonal_split_if_refined(tensors: &mut Vec<Tensor>) {
+    if !tensors.iter().any(is_diagonal_rank4) {
+        return;
+    }
+    let greedy = greedy_plan(tensors);
+    if needs_refinement(&greedy) && open_output_elements(tensors) < greedy.peak {
+        split_diagonal_rank4(tensors);
+    }
+}
+
+/// Plan `tensors`, splitting diagonal rank-4 tensors before HyperCut refinement
+/// when the greedy plan clears the refinement thresholds.
+pub(super) fn plan_network(tensors: &mut Vec<Tensor>) -> ContractionPlan {
+    let greedy = greedy_plan(tensors);
+    refine_network(tensors, greedy)
+}
+
+/// Refine `greedy` on `tensors`, splitting diagonal rank-4 tensors first when
+/// refinement runs and the greedy peak exceeds the open output size.
+pub(super) fn refine_network(
+    tensors: &mut Vec<Tensor>,
+    greedy: ContractionPlan,
+) -> ContractionPlan {
+    if needs_refinement(&greedy)
+        && open_output_elements(tensors) < greedy.peak
+        && split_diagonal_rank4(tensors)
+    {
+        let split_greedy = greedy_plan(tensors);
+        return refine_plan(tensors, split_greedy);
+    }
+    refine_plan(tensors, greedy)
+}
+
 /// Plan greedily, then refine with HyperCut and subtree reconfiguration once
 /// the greedy peak reaches [`HYPERCUT_PEAK_THRESHOLD`] or its total reaches
 /// [`HYPERCUT_TOTAL_THRESHOLD`], and with noisy restarts once the peak reaches
@@ -514,6 +635,6 @@ pub(super) fn greedy_contract(
 ) -> Result<Tensor> {
     debug_assert!(!tensors.is_empty());
 
-    let plan = plan_with_restarts(tensors);
+    let plan = plan_network(tensors);
     contract_within(tensors, &plan, limits, backend, operation)
 }

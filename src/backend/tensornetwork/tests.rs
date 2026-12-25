@@ -2128,3 +2128,115 @@ fn scalar_expectations_support_multi_qubit_pauli_rot_and_qft_block() {
         );
     }
 }
+
+#[test]
+fn buffer_pool_reuses_capacity_after_shorter_take() {
+    use super::tensor::BufferPool;
+
+    let mut pool = BufferPool::default();
+    let big = 1 << 16;
+    let med = 1 << 15;
+    let buf = vec![Complex64::new(1.0, 0.0); big];
+    let ptr = buf.as_ptr();
+    pool.give(buf);
+
+    let shrunk = pool.take(med);
+    assert_eq!(shrunk.len(), med);
+    assert_eq!(shrunk.as_ptr(), ptr);
+    pool.give(shrunk);
+
+    let full = pool.take(big);
+    assert_eq!(full.len(), big);
+    assert_eq!(full.as_ptr(), ptr);
+}
+
+#[test]
+fn transpose_tiled_and_peeled_paths_match_reference() {
+    use super::tensor::{Tensor, transpose};
+
+    fn ref_transpose(t: &Tensor, perm: &[usize]) -> Vec<Complex64> {
+        let rank = t.rank();
+        let mut src_strides = vec![1usize; rank];
+        for i in (0..rank.saturating_sub(1)).rev() {
+            src_strides[i] = src_strides[i + 1] * t.shape[i + 1];
+        }
+        let out_shape: Vec<usize> = perm.iter().map(|&p| t.shape[p]).collect();
+        let total: usize = out_shape.iter().product();
+        let mut out = vec![Complex64::new(0.0, 0.0); total];
+        let mut coords = vec![0usize; rank];
+        for slot in &mut out {
+            let mut src_idx = 0usize;
+            for (new_ax, &old_ax) in perm.iter().enumerate() {
+                src_idx += coords[new_ax] * src_strides[old_ax];
+            }
+            *slot = t.data[src_idx];
+            for ax in (0..rank).rev() {
+                coords[ax] += 1;
+                if coords[ax] < out_shape[ax] {
+                    break;
+                }
+                coords[ax] = 0;
+            }
+        }
+        out
+    }
+
+    let cases: &[(&[usize], &[usize])] = &[
+        (&[3, 2], &[1, 0]),
+        (&[4, 5, 2], &[2, 0, 1]),
+        (&[2, 3, 5, 4], &[0, 3, 1, 2]),
+        (&[2, 3, 2, 5, 2], &[4, 1, 3, 0, 2]),
+        (&[64, 256, 2], &[2, 0, 1]),
+        (&[64, 128, 4], &[0, 2, 1]),
+        (&[32, 128, 8], &[2, 0, 1]),
+    ];
+
+    for &(shape, perm) in cases {
+        let n: usize = shape.iter().product();
+        let data: Vec<Complex64> = (0..n)
+            .map(|i| Complex64::new((i as f64) * 0.25, -((i % 17) as f64)))
+            .collect();
+        let tensor = Tensor {
+            data,
+            shape: smallvec::SmallVec::from_slice(shape),
+            legs: (0..shape.len()).collect(),
+        };
+        let got = transpose(&tensor, perm);
+        let want = ref_transpose(&tensor, perm);
+        assert_eq!(got.data, want, "shape={shape:?} perm={perm:?}");
+    }
+}
+
+#[test]
+fn contract_mid_size_matches_naive_product() {
+    use super::tensor::{Tensor, contract};
+
+    let (m, k, n) = (32usize, 16usize, 32usize);
+    let a = Tensor {
+        data: (0..m * k)
+            .map(|i| Complex64::new(((i % 13) as f64) - 6.0, ((i % 7) as f64) - 3.0))
+            .collect(),
+        shape: smallvec::smallvec![m, k],
+        legs: smallvec::smallvec![0, 1],
+    };
+    let b = Tensor {
+        data: (0..k * n)
+            .map(|i| Complex64::new(((i % 11) as f64) - 5.0, ((i % 5) as f64) - 2.0))
+            .collect(),
+        shape: smallvec::smallvec![k, n],
+        legs: smallvec::smallvec![1, 2],
+    };
+    let got = contract(&a, &b);
+    for i in 0..m {
+        for j in 0..n {
+            let mut sum = Complex64::new(0.0, 0.0);
+            for p in 0..k {
+                sum += a.data[i * k + p] * b.data[p * n + j];
+            }
+            assert!(
+                (got.data[i * n + j] - sum).norm() < 1e-10,
+                "mismatch at ({i}, {j})"
+            );
+        }
+    }
+}

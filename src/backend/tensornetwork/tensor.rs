@@ -11,7 +11,9 @@ use rayon::prelude::*;
 #[cfg(feature = "parallel")]
 use crate::backend::MIN_PAR_ELEMS;
 #[cfg(feature = "parallel")]
-use crate::backend::gemm::{MIN_FAER_GEMM_WORK, faer_gemm_nn};
+use crate::backend::gemm::{
+    MIN_FAER_PAR_WORK, MIN_FAER_SEQ_GEMM_WORK, faer_gemm_nn, faer_gemm_nn_seq,
+};
 
 use super::LegId;
 
@@ -36,29 +38,30 @@ impl Tensor {
     }
 }
 
-/// Elements from which a freed buffer is worth holding for reuse, 512 KiB. Smaller
-/// ones the allocator recycles without faulting in new pages.
+/// Elements from which a freed buffer enters the small reuse tier, 1 KiB.
+const POOL_SMALL_MIN_ELEMENTS: usize = 1 << 6;
+
+/// Elements from which a freed buffer enters the large reuse tier, 512 KiB.
 const POOL_MIN_ELEMENTS: usize = 1 << 15;
 
-/// Freed buffers a [`BufferPool`] holds at once: the two operands and two
-/// transposes one contraction step releases.
+/// Freed buffers each tier of a [`BufferPool`] holds at once: the two operands
+/// and two transposes one contraction step releases.
 const POOL_BUFFERS: usize = 4;
 
-/// Large tensor buffers one plan replay frees and reuses.
+/// Tensor buffers one plan replay frees and reuses across two size tiers.
 ///
-/// A fresh buffer past the allocator's mapping threshold faults in every page on
-/// first write, and each contraction step of a replay allocates and frees a few
-/// of these. Recycling them keeps the replay on pages it has already touched.
-/// The pool holds only what earlier steps released, so resident memory stays at
-/// the largest single step instead of dropping between steps.
+/// Tracking allocation capacity rather than logical length lets a buffer
+/// truncated for a smaller intermediate satisfy a later larger request
+/// without reallocating or faulting fresh pages.
 #[derive(Default)]
 pub(super) struct BufferPool {
     free: Vec<Vec<Complex64>>,
+    free_small: Vec<Vec<Complex64>>,
 }
 
 impl BufferPool {
     /// A buffer of `len` elements whose contents the caller overwrites.
-    fn take(&mut self, len: usize) -> Vec<Complex64> {
+    pub(super) fn take(&mut self, len: usize) -> Vec<Complex64> {
         self.reuse(len)
             .unwrap_or_else(|| vec![Complex64::new(0.0, 0.0); len])
     }
@@ -74,40 +77,56 @@ impl BufferPool {
         }
     }
 
-    /// The smallest held buffer of at least `len` elements, cut to `len`.
-    fn reuse(&mut self, len: usize) -> Option<Vec<Complex64>> {
-        if len < POOL_MIN_ELEMENTS {
-            return None;
-        }
-        let (index, _) = self
-            .free
+    /// The smallest held buffer with capacity at least `len`, resized to `len`.
+    fn reuse_from(list: &mut Vec<Vec<Complex64>>, len: usize) -> Option<Vec<Complex64>> {
+        let (index, _) = list
             .iter()
             .enumerate()
-            .filter(|(_, buf)| buf.len() >= len)
-            .min_by_key(|(_, buf)| buf.len())?;
-        let mut buf = self.free.swap_remove(index);
-        buf.truncate(len);
+            .filter(|(_, buf)| buf.capacity() >= len)
+            .min_by_key(|(_, buf)| buf.capacity())?;
+        let mut buf = list.swap_remove(index);
+        if buf.len() >= len {
+            buf.truncate(len);
+        } else {
+            buf.resize(len, Complex64::new(0.0, 0.0));
+        }
         Some(buf)
     }
 
-    /// Hold `buf` for reuse, displacing the smallest held buffer when full.
-    pub(super) fn give(&mut self, buf: Vec<Complex64>) {
-        if buf.len() < POOL_MIN_ELEMENTS {
-            return;
+    fn reuse(&mut self, len: usize) -> Option<Vec<Complex64>> {
+        if len >= POOL_MIN_ELEMENTS {
+            Self::reuse_from(&mut self.free, len)
+        } else if len >= POOL_SMALL_MIN_ELEMENTS {
+            Self::reuse_from(&mut self.free_small, len)
+        } else {
+            None
         }
-        if self.free.len() == POOL_BUFFERS {
-            let (index, smallest) = self
-                .free
+    }
+
+    fn give_to(list: &mut Vec<Vec<Complex64>>, buf: Vec<Complex64>) {
+        if list.len() == POOL_BUFFERS {
+            let (index, smallest) = list
                 .iter()
                 .enumerate()
-                .min_by_key(|(_, held)| held.len())
+                .min_by_key(|(_, held)| held.capacity())
                 .expect("a full pool holds buffers");
-            if smallest.len() >= buf.len() {
+            if smallest.capacity() >= buf.capacity() {
                 return;
             }
-            self.free.swap_remove(index);
+            list.swap_remove(index);
         }
-        self.free.push(buf);
+        list.push(buf);
+    }
+
+    /// Hold `buf` for reuse in its capacity tier, displacing the smallest held
+    /// buffer when that tier is full.
+    pub(super) fn give(&mut self, buf: Vec<Complex64>) {
+        let cap = buf.capacity();
+        if cap >= POOL_MIN_ELEMENTS {
+            Self::give_to(&mut self.free, buf);
+        } else if cap >= POOL_SMALL_MIN_ELEMENTS {
+            Self::give_to(&mut self.free_small, buf);
+        }
     }
 }
 
@@ -208,13 +227,13 @@ fn transpose_runs(out: &mut [Complex64], src: &[Complex64], axes: &[(usize, usiz
     }
 }
 
-/// Write `out`, [`TRANSPOSE_TILE`] consecutive indices of the source-contiguous
-/// axis `b` starting at output index `start`.
+/// Write `out`, `TILE` consecutive indices of the contiguous source axis `b`
+/// starting at output index `start`.
 ///
 /// Output index is `prefix | b | mid | inner`. Walking `b` innermost reads whole
 /// cache lines of the source and writes the tile's output rows in step, where the
 /// plain output-order walk reads one element per line on a strided inner axis.
-fn transpose_tile(
+fn transpose_tile<const TILE: usize>(
     out: &mut [Complex64],
     src: &[Complex64],
     axes: &[(usize, usize)],
@@ -232,7 +251,7 @@ fn transpose_tile(
     for mid_out in (0..row).step_by(inner_extent) {
         let mut from = base + walk.offset;
         for a in 0..inner_extent {
-            let lane = &src[from..from + TRANSPOSE_TILE];
+            let lane = &src[from..from + TILE];
             for (t, &value) in lane.iter().enumerate() {
                 out[t * row + mid_out + a] = value;
             }
@@ -242,28 +261,94 @@ fn transpose_tile(
     }
 }
 
-/// Write `out`, the output elements from index `start`, one at a time.
+fn dispatch_transpose_tile<const TILE: usize>(
+    out: &mut [Complex64],
+    src: &[Complex64],
+    axes: &[(usize, usize)],
+    b: usize,
+    b_extent: usize,
+) {
+    let row: usize = axes[b + 1..].iter().map(|&(extent, _)| extent).product();
+    let part = TILE * row;
+    let per_task = (MIN_TRANSPOSE_TASK / part).max(1);
+    let chunk = part * gcd(b_extent / TILE, per_task);
+    for_each_chunk(out, chunk, |start, dst| {
+        for (index, piece) in dst.chunks_exact_mut(part).enumerate() {
+            transpose_tile::<TILE>(piece, src, axes, b, start + index * part);
+        }
+    });
+}
+
+/// Write `out`, the output elements from index `start`, peeling the innermost
+/// strided axis out of the odometer walk.
 fn transpose_elements(
     out: &mut [Complex64],
     src: &[Complex64],
     axes: &[(usize, usize)],
     start: usize,
 ) {
-    let mut walk = Odometer::new(axes, start);
-    for slot in out {
-        *slot = src[walk.offset];
-        walk.advance();
+    match axes {
+        [(_, s0)] => {
+            let mut off = start * s0;
+            for slot in out {
+                *slot = src[off];
+                off += s0;
+            }
+        }
+        [(_, s0), (e1, s1)] => {
+            let first = start / e1;
+            for (i, dst) in out.chunks_exact_mut(*e1).enumerate() {
+                let mut off = (first + i) * s0;
+                for slot in dst {
+                    *slot = src[off];
+                    off += s1;
+                }
+            }
+        }
+        [(_, s0), (e1, s1), (e2, s2)] => {
+            let row = start / e2;
+            let mut i0 = row / e1;
+            let mut i1 = row % e1;
+            for dst in out.chunks_exact_mut(*e2) {
+                let mut off = i0 * s0 + i1 * s1;
+                for slot in dst {
+                    *slot = src[off];
+                    off += s2;
+                }
+                i1 += 1;
+                if i1 == *e1 {
+                    i1 = 0;
+                    i0 += 1;
+                }
+            }
+        }
+        _ => {
+            let (inner_extent, inner_stride) = axes[axes.len() - 1];
+            let mut outer = Odometer::new(&axes[..axes.len() - 1], start / inner_extent);
+            for dst in out.chunks_exact_mut(inner_extent) {
+                let mut off = outer.offset;
+                for slot in dst {
+                    *slot = src[off];
+                    off += inner_stride;
+                }
+                outer.advance();
+            }
+        }
     }
 }
 
 /// Fill `out` with `src` read along `axes`.
 ///
-/// Runs of at least [`TRANSPOSE_TILE`] copy whole. A strided inner axis on a
-/// tensor past [`transpose_tile_min`] goes through [`transpose_tile`]; below it
-/// the source sits in cache and the element walk has less setup per element.
+/// Contiguous runs copy whole. A strided inner axis on a tensor past
+/// [`transpose_tile_min`] tiles over the contiguous source axis in width 8, 4,
+/// or 2; smaller tensors peel the inner strided axis directly.
 fn transpose_into(out: &mut [Complex64], src: &[Complex64], axes: &[(usize, usize)]) {
     let (inner_extent, inner_stride) = axes[axes.len() - 1];
-    if inner_stride == 1 && inner_extent >= TRANSPOSE_TILE {
+    if inner_stride == 1 && inner_extent >= 2 {
+        if axes.len() == 1 {
+            out.copy_from_slice(src);
+            return;
+        }
         let chunk = inner_extent * (MIN_TRANSPOSE_TASK / inner_extent).max(1);
         return for_each_chunk(out, chunk, |start, dst| {
             transpose_runs(dst, src, axes, start)
@@ -276,18 +361,21 @@ fn transpose_into(out: &mut [Complex64], src: &[Complex64], axes: &[(usize, usiz
             .expect("the source's last axis has unit stride");
         let (b_extent, _) = axes[b];
         if b_extent % TRANSPOSE_TILE == 0 {
-            let row: usize = axes[b + 1..].iter().map(|&(extent, _)| extent).product();
-            let part = TRANSPOSE_TILE * row;
-            let per_task = (MIN_TRANSPOSE_TASK / part).max(1);
-            let chunk = part * gcd(b_extent / TRANSPOSE_TILE, per_task);
-            return for_each_chunk(out, chunk, |start, dst| {
-                for (index, piece) in dst.chunks_exact_mut(part).enumerate() {
-                    transpose_tile(piece, src, axes, b, start + index * part);
-                }
-            });
+            return dispatch_transpose_tile::<TRANSPOSE_TILE>(out, src, axes, b, b_extent);
+        }
+        if b_extent % 4 == 0 {
+            return dispatch_transpose_tile::<4>(out, src, axes, b, b_extent);
+        }
+        if b_extent % 2 == 0 {
+            return dispatch_transpose_tile::<2>(out, src, axes, b, b_extent);
         }
     }
-    for_each_chunk(out, MIN_TRANSPOSE_TASK, |start, dst| {
+    let chunk = if axes.len() == 1 {
+        MIN_TRANSPOSE_TASK
+    } else {
+        inner_extent * (MIN_TRANSPOSE_TASK / inner_extent).max(1)
+    };
+    for_each_chunk(out, chunk, |start, dst| {
         transpose_elements(dst, src, axes, start)
     })
 }
@@ -411,7 +499,9 @@ pub(super) fn contract_with(a: &Tensor, b: &Tensor, pool: &mut BufferPool) -> Te
     let n: usize = b_free.iter().map(|&i| b.shape[i]).product::<usize>().max(1);
 
     #[cfg(feature = "parallel")]
-    let faer = m * k * n >= MIN_FAER_GEMM_WORK;
+    let work = m * k * n;
+    #[cfg(feature = "parallel")]
+    let faer = work >= MIN_FAER_SEQ_GEMM_WORK;
     #[cfg(not(feature = "parallel"))]
     let faer = false;
     let mut c_data = if faer {
@@ -422,16 +512,13 @@ pub(super) fn contract_with(a: &Tensor, b: &Tensor, pool: &mut BufferPool) -> Te
 
     #[cfg(feature = "parallel")]
     let done = if faer {
-        crate::backend::hybrid::on_narrow_pool(true, || {
-            faer_gemm_nn(&mut c_data, &a_t.data, &b_t.data, m, k, n);
-        });
-        true
-    } else if m * n >= MIN_PAR_ELEMS && !crate::backend::serial_kernels() {
-        let a_data = &a_t.data;
-        let b_data = &b_t.data;
-        c_data.par_chunks_mut(n).enumerate().for_each(|(i, c_row)| {
-            accumulate_row(c_row, &a_data[i * k..(i + 1) * k], b_data, n);
-        });
+        if work >= MIN_FAER_PAR_WORK && !crate::backend::serial_kernels() {
+            crate::backend::hybrid::on_narrow_pool(true, || {
+                faer_gemm_nn(&mut c_data, &a_t.data, &b_t.data, m, k, n);
+            });
+        } else {
+            faer_gemm_nn_seq(&mut c_data, &a_t.data, &b_t.data, m, k, n);
+        }
         true
     } else {
         false

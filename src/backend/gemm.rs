@@ -19,7 +19,7 @@ pub(crate) const MIN_FAER_GEMM_WORK: usize = 1 << 18;
 /// before a faer kernel dispatches across Rayon workers instead of running
 /// sequentially on the calling thread.
 #[cfg(feature = "parallel")]
-const MIN_FAER_PAR_WORK: usize = 1 << 20;
+pub(crate) const MIN_FAER_PAR_WORK: usize = 1 << 20;
 
 /// Parallelism policy for faer dense kernels (GEMM, SVD, QR, Gram EVD).
 ///
@@ -191,9 +191,31 @@ pub(crate) fn gemm_nh(
 }
 
 /// Sequential faer threshold (`m * k * n`) for `Par::Seq` products inside an outer
-/// Rayon loop, where thread dispatch overhead is absent.
+/// Rayon loop or medium tensor contractions, where thread dispatch overhead is absent.
 #[cfg(feature = "parallel")]
-const MIN_FAER_SEQ_GEMM_WORK: usize = 1 << 12;
+pub(crate) const MIN_FAER_SEQ_GEMM_WORK: usize = 1 << 12;
+
+/// [`gemm_nn_seq`] through faer (`Par::Seq`) at any size, overwriting `out`.
+#[cfg(feature = "parallel")]
+pub(crate) fn faer_gemm_nn_seq(
+    out: &mut [Complex64],
+    x: &[Complex64],
+    y: &[Complex64],
+    m: usize,
+    k: usize,
+    n: usize,
+) {
+    use faer::linalg::matmul::matmul;
+    use faer::{Accum, MatMut, MatRef, Par};
+    matmul(
+        MatMut::from_column_major_slice_mut(out, n, m),
+        Accum::Replace,
+        MatRef::from_column_major_slice(y, n, k),
+        MatRef::from_column_major_slice(x, k, m),
+        ONE,
+        Par::Seq,
+    );
+}
 
 /// `out = x · y` on the calling thread (`Par::Seq`) over row-major `x` (`m` by `k`),
 /// `y` (`k` by `n`), and `out` (`m` by `n`).
@@ -215,16 +237,7 @@ pub(crate) fn gemm_nn_seq(
     }
     #[cfg(feature = "parallel")]
     if m * k * n >= MIN_FAER_SEQ_GEMM_WORK {
-        use faer::linalg::matmul::matmul;
-        use faer::{Accum, MatMut, MatRef, Par};
-        matmul(
-            MatMut::from_column_major_slice_mut(out, n, m),
-            Accum::Replace,
-            MatRef::from_column_major_slice(y, n, k),
-            MatRef::from_column_major_slice(x, k, m),
-            ONE,
-            Par::Seq,
-        );
+        faer_gemm_nn_seq(out, x, y, m, k, n);
         return;
     }
     out.fill(ZERO);

@@ -576,6 +576,21 @@ pub(super) fn plan_against_fused<S>(
         return Ok((network, slots, greedy));
     }
 
+    #[cfg(feature = "parallel")]
+    if !crate::backend::serial_kernels()
+        && needs_refinement(&greedy)
+        && needs_refinement(&fused_greedy)
+    {
+        let (plan, fused_plan) = rayon::join(
+            || refine_plan(&network.tensors, greedy),
+            || refine_plan(&fused_network.tensors, fused_greedy),
+        );
+        if plan.total >= FUSED_PLAN_TOTAL && lower(&fused_plan, &plan) {
+            return Ok((fused_network, fused_slots, fused_plan));
+        }
+        return Ok((network, slots, plan));
+    }
+
     let plan = refine_plan(&network.tensors, greedy);
     if plan.total >= FUSED_PLAN_TOTAL {
         let fused_plan = refine_plan(&fused_network.tensors, fused_greedy);

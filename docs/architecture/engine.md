@@ -369,5 +369,5 @@ even where the full-state tree would choose MPS.
 
 Gradient queries carry their Hamiltonian and parameter links. Parameter shift plans reuse
 the prepared family decision when execution does, and report each evaluation in baseline,
-plus, minus order. Deterministic differences between shifted evaluations are not reported
+plus, minus order, leaving out links no term of the Hamiltonian can see. Deterministic differences between shifted evaluations are not reported
 as runtime fallbacks.

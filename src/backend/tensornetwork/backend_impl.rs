@@ -14,7 +14,8 @@ use crate::pauli::{PauliAxis, PauliTerm};
 use crate::backend::MIN_PAR_ELEMS;
 
 use super::expectation::{observable_axes, pauli_matrix_data, pauli_tensor, sorted_support};
-use super::plan::{ContractionPlan, greedy_contract, plan_network};
+use super::fuse::{compact_tensors, double_ket_owned, plan_compacted_doubled};
+use super::plan::{ContractionPlan, greedy_contract};
 use super::slice::contract_within_with_pool;
 use super::tensor::{BufferPool, Tensor, transpose};
 use crate::hash::FxHashMap;
@@ -236,7 +237,7 @@ impl Backend for TensorNetworkBackend {
     ///
     /// If `qubit` is outside the register.
     fn reduced_density_matrix_1q(&self, qubit: usize) -> Result<[[Complex64; 2]; 2]> {
-        let rho = self.marginal_1q(qubit, None);
+        let rho = self.marginal_1q_compacted(qubit);
         self.close_query();
         rho
     }
@@ -250,13 +251,7 @@ impl Backend for TensorNetworkBackend {
         let dim =
             crate::backend::reduced_density::reduced_density_side(self.name(), k, &self.limits)?;
 
-        let mut network = self.double_for_partial_trace(subsystem);
-        let rho = greedy_contract(
-            &mut network,
-            self.contraction_limits(),
-            self.name(),
-            "reduced density matrix",
-        )?;
+        let rho = self.contract_compacted_partial_trace(subsystem, "reduced density matrix")?;
         self.book_truncation();
         self.close_query();
         debug_assert_eq!(rho.rank(), 2 * k);
@@ -339,16 +334,29 @@ impl Backend for TensorNetworkBackend {
                 obs_template.push(idx);
                 continue;
             }
-            let mut network = self.double_cone(|q| support.binary_search(&q).is_ok());
-            let pauli_start = network.len();
-            if !network.is_empty() {
-                for &q in &support {
-                    let ket_leg = self.output_legs[q];
-                    network.push(pauli_tensor(None, ket_leg + self.next_leg, ket_leg));
+            let (mut ket, bra_legs) =
+                self.extract_ket_cone(|q| support.binary_search(&q).is_ok(), false);
+            let (network, pauli_start, plan) = if ket.is_empty() {
+                (Vec::new(), 0, None)
+            } else {
+                let append_paulis = |net: &mut Vec<Tensor>| {
+                    for &q in &support {
+                        let ket_leg = self.output_legs[q];
+                        net.push(pauli_tensor(None, ket_leg + self.next_leg, ket_leg));
+                    }
+                };
+                if self.tolerance.is_none() {
+                    let (net, start, plan) =
+                        plan_compacted_doubled(ket, &bra_legs, append_paulis, None);
+                    (net, start, Some(plan))
+                } else {
+                    compact_tensors(&mut ket, true);
+                    let mut net = double_ket_owned(ket, &bra_legs);
+                    let start = net.len();
+                    append_paulis(&mut net);
+                    (net, start, None)
                 }
-            }
-            let plan = (!network.is_empty() && self.tolerance.is_none())
-                .then(|| plan_network(&mut network));
+            };
             let idx = templates.len();
             templates.push(SupportTemplate {
                 network,

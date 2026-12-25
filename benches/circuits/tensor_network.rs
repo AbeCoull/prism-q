@@ -354,6 +354,30 @@ fn bench_tn_rdm_chain(c: &mut Criterion) {
     group.finish();
 }
 
+/// Reduced density matrix on deep 14-qubit brickwork circuits, where fusing
+/// single-qubit rotations into adjacent diagonal two-qubit gates keeps the
+/// contraction under the HyperCut threshold.
+fn bench_tn_rdm_high_depth(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/rdm_high_depth");
+    configure_group(&mut group);
+
+    for &depth in &[28usize, 40] {
+        let circuit = circuits::brickwork_circuit(14, depth, SEED);
+        let mut tn = TensorNetworkBackend::new(SEED);
+        tn.init(14, 0).unwrap();
+        for inst in &circuit.instructions {
+            tn.apply(inst).unwrap();
+        }
+        let label = format!("brick_14q_d{depth}");
+        group.bench_with_input(BenchmarkId::from_parameter(&label), &tn, |b, backend| {
+            b.iter(|| {
+                black_box(backend.reduced_density_matrix_1q(7).unwrap());
+            });
+        });
+    }
+    group.finish();
+}
+
 /// Mid-circuit measurement on a chain, where the measurement path's cost
 /// lands mid-run rather than at the terminal readout.
 fn bench_tn_midmeasure_chain(c: &mut Criterion) {
@@ -721,6 +745,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_tn_bounded_contraction(c);
     bench_tn_grid_expectation(c);
     bench_tn_rdm_chain(c);
+    bench_tn_rdm_high_depth(c);
     bench_tn_midmeasure_chain(c);
     bench_tn_noisy_chain(c);
     bench_tn_sample_chain(c);

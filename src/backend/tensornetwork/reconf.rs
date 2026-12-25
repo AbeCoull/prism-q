@@ -1,0 +1,915 @@
+//! Bounded subtree reconfiguration over contraction trees, both unsliced and
+//! under fixed sliced legs.
+
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
+use smallvec::SmallVec;
+
+use super::LegId;
+use super::plan::{ContractionPlan, TensorMeta};
+use super::slice::sliced_cost;
+
+pub(super) const LEAF_EXACT_LIMIT: usize = 8;
+const RECONF_MAX_LEAVES: usize = 8;
+const RECONF_HOT_NODES: usize = 64;
+const RECONF_SWEEPS: usize = 2;
+
+#[derive(Clone)]
+pub(super) struct TreeNode {
+    children: Option<(usize, usize)>,
+    parent: usize,
+    leaf_count: usize,
+    pub(super) core_leaf: usize,
+    elems: u128,
+    flops: f64,
+    dep: bool,
+    legs: SmallVec<[usize; 8]>,
+}
+
+#[derive(Clone)]
+pub(super) struct CoreTree {
+    pub(super) nodes: Vec<TreeNode>,
+    pub(super) root: usize,
+    pub(super) peak: u128,
+    pub(super) flops: f64,
+    pub(super) total: u128,
+}
+
+impl CoreTree {
+    pub(super) fn from_leaves(
+        comp: &[usize],
+        core_elems: &[u128],
+        core_legs: &[SmallVec<[usize; 8]>],
+    ) -> Self {
+        let mut nodes = Vec::with_capacity(comp.len() * 2);
+        for &core_idx in comp {
+            nodes.push(TreeNode {
+                children: None,
+                parent: usize::MAX,
+                leaf_count: 1,
+                core_leaf: core_idx,
+                elems: core_elems[core_idx],
+                flops: 0.0,
+                dep: false,
+                legs: core_legs[core_idx].clone(),
+            });
+        }
+        Self {
+            nodes,
+            root: 0,
+            peak: 0,
+            flops: 0.0,
+            total: 0,
+        }
+    }
+
+    pub(super) fn push_internal(&mut self, left: usize, right: usize, leg_dim: &[usize]) -> usize {
+        let id = self.nodes.len();
+        let node = make_internal_node(&self.nodes[left], &self.nodes[right], left, right, leg_dim);
+        self.nodes[left].parent = id;
+        self.nodes[right].parent = id;
+        self.nodes.push(node);
+        id
+    }
+
+    pub(super) fn recompute_stats(&mut self) {
+        let mut peak = 0u128;
+        let mut flops = 0.0f64;
+        let mut total = 0u128;
+        for node in &self.nodes {
+            if node.children.is_some() {
+                peak = peak.max(node.elems);
+                flops += node.flops;
+                total = total.saturating_add(node.elems);
+            }
+        }
+        self.peak = peak;
+        self.flops = flops;
+        self.total = total;
+    }
+}
+
+fn make_internal_node(
+    a: &TreeNode,
+    b: &TreeNode,
+    left: usize,
+    right: usize,
+    leg_dim: &[usize],
+) -> TreeNode {
+    let mut legs: SmallVec<[usize; 8]> = SmallVec::new();
+    let mut elems = 1u128;
+    let mut log_elems = 0.0f64;
+    let mut shared_f64 = 1.0f64;
+    let mut shared_log = 0.0f64;
+
+    let (mut ia, mut ib) = (0usize, 0usize);
+    while ia < a.legs.len() && ib < b.legs.len() {
+        let la = a.legs[ia];
+        let lb = b.legs[ib];
+        if la == lb {
+            let dim = leg_dim[la];
+            shared_f64 *= dim as f64;
+            shared_log += (dim.max(1) as f64).log2();
+            ia += 1;
+            ib += 1;
+        } else if la < lb {
+            let dim = leg_dim[la];
+            legs.push(la);
+            elems = elems.saturating_mul(dim as u128);
+            log_elems += (dim.max(1) as f64).log2();
+            ia += 1;
+        } else {
+            let dim = leg_dim[lb];
+            legs.push(lb);
+            elems = elems.saturating_mul(dim as u128);
+            log_elems += (dim.max(1) as f64).log2();
+            ib += 1;
+        }
+    }
+    for &la in &a.legs[ia..] {
+        let dim = leg_dim[la];
+        legs.push(la);
+        elems = elems.saturating_mul(dim as u128);
+        log_elems += (dim.max(1) as f64).log2();
+    }
+    for &lb in &b.legs[ib..] {
+        let dim = leg_dim[lb];
+        legs.push(lb);
+        elems = elems.saturating_mul(dim as u128);
+        log_elems += (dim.max(1) as f64).log2();
+    }
+
+    let flops = if elems < u128::MAX && shared_log < 900.0 {
+        (elems as f64) * shared_f64
+    } else {
+        (log_elems + shared_log).exp2()
+    };
+
+    TreeNode {
+        children: Some((left, right)),
+        parent: usize::MAX,
+        leaf_count: a.leaf_count + b.leaf_count,
+        core_leaf: usize::MAX,
+        elems,
+        flops,
+        dep: a.dep || b.dep,
+        legs,
+    }
+}
+
+#[inline(always)]
+pub(super) fn is_better_cost(
+    a_peak: u128,
+    a_flops: f64,
+    a_total: u128,
+    b_peak: u128,
+    b_flops: f64,
+    b_total: u128,
+) -> bool {
+    if a_peak != b_peak {
+        return a_peak < b_peak;
+    }
+    if a_flops < b_flops * (1.0 - 1e-12) {
+        return true;
+    }
+    if b_flops < a_flops * (1.0 - 1e-12) {
+        return false;
+    }
+    a_total < b_total
+}
+
+struct ExactDpResult {
+    peak: u128,
+    flops: f64,
+    total: u128,
+    split: [u8; 256],
+}
+
+fn solve_exact_dp(
+    tree: &CoreTree,
+    leaves: &[usize],
+    leg_dim: &[usize],
+    slice_weight: f64,
+) -> Option<ExactDpResult> {
+    let k = leaves.len();
+    debug_assert!((2..=8).contains(&k));
+
+    let mut dep_mask = 0u8;
+    if slice_weight > 1.0 {
+        for (idx, &node_id) in leaves.iter().enumerate() {
+            if tree.nodes[node_id].dep {
+                dep_mask |= 1u8 << idx;
+            }
+        }
+    }
+
+    let mut tagged: SmallVec<[(usize, u8); 64]> = SmallVec::new();
+    for (idx, &node_id) in leaves.iter().enumerate() {
+        for &leg in &tree.nodes[node_id].legs {
+            tagged.push((leg, idx as u8));
+        }
+    }
+    tagged.sort_unstable_by_key(|&(leg, _)| leg);
+
+    let mut ext_prod = [1u128; 8];
+    let mut ext_log = [0.0f64; 8];
+    let mut pair_shared = [[1u128; 8]; 8];
+    let mut pair_log = [[0.0f64; 8]; 8];
+    let mut adj_mask = [0u8; 8];
+
+    let mut p = 0usize;
+    while p < tagged.len() {
+        let (leg, i) = tagged[p];
+        let dim = leg_dim[leg];
+        let lg = (dim.max(1) as f64).log2();
+        if p + 1 < tagged.len() && tagged[p + 1].0 == leg {
+            let j = tagged[p + 1].1 as usize;
+            let iu = i as usize;
+            pair_shared[iu][j] = pair_shared[iu][j].saturating_mul(dim as u128);
+            pair_shared[j][iu] = pair_shared[iu][j];
+            pair_log[iu][j] += lg;
+            pair_log[j][iu] = pair_log[iu][j];
+            adj_mask[iu] |= 1u8 << j;
+            adj_mask[j] |= 1u8 << iu;
+            p += 2;
+        } else {
+            let iu = i as usize;
+            ext_prod[iu] = ext_prod[iu].saturating_mul(dim as u128);
+            ext_log[iu] += lg;
+            p += 1;
+        }
+    }
+
+    let n_masks = 1usize << k;
+    let mut adj_union = [0u8; 256];
+    let mut ext_m = [1u128; 256];
+    let mut ext_log_m = [0.0f64; 256];
+    let mut out_elems = [1u128; 256];
+    let mut out_log = [0.0f64; 256];
+    let mut out_f64 = [1.0f64; 256];
+
+    for mask in 1..n_masks {
+        let lsb = mask & mask.wrapping_neg();
+        let bit = lsb.trailing_zeros() as usize;
+        let prev = mask ^ lsb;
+        adj_union[mask] = adj_union[prev] | adj_mask[bit];
+        ext_m[mask] = ext_m[prev].saturating_mul(ext_prod[bit]);
+        ext_log_m[mask] = ext_log_m[prev] + ext_log[bit];
+
+        let mut elems = ext_m[mask];
+        let mut lg = ext_log_m[mask];
+        let mut rem = mask;
+        while rem != 0 {
+            let i = rem.trailing_zeros() as usize;
+            rem &= rem - 1;
+            let mut cross = (adj_mask[i] as usize) & !mask;
+            while cross != 0 {
+                let j = cross.trailing_zeros() as usize;
+                cross &= cross - 1;
+                elems = elems.saturating_mul(pair_shared[i][j]);
+                lg += pair_log[i][j];
+            }
+        }
+        out_elems[mask] = elems;
+        out_log[mask] = lg;
+        out_f64[mask] = if elems < u128::MAX {
+            elems as f64
+        } else {
+            lg.exp2()
+        };
+    }
+
+    let (mut dp_peak, mut dp_flops, mut dp_total, mut dp_split) = (
+        [u128::MAX; 256],
+        [f64::INFINITY; 256],
+        [u128::MAX; 256],
+        [0u8; 256],
+    );
+    for i in 0..k {
+        let m = 1usize << i;
+        (dp_peak[m], dp_flops[m], dp_total[m]) = (0, 0.0, 0);
+    }
+
+    for mask in 1..n_masks {
+        if mask.count_ones() < 2 {
+            continue;
+        }
+        let (mut best_peak, mut best_flops, mut best_total, mut best_sub) =
+            (u128::MAX, f64::INFINITY, u128::MAX, 0u8);
+        let (mask_elems, mask_log, mask_f64) = (out_elems[mask], out_log[mask], out_f64[mask]);
+        let mask_dep = dep_mask != 0 && (dep_mask & (mask as u8)) != 0;
+        let rest = mask ^ (1usize << (usize::BITS - 1 - mask.leading_zeros()));
+        let mut sub = rest;
+        while sub > 0 {
+            let other = mask ^ sub;
+            let (sub_peak, other_peak) = (dp_peak[sub], dp_peak[other]);
+            if sub_peak != u128::MAX
+                && other_peak != u128::MAX
+                && (adj_union[sub] & (other as u8)) != 0
+            {
+                let cand_peak = sub_peak.max(other_peak).max(mask_elems);
+                if cand_peak <= best_peak {
+                    let log_sum = out_log[sub] + out_log[other] + mask_log;
+                    let raw_flops = if log_sum < 900.0 {
+                        (out_f64[sub] * out_f64[other] * mask_f64).sqrt()
+                    } else {
+                        (0.5 * log_sum).exp2()
+                    };
+                    let step_flops = if mask_dep {
+                        raw_flops * slice_weight
+                    } else {
+                        raw_flops
+                    };
+                    let cand_flops = dp_flops[sub] + dp_flops[other] + step_flops;
+                    let cand_total = dp_total[sub]
+                        .saturating_add(dp_total[other])
+                        .saturating_add(mask_elems);
+                    if is_better_cost(
+                        cand_peak, cand_flops, cand_total, best_peak, best_flops, best_total,
+                    ) {
+                        (best_peak, best_flops, best_total, best_sub) =
+                            (cand_peak, cand_flops, cand_total, sub as u8);
+                    }
+                }
+            }
+            sub = (sub - 1) & rest;
+        }
+        (
+            dp_peak[mask],
+            dp_flops[mask],
+            dp_total[mask],
+            dp_split[mask],
+        ) = (best_peak, best_flops, best_total, best_sub);
+    }
+
+    let full = n_masks - 1;
+    if dp_peak[full] == u128::MAX {
+        return None;
+    }
+    Some(ExactDpResult {
+        peak: dp_peak[full],
+        flops: dp_flops[full],
+        total: dp_total[full],
+        split: dp_split,
+    })
+}
+
+fn build_from_dp_new(
+    tree: &mut CoreTree,
+    leaves: &[usize],
+    split: &[u8; 256],
+    mask: usize,
+    leg_dim: &[usize],
+) -> usize {
+    if mask.count_ones() == 1 {
+        return leaves[mask.trailing_zeros() as usize];
+    }
+    let left_mask = split[mask] as usize;
+    let right_mask = mask ^ left_mask;
+    let left = build_from_dp_new(tree, leaves, split, left_mask, leg_dim);
+    let right = build_from_dp_new(tree, leaves, split, right_mask, leg_dim);
+    tree.push_internal(left, right, leg_dim)
+}
+
+pub(super) fn contract_subset_exact_or_greedy(
+    tree: &mut CoreTree,
+    roots: &[usize],
+    leg_dim: &[usize],
+) -> usize {
+    if roots.len() == 1 {
+        return roots[0];
+    }
+    if roots.len() == 2 {
+        return tree.push_internal(roots[0], roots[1], leg_dim);
+    }
+    if roots.len() <= LEAF_EXACT_LIMIT
+        && let Some(dp) = solve_exact_dp(tree, roots, leg_dim, 1.0)
+    {
+        let full = (1usize << roots.len()) - 1;
+        return build_from_dp_new(tree, roots, &dp.split, full, leg_dim);
+    }
+    merge_roots_greedy(tree, roots, leg_dim)
+}
+
+pub(super) fn merge_roots_greedy(tree: &mut CoreTree, roots: &[usize], leg_dim: &[usize]) -> usize {
+    type GreedyHeap = BinaryHeap<Reverse<(u128, u64, Reverse<usize>, Reverse<usize>)>>;
+
+    let mut leg_holders = vec![[usize::MAX; 2]; leg_dim.len()];
+    let mut live = vec![false; tree.nodes.len() + roots.len()];
+    let mut heap: GreedyHeap = BinaryHeap::new();
+
+    let enqueue_node = |nid: usize,
+                        tree: &CoreTree,
+                        live: &[bool],
+                        leg_holders: &mut [[usize; 2]],
+                        heap: &mut GreedyHeap| {
+        let node = &tree.nodes[nid];
+        let mut others: SmallVec<[(usize, u128); 8]> = SmallVec::new();
+        for &leg in &node.legs {
+            let dim = leg_dim[leg] as u128;
+            let holders = &mut leg_holders[leg];
+            let mut placed = false;
+            for h in holders.iter_mut() {
+                if *h != nid && *h < live.len() && live[*h] {
+                    if let Some(entry) = others.iter_mut().find(|e| e.0 == *h) {
+                        entry.1 = entry.1.saturating_mul(dim);
+                    } else {
+                        others.push((*h, dim));
+                    }
+                } else if !placed {
+                    *h = nid;
+                    placed = true;
+                }
+            }
+        }
+        for (other, shared) in others {
+            let out = (node.elems / shared.max(1))
+                .saturating_mul(tree.nodes[other].elems / shared.max(1));
+            let flops = (out as f64) * (shared as f64);
+            let (lo, hi) = if nid < other {
+                (nid, other)
+            } else {
+                (other, nid)
+            };
+            heap.push(Reverse((out, flops.to_bits(), Reverse(hi), Reverse(lo))));
+        }
+    };
+
+    for &nid in roots {
+        live[nid] = true;
+        enqueue_node(nid, tree, &live, &mut leg_holders, &mut heap);
+    }
+
+    let mut last_root = roots[0];
+    while let Some(Reverse((_, _, Reverse(hi), Reverse(lo)))) = heap.pop() {
+        if !live[lo] || !live[hi] {
+            continue;
+        }
+        live[lo] = false;
+        live[hi] = false;
+        let merged = tree.push_internal(lo, hi, leg_dim);
+        if merged >= live.len() {
+            live.resize(merged + 1, false);
+        }
+        live[merged] = true;
+        last_root = merged;
+        enqueue_node(merged, tree, &live, &mut leg_holders, &mut heap);
+    }
+    last_root
+}
+
+pub(super) fn reconfigure_tree(tree: &mut CoreTree, leg_dim: &[usize]) {
+    reconfigure_tree_with_params(tree, leg_dim, RECONF_SWEEPS, RECONF_HOT_NODES, 1.0, true);
+    tree.recompute_stats();
+}
+
+fn reconfigure_tree_with_params(
+    tree: &mut CoreTree,
+    leg_dim: &[usize],
+    sweeps: usize,
+    hot_nodes: usize,
+    slice_weight: f64,
+    visit_cold: bool,
+) -> bool {
+    let mut order: Vec<(u128, f64, usize)> = Vec::new();
+    let mut changed = false;
+    for sweep in 0..sweeps {
+        order.clear();
+        for (id, node) in tree.nodes.iter().enumerate() {
+            if let Some((l, r)) = node.children
+                && node.leaf_count >= 3
+            {
+                let local_peak = node.elems.max(tree.nodes[l].elems).max(tree.nodes[r].elems);
+                let flops = if slice_weight > 1.0 && node.dep {
+                    node.flops * slice_weight
+                } else {
+                    node.flops
+                };
+                order.push((local_peak, flops, id));
+            }
+        }
+        order.sort_by(|a, b| {
+            b.0.cmp(&a.0)
+                .then_with(|| b.1.total_cmp(&a.1))
+                .then_with(|| a.2.cmp(&b.2))
+        });
+
+        let cold_floor = (order.first().map_or(0, |entry| entry.0) / 64).max(256);
+        let mut improved_any = false;
+        for (rank, &(local_peak, _, root)) in order.iter().enumerate() {
+            let max_k = if rank < hot_nodes {
+                RECONF_MAX_LEAVES
+            } else if visit_cold && sweep == 0 && local_peak >= cold_floor {
+                RECONF_MAX_LEAVES - 1
+            } else {
+                break;
+            };
+            improved_any |= reconfigure_subtree_at(tree, root, max_k, leg_dim, slice_weight);
+        }
+        changed |= improved_any;
+        if !improved_any {
+            break;
+        }
+    }
+    changed
+}
+
+fn reconfigure_subtree_at(
+    tree: &mut CoreTree,
+    root: usize,
+    max_k: usize,
+    leg_dim: &[usize],
+    slice_weight: f64,
+) -> bool {
+    if tree.nodes[root].children.is_none() || tree.nodes[root].leaf_count < 3 {
+        return false;
+    }
+
+    let mut frontier: SmallVec<[usize; 8]> = SmallVec::new();
+    let mut internals: SmallVec<[usize; 8]> = SmallVec::new();
+    frontier.push(root);
+
+    while frontier.len() < max_k {
+        let mut pick_pos = usize::MAX;
+        let mut pick_key = (0u128, -1.0f64, 0usize, usize::MAX);
+        for (pos, &nid) in frontier.iter().enumerate() {
+            let node = &tree.nodes[nid];
+            if let Some((l, r)) = node.children {
+                let score = node.elems.max(tree.nodes[l].elems).max(tree.nodes[r].elems);
+                let flops = if slice_weight > 1.0 && node.dep {
+                    node.flops * slice_weight
+                } else {
+                    node.flops
+                };
+                let key = (score, flops, node.leaf_count, nid);
+                if pick_pos == usize::MAX
+                    || key.0 > pick_key.0
+                    || (key.0 == pick_key.0 && key.1 > pick_key.1)
+                    || (key.0 == pick_key.0 && key.1 == pick_key.1 && key.2 > pick_key.2)
+                {
+                    pick_pos = pos;
+                    pick_key = key;
+                }
+            }
+        }
+        if pick_pos == usize::MAX {
+            break;
+        }
+        let nid = frontier.swap_remove(pick_pos);
+        let (l, r) = tree.nodes[nid].children.expect("picked internal node");
+        internals.push(nid);
+        frontier.push(l);
+        frontier.push(r);
+    }
+
+    if frontier.len() < 3 {
+        return false;
+    }
+
+    let mut orig_peak = 0u128;
+    let mut orig_flops = 0.0f64;
+    let mut orig_total = 0u128;
+    for &nid in &internals {
+        let node = &tree.nodes[nid];
+        orig_peak = orig_peak.max(node.elems);
+        orig_flops += if slice_weight > 1.0 && node.dep {
+            node.flops * slice_weight
+        } else {
+            node.flops
+        };
+        orig_total = orig_total.saturating_add(node.elems);
+    }
+
+    let Some(dp) = solve_exact_dp(tree, &frontier, leg_dim, slice_weight) else {
+        return false;
+    };
+    if !is_better_cost(
+        dp.peak, dp.flops, dp.total, orig_peak, orig_flops, orig_total,
+    ) {
+        return false;
+    }
+
+    // Reuse `internals[0]` (which is `root`) at the top so `root`'s parent link
+    // and every ancestor stay untouched.
+    debug_assert_eq!(internals[0], root);
+    let root_parent = tree.nodes[root].parent;
+    let full = (1usize << frontier.len()) - 1;
+    let mut recycle_cursor = 1usize;
+    let rebuilt = rebuild_from_dp_in_place(
+        tree,
+        &frontier,
+        &internals,
+        &mut recycle_cursor,
+        &dp.split,
+        full,
+        true,
+        leg_dim,
+    );
+    debug_assert_eq!(rebuilt, root);
+    debug_assert_eq!(recycle_cursor, internals.len());
+    tree.nodes[root].parent = root_parent;
+    true
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rebuild_from_dp_in_place(
+    tree: &mut CoreTree,
+    leaves: &[usize],
+    internals: &[usize],
+    recycle_cursor: &mut usize,
+    split: &[u8; 256],
+    mask: usize,
+    is_root: bool,
+    leg_dim: &[usize],
+) -> usize {
+    if mask.count_ones() == 1 {
+        return leaves[mask.trailing_zeros() as usize];
+    }
+    let left_mask = split[mask] as usize;
+    let right_mask = mask ^ left_mask;
+    let left = rebuild_from_dp_in_place(
+        tree,
+        leaves,
+        internals,
+        recycle_cursor,
+        split,
+        left_mask,
+        false,
+        leg_dim,
+    );
+    let right = rebuild_from_dp_in_place(
+        tree,
+        leaves,
+        internals,
+        recycle_cursor,
+        split,
+        right_mask,
+        false,
+        leg_dim,
+    );
+    let target = if is_root {
+        internals[0]
+    } else {
+        let id = internals[*recycle_cursor];
+        *recycle_cursor += 1;
+        id
+    };
+    let node = make_internal_node(&tree.nodes[left], &tree.nodes[right], left, right, leg_dim);
+    tree.nodes[target] = node;
+    tree.nodes[left].parent = target;
+    tree.nodes[right].parent = target;
+    target
+}
+
+pub(super) fn emit_tree_pairs(
+    tree: &CoreTree,
+    node_id: usize,
+    core_slots: &[usize],
+    pairs: &mut Vec<(usize, usize)>,
+    next_slot: &mut usize,
+    peak: &mut u128,
+    total: &mut u128,
+) -> usize {
+    let node = &tree.nodes[node_id];
+    let Some((left, right)) = node.children else {
+        return core_slots[node.core_leaf];
+    };
+    let slot_l = emit_tree_pairs(tree, left, core_slots, pairs, next_slot, peak, total);
+    let slot_r = emit_tree_pairs(tree, right, core_slots, pairs, next_slot, peak, total);
+    pairs.push((slot_l, slot_r));
+    let out_slot = *next_slot;
+    *next_slot += 1;
+    *peak = (*peak).max(node.elems);
+    *total = total.saturating_add(node.elems);
+    out_slot
+}
+
+/// Reconfigure `plan` under `sliced` legs pinned to extent 1, keeping every
+/// sliced leg in tree connectivity and weighting slice-dependent FLOPs by
+/// `slice_count` so hoisted subtrees stay outside the slice loop.
+pub(super) fn reconfigure_plan_with_sliced_legs(
+    metas: &[TensorMeta],
+    plan: &ContractionPlan,
+    sliced: &[LegId],
+    slice_count: usize,
+    sweeps: usize,
+    hot_nodes: usize,
+) -> Option<ContractionPlan> {
+    if plan.pairs.len() < 4 || metas.len() < 3 {
+        return None;
+    }
+
+    let max_leg = metas
+        .iter()
+        .flat_map(|m| m.legs.iter().copied())
+        .max()
+        .map_or(0, |l| l + 1);
+    let mut orig_to_compact = vec![usize::MAX; max_leg];
+    let mut leg_dim: Vec<usize> = Vec::new();
+    let mut orig_leg_dim: Vec<usize> = Vec::new();
+    let mut leg_holders: Vec<[usize; 2]> = Vec::new();
+
+    let mut nodes = Vec::with_capacity(metas.len() + plan.pairs.len());
+    for (slot, meta) in metas.iter().enumerate() {
+        let mut legs: SmallVec<[usize; 8]> = SmallVec::with_capacity(meta.legs.len());
+        let mut elems = 1u128;
+        let mut dep = false;
+        for (i, &orig_leg) in meta.legs.iter().enumerate() {
+            if meta.legs[..i].contains(&orig_leg) {
+                return None;
+            }
+            let dim = meta.shape[i];
+            let is_sliced = sliced.contains(&orig_leg);
+            let eff_dim = if is_sliced { 1 } else { dim };
+            let cid = if orig_to_compact[orig_leg] == usize::MAX {
+                let id = leg_dim.len();
+                orig_to_compact[orig_leg] = id;
+                leg_dim.push(eff_dim);
+                orig_leg_dim.push(dim);
+                leg_holders.push([slot, usize::MAX]);
+                id
+            } else {
+                let id = orig_to_compact[orig_leg];
+                if leg_holders[id][1] != usize::MAX {
+                    return None;
+                }
+                leg_holders[id][1] = slot;
+                id
+            };
+            dep |= is_sliced;
+            elems = elems.saturating_mul(eff_dim as u128);
+            legs.push(cid);
+        }
+        legs.sort_unstable();
+        nodes.push(TreeNode {
+            children: None,
+            parent: usize::MAX,
+            leaf_count: 1,
+            core_leaf: slot,
+            elems,
+            flops: 0.0,
+            dep,
+            legs,
+        });
+    }
+
+    let mut tree = CoreTree {
+        nodes,
+        root: 0,
+        peak: 0,
+        flops: 0.0,
+        total: 0,
+    };
+
+    for &(i, j) in &plan.pairs {
+        if i >= tree.nodes.len()
+            || j >= tree.nodes.len()
+            || i == j
+            || tree.nodes[i].parent != usize::MAX
+            || tree.nodes[j].parent != usize::MAX
+        {
+            return None;
+        }
+        tree.push_internal(i, j, &leg_dim);
+    }
+
+    let slice_weight = if slice_count > 1 {
+        slice_count as f64
+    } else {
+        1.0
+    };
+    if !reconfigure_tree_with_params(&mut tree, &leg_dim, sweeps, hot_nodes, slice_weight, false) {
+        return None;
+    }
+
+    let core_slots: Vec<usize> = (0..metas.len()).collect();
+    let mut pairs = Vec::with_capacity(plan.pairs.len());
+    let mut next_slot = metas.len();
+    let mut sliced_peak = 0u128;
+    let mut sliced_total = 0u128;
+
+    for id in 0..tree.nodes.len() {
+        if tree.nodes[id].parent == usize::MAX && tree.nodes[id].children.is_some() {
+            emit_tree_pairs(
+                &tree,
+                id,
+                &core_slots,
+                &mut pairs,
+                &mut next_slot,
+                &mut sliced_peak,
+                &mut sliced_total,
+            );
+        }
+    }
+
+    let mut unpinned_peak = 0u128;
+    let mut unpinned_total = 0u128;
+    for node in &tree.nodes {
+        if node.children.is_some() {
+            let mut elems = 1u128;
+            for &cid in &node.legs {
+                elems = elems.saturating_mul(orig_leg_dim[cid] as u128);
+            }
+            unpinned_peak = unpinned_peak.max(elems);
+            unpinned_total = unpinned_total.saturating_add(elems);
+        }
+    }
+
+    let out = ContractionPlan {
+        pairs,
+        peak: unpinned_peak.min(usize::MAX as u128) as usize,
+        total: unpinned_total.min(usize::MAX as u128) as usize,
+    };
+    #[cfg(debug_assertions)]
+    debug_assert_valid_plan(metas, &out);
+    Some(out)
+}
+
+/// Try one Phase 1 sliced reconfiguration pass and accept only when `(peak,
+/// total_flops, total)` strictly improves over `cur_key`.
+pub(super) fn try_reconfigure_phase1(
+    metas: &[TensorMeta],
+    plan: &ContractionPlan,
+    sliced: &[LegId],
+    slice_count: usize,
+    cap: usize,
+    cur_key: (usize, usize, usize),
+) -> Option<ContractionPlan> {
+    let cand = reconfigure_plan_with_sliced_legs(metas, plan, sliced, slice_count, 1, 16)?;
+    let cost = sliced_cost(metas, &cand, sliced, cap);
+    let cand_key = (cost.peak, cost.total_flops(slice_count), cost.total);
+    (cand_key < cur_key).then_some(cand)
+}
+
+/// Try one final sliced polish pass when total work clears `min_work`,
+/// returning `(cand, new_peak)` only if it stays under `cap`, strictly cuts
+/// total FLOPs, and (under `parallel` with `threads > 1`) does not worsen the
+/// estimated parallel slice wall time.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn try_polish_sliced(
+    metas: &[TensorMeta],
+    plan: &ContractionPlan,
+    sliced: &[LegId],
+    slice_count: usize,
+    cap: usize,
+    min_work: usize,
+    threads: usize,
+) -> Option<(ContractionPlan, usize)> {
+    if plan.pairs.len() < 4 || sliced.is_empty() {
+        return None;
+    }
+    let old_cost = sliced_cost(metas, plan, sliced, cap);
+    let old_flops = old_cost.total_flops(slice_count);
+    if old_flops < min_work {
+        return None;
+    }
+    let cand = reconfigure_plan_with_sliced_legs(metas, plan, sliced, slice_count, 2, 32)?;
+    let new_cost = sliced_cost(metas, &cand, sliced, cap);
+    if new_cost.peak > cap || new_cost.total_flops(slice_count) >= old_flops {
+        return None;
+    }
+    #[cfg(feature = "parallel")]
+    if threads > 1 {
+        let to_metrics = |c: &super::slice::SliceCost| super::slice::SliceMetrics {
+            peak: c.peak,
+            total: c.total,
+            hoisted_flops: c.hoisted_flops,
+            active_flops: c.active_flops,
+            active_par_flops: c.active_par_flops,
+        };
+        if super::slice::estimate_slice_wall(&to_metrics(&new_cost), slice_count, cap, threads)
+            > super::slice::estimate_slice_wall(&to_metrics(&old_cost), slice_count, cap, threads)
+        {
+            return None;
+        }
+    }
+    #[cfg(not(feature = "parallel"))]
+    let _ = threads;
+    Some((cand, new_cost.peak))
+}
+
+#[cfg(debug_assertions)]
+pub(super) fn debug_assert_valid_plan(metas: &[TensorMeta], plan: &ContractionPlan) {
+    let mut slots: Vec<Option<TensorMeta>> = metas.iter().cloned().map(Some).collect();
+    let mut peak = 0u128;
+    let mut total = 0u128;
+    for &(i, j) in &plan.pairs {
+        let a = slots[i].take().expect("planned left slot must be live");
+        let b = slots[j].take().expect("planned right slot must be live");
+        debug_assert!(
+            a.legs.iter().any(|l| b.legs.contains(l)),
+            "planned pair ({i}, {j}) shares no leg"
+        );
+        let merged = super::plan::contract_meta(&a, &b);
+        let elems = merged
+            .shape
+            .iter()
+            .fold(1u128, |acc, &d| acc.saturating_mul(d as u128));
+        peak = peak.max(elems);
+        total = total.saturating_add(elems);
+        slots.push(Some(merged));
+    }
+    debug_assert_eq!(peak.min(usize::MAX as u128) as usize, plan.peak);
+    debug_assert_eq!(total.min(usize::MAX as u128) as usize, plan.total);
+}

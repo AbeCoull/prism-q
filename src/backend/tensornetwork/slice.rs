@@ -18,6 +18,7 @@ use super::plan::{
     ContractionPlan, TensorMeta, contract_meta, contraction_result_size, join_disjoint,
     plan_with_restarts,
 };
+use super::reconf::{try_polish_sliced, try_reconfigure_phase1};
 use super::tensor::{BufferPool, Tensor, contract, contract_with, transpose};
 use crate::hash::FxHashMap;
 
@@ -55,6 +56,16 @@ pub(super) struct SlicePlan {
     dims: SmallVec<[usize; 4]>,
     pub(super) count: usize,
     pub(super) peak: usize,
+    plan: Option<ContractionPlan>,
+}
+
+impl SlicePlan {
+    pub(super) fn effective_plan<'a>(
+        &'a self,
+        fallback: &'a ContractionPlan,
+    ) -> &'a ContractionPlan {
+        self.plan.as_ref().unwrap_or(fallback)
+    }
 }
 
 #[cfg(test)]
@@ -66,10 +77,10 @@ impl SlicePlan {
             dims: SmallVec::from_slice(dims),
             count,
             peak,
+            plan: None,
         }
     }
 
-    #[cfg(feature = "parallel")]
     pub(super) fn legs(&self) -> &[LegId] {
         &self.legs
     }
@@ -118,7 +129,7 @@ pub(super) struct SliceCost {
 }
 
 impl SliceCost {
-    fn total_flops(&self, slice_count: usize) -> usize {
+    pub(super) fn total_flops(&self, slice_count: usize) -> usize {
         self.hoisted_flops
             .saturating_add(slice_count.saturating_mul(self.active_flops))
     }
@@ -128,10 +139,13 @@ impl SliceCost {
 use crate::backend::gemm::MIN_FAER_PAR_WORK as INNER_PAR_FLOPS_MIN;
 
 /// Minimum total slice work (complex multiply-adds) before extending a slice
-/// plan for multi-wave Rayon parallelism. Below this threshold extra slicing
-/// adds more scheduling overhead than it recovers.
+/// plan for multi-wave Rayon parallelism.
 #[cfg(feature = "parallel")]
 const MIN_PAR_SLICE_WORK: usize = 1 << 18;
+
+/// Minimum total slice work before interleaved or final sliced subtree
+/// reconfiguration runs (~1 GFLOP, where execution clears the 2-5 ms reconf cost).
+const MIN_SLICE_RECONF_WORK: usize = 1 << 30;
 
 /// Target waves per Rayon worker when extending a slice plan for parallel
 /// execution.
@@ -282,7 +296,7 @@ pub(super) fn choose_slices(
 ) -> Option<SlicePlan> {
     #[cfg(test)]
     SLICE_SEARCHES.with(|calls| calls.set(calls.get() + 1));
-    search_slices(metas, plan, limits)
+    search_slices_for_threads(metas, plan, limits, effective_slice_threads())
 }
 
 fn effective_slice_threads() -> usize {
@@ -301,19 +315,23 @@ fn effective_slice_threads() -> usize {
 }
 
 #[derive(Clone, Copy)]
-struct SliceMetrics {
-    peak: usize,
-    total: usize,
-    hoisted_flops: usize,
-    active_flops: usize,
+pub(super) struct SliceMetrics {
+    pub(super) peak: usize,
+    pub(super) total: usize,
+    pub(super) hoisted_flops: usize,
+    pub(super) active_flops: usize,
     #[cfg(feature = "parallel")]
-    active_par_flops: usize,
+    pub(super) active_par_flops: usize,
 }
 
 impl SliceMetrics {
     fn total_flops(&self, slice_count: usize) -> usize {
         self.hoisted_flops
             .saturating_add(slice_count.saturating_mul(self.active_flops))
+    }
+
+    fn rank_key(&self, slice_count: usize) -> (usize, usize, usize) {
+        (self.peak, self.total_flops(slice_count), self.total)
     }
 }
 
@@ -580,6 +598,19 @@ impl SliceSearchState {
         self.metrics = next_metrics;
     }
 
+    fn rebuild_with_sliced(
+        metas: &[TensorMeta],
+        plan: &ContractionPlan,
+        sliced: &[LegId],
+    ) -> Option<Self> {
+        let mut state = Self::new(metas, plan)?;
+        for &leg in sliced {
+            let ci = state.cands.iter().position(|c| c.leg == leg)?;
+            state.commit(ci, state.eval_candidate(ci));
+        }
+        Some(state)
+    }
+
     fn hot_candidates(&self, cap: usize, seen: &mut [bool], out: &mut Vec<usize>) {
         out.clear();
         seen.fill(false);
@@ -598,7 +629,7 @@ impl SliceSearchState {
 }
 
 #[cfg(feature = "parallel")]
-fn estimate_slice_wall(
+pub(super) fn estimate_slice_wall(
     metrics: &SliceMetrics,
     count: usize,
     peak_cap: usize,
@@ -634,14 +665,6 @@ fn estimate_slice_wall(
     hoisted + active_wall
 }
 
-fn search_slices(
-    metas: &[TensorMeta],
-    plan: &ContractionPlan,
-    limits: ContractionLimits,
-) -> Option<SlicePlan> {
-    search_slices_for_threads(metas, plan, limits, effective_slice_threads())
-}
-
 pub(super) fn search_slices_for_threads(
     metas: &[TensorMeta],
     plan: &ContractionPlan,
@@ -656,6 +679,7 @@ pub(super) fn search_slices_for_threads(
     let mut count = 1usize;
     let mut seen = vec![false; state.cands.len()];
     let mut hot: Vec<usize> = Vec::new();
+    let mut reconf_plan: Option<ContractionPlan> = None;
 
     while state.metrics.peak > limits.peak_cap {
         state.hot_candidates(limits.peak_cap, &mut seen, &mut hot);
@@ -678,120 +702,137 @@ pub(super) fn search_slices_for_threads(
         if (candidate.peak, candidate.total) >= (state.metrics.peak, state.metrics.total) {
             return None;
         }
-        let leg = state.cands[ci].leg;
-        let dim = state.cands[ci].dim;
+        let prev_peak = state.metrics.peak;
+        let (leg, dim) = (state.cands[ci].leg, state.cands[ci].dim);
         legs.push(leg);
         dims.push(dim);
         count *= dim;
         state.commit(ci, candidate);
+        if state.metrics.peak > limits.peak_cap
+            && plan.pairs.len() >= 4
+            && state.metrics.total_flops(count) >= MIN_SLICE_RECONF_WORK
+            && (legs.len().is_multiple_of(2) || state.metrics.peak == prev_peak)
+            && let Some(cand) = try_reconfigure_phase1(
+                metas,
+                reconf_plan.as_ref().unwrap_or(plan),
+                &legs,
+                count,
+                limits.peak_cap,
+                state.metrics.rank_key(count),
+            )
+            && let Some(rebuilt) = SliceSearchState::rebuild_with_sliced(metas, &cand, &legs)
+        {
+            state = rebuilt;
+            reconf_plan = Some(cand);
+        }
     }
 
     if legs.is_empty() {
         return None;
     }
 
-    #[cfg(feature = "parallel")]
-    {
-        if threads > 1 {
-            let base_flops = state.metrics.total_flops(count);
-            let target_slices = threads
-                .saturating_mul(PAR_SLICE_TARGET_WAVES)
-                .min(limits.slice_budget);
-            if base_flops >= MIN_PAR_SLICE_WORK && count < target_slices {
-                let max_flops = (base_flops as f64) * MAX_PAR_SLICE_FLOP_OVERHEAD;
-                let mem_cap = concurrent_slice_mem_cap(limits.peak_cap);
-                let target_peak = (mem_cap / threads).max(1);
-                let mut best_wall =
-                    estimate_slice_wall(&state.metrics, count, limits.peak_cap, threads);
-                let mut best_plan = SlicePlan {
-                    legs: legs.clone(),
-                    dims: dims.clone(),
-                    count,
-                    peak: state.metrics.peak,
-                };
-
-                while count < target_slices {
-                    let hot_cap = if state.metrics.peak > target_peak {
-                        target_peak
-                    } else {
-                        (state.metrics.peak / 4).max(1)
-                    };
-                    state.hot_candidates(hot_cap, &mut seen, &mut hot);
-                    let cur_wall =
-                        estimate_slice_wall(&state.metrics, count, limits.peak_cap, threads);
-                    let need_peak_drop = state.metrics.peak > target_peak;
-
-                    let mut next_choice: Option<(SliceMetrics, f64, usize, usize)> = None;
-                    for &ci in &hot {
-                        let dim = state.cands[ci].dim;
-                        let next_count = count.saturating_mul(dim);
-                        if next_count > limits.slice_budget {
-                            continue;
-                        }
-                        let candidate = state.eval_candidate(ci);
-                        let cand_flops = candidate.total_flops(next_count);
-                        if (cand_flops as f64) > max_flops {
-                            continue;
-                        }
-                        let cand_wall =
-                            estimate_slice_wall(&candidate, next_count, limits.peak_cap, threads);
-                        let better = match &next_choice {
-                            None => true,
-                            Some((held, held_wall, held_flops, _)) => {
-                                let cand_wins_wall = cand_wall < cur_wall;
-                                let held_wins_wall = *held_wall < cur_wall;
-                                if need_peak_drop && !cand_wins_wall && !held_wins_wall {
-                                    (candidate.peak, candidate.total, cand_flops)
-                                        < (held.peak, held.total, *held_flops)
-                                } else {
-                                    (cand_wall.to_bits(), cand_flops, candidate.peak)
-                                        < (held_wall.to_bits(), *held_flops, held.peak)
-                                }
-                            }
-                        };
-                        if better {
-                            next_choice = Some((candidate, cand_wall, cand_flops, ci));
-                        }
-                    }
-
-                    let Some((candidate, cand_wall, _, ci)) = next_choice else {
-                        break;
-                    };
-                    if (candidate.peak, candidate.total)
-                        >= (state.metrics.peak, state.metrics.total)
-                        && cand_wall >= cur_wall
-                    {
-                        break;
-                    }
-                    let leg = state.cands[ci].leg;
-                    let dim = state.cands[ci].dim;
-                    legs.push(leg);
-                    dims.push(dim);
-                    count *= dim;
-                    state.commit(ci, candidate);
-                    if cand_wall < best_wall {
-                        best_wall = cand_wall;
-                        best_plan = SlicePlan {
-                            legs: legs.clone(),
-                            dims: dims.clone(),
-                            count,
-                            peak: state.metrics.peak,
-                        };
-                    }
-                }
-                return Some(best_plan);
-            }
-        }
-    }
-    #[cfg(not(feature = "parallel"))]
-    let _ = threads;
-
-    Some(SlicePlan {
+    let mut chosen = SlicePlan {
         legs,
         dims,
         count,
         peak: state.metrics.peak,
-    })
+        plan: reconf_plan,
+    };
+
+    #[cfg(feature = "parallel")]
+    if threads > 1 {
+        let base_flops = state.metrics.total_flops(count);
+        let target_slices = threads
+            .saturating_mul(PAR_SLICE_TARGET_WAVES)
+            .min(limits.slice_budget);
+        if base_flops >= MIN_PAR_SLICE_WORK && count < target_slices {
+            let max_flops = (base_flops as f64) * MAX_PAR_SLICE_FLOP_OVERHEAD;
+            let mem_cap = concurrent_slice_mem_cap(limits.peak_cap);
+            let target_peak = (mem_cap / threads).max(1);
+            let mut best_wall =
+                estimate_slice_wall(&state.metrics, count, limits.peak_cap, threads);
+            let mut cur_legs = chosen.legs.clone();
+            let mut cur_dims = chosen.dims.clone();
+
+            while count < target_slices {
+                let hot_cap = if state.metrics.peak > target_peak {
+                    target_peak
+                } else {
+                    (state.metrics.peak / 4).max(1)
+                };
+                state.hot_candidates(hot_cap, &mut seen, &mut hot);
+                let cur_wall = estimate_slice_wall(&state.metrics, count, limits.peak_cap, threads);
+                let need_peak_drop = state.metrics.peak > target_peak;
+
+                let mut next_choice: Option<(SliceMetrics, f64, usize, usize)> = None;
+                for &ci in &hot {
+                    let dim = state.cands[ci].dim;
+                    let next_count = count.saturating_mul(dim);
+                    if next_count > limits.slice_budget {
+                        continue;
+                    }
+                    let candidate = state.eval_candidate(ci);
+                    let cand_flops = candidate.total_flops(next_count);
+                    if (cand_flops as f64) > max_flops {
+                        continue;
+                    }
+                    let cand_wall =
+                        estimate_slice_wall(&candidate, next_count, limits.peak_cap, threads);
+                    let better = match &next_choice {
+                        None => true,
+                        Some((held, held_wall, held_flops, _)) => {
+                            let cand_wins_wall = cand_wall < cur_wall;
+                            let held_wins_wall = *held_wall < cur_wall;
+                            if need_peak_drop && !cand_wins_wall && !held_wins_wall {
+                                (candidate.peak, candidate.total, cand_flops)
+                                    < (held.peak, held.total, *held_flops)
+                            } else {
+                                (cand_wall.to_bits(), cand_flops, candidate.peak)
+                                    < (held_wall.to_bits(), *held_flops, held.peak)
+                            }
+                        }
+                    };
+                    if better {
+                        next_choice = Some((candidate, cand_wall, cand_flops, ci));
+                    }
+                }
+
+                let Some((candidate, cand_wall, _, ci)) = next_choice else {
+                    break;
+                };
+                if (candidate.peak, candidate.total) >= (state.metrics.peak, state.metrics.total)
+                    && cand_wall >= cur_wall
+                {
+                    break;
+                }
+                let (leg, dim) = (state.cands[ci].leg, state.cands[ci].dim);
+                cur_legs.push(leg);
+                cur_dims.push(dim);
+                count *= dim;
+                state.commit(ci, candidate);
+                if cand_wall < best_wall {
+                    best_wall = cand_wall;
+                    chosen.legs = cur_legs.clone();
+                    chosen.dims = cur_dims.clone();
+                    chosen.count = count;
+                    chosen.peak = state.metrics.peak;
+                }
+            }
+        }
+    }
+    if let Some((cand, peak)) = try_polish_sliced(
+        metas,
+        chosen.effective_plan(plan),
+        &chosen.legs,
+        chosen.count,
+        limits.peak_cap,
+        MIN_SLICE_RECONF_WORK,
+        threads,
+    ) {
+        chosen.peak = peak;
+        chosen.plan = Some(cand);
+    }
+    Some(chosen)
 }
 
 /// Fallback when an unsliced contraction plan saturates `usize` arithmetic.
@@ -850,6 +891,7 @@ fn search_slices_fallback(
         dims,
         count,
         peak: cost.peak,
+        plan: None,
     })
 }
 
@@ -914,6 +956,7 @@ struct PreparedSlices {
 /// Contract every slice-independent subtree once and record the active pairs
 /// and leaf pin maps each slice replays.
 fn prepare_slices(tensors: &[Tensor], plan: &ContractionPlan, slice: &SlicePlan) -> PreparedSlices {
+    let plan = slice.effective_plan(plan);
     let leaf_count = tensors.len();
     let total_slots = leaf_count + plan.pairs.len();
     let mut dep = vec![false; total_slots];
@@ -949,26 +992,24 @@ fn prepare_slices(tensors: &[Tensor], plan: &ContractionPlan, slice: &SlicePlan)
         if is_dep {
             active_pairs.push((i, j, dst));
         } else {
-            let owned_a = if i < leaf_count {
-                leaf_consumed[i] = true;
-                None
-            } else {
-                Some(hoisted[i - leaf_count].take().expect("clean operand live"))
+            let mut take = |slot: usize| {
+                if slot < leaf_count {
+                    leaf_consumed[slot] = true;
+                    None
+                } else {
+                    Some(
+                        hoisted[slot - leaf_count]
+                            .take()
+                            .expect("clean operand live"),
+                    )
+                }
             };
-            let owned_b = if j < leaf_count {
-                leaf_consumed[j] = true;
-                None
-            } else {
-                Some(hoisted[j - leaf_count].take().expect("clean operand live"))
-            };
+            let (owned_a, owned_b) = (take(i), take(j));
             let a_ref = owned_a.as_ref().unwrap_or_else(|| &tensors[i]);
             let b_ref = owned_b.as_ref().unwrap_or_else(|| &tensors[j]);
             let out = contract_with(a_ref, b_ref, &mut pre_pool);
-            if let Some(a) = owned_a {
-                pre_pool.give(a.data);
-            }
-            if let Some(b) = owned_b {
-                pre_pool.give(b.data);
+            for t in [owned_a, owned_b].into_iter().flatten() {
+                pre_pool.give(t.data);
             }
             hoisted[step] = Some(out);
         }
@@ -980,29 +1021,24 @@ fn prepare_slices(tensors: &[Tensor], plan: &ContractionPlan, slice: &SlicePlan)
         used_by_active[j] = true;
     }
 
-    let mut disjoint_clean = Vec::new();
-    for slot in 0..leaf_count {
-        if !dep[slot] && !leaf_consumed[slot] && !used_by_active[slot] {
-            disjoint_clean.push(tensors[slot].clone());
-        }
-    }
+    let mut disjoint_clean: Vec<Tensor> = (0..leaf_count)
+        .filter(|&slot| !dep[slot] && !leaf_consumed[slot] && !used_by_active[slot])
+        .map(|slot| tensors[slot].clone())
+        .collect();
     for (step, held) in hoisted.iter_mut().enumerate() {
-        if held.is_some() && !used_by_active[leaf_count + step] {
-            disjoint_clean.push(held.take().expect("checked is_some"));
+        if !used_by_active[leaf_count + step]
+            && let Some(clean) = held.take()
+        {
+            disjoint_clean.push(clean);
         }
     }
 
-    let mut dep_roots = SmallVec::new();
-    for &(leaf_slot, _) in &dep_leaves {
-        if !used_by_active[leaf_slot] {
-            dep_roots.push(leaf_slot);
-        }
-    }
-    for &(_, _, dst) in &active_pairs {
-        if !used_by_active[dst] {
-            dep_roots.push(dst);
-        }
-    }
+    let dep_roots: SmallVec<[usize; 4]> = dep_leaves
+        .iter()
+        .map(|&(slot, _)| slot)
+        .chain(active_pairs.iter().map(|&(_, _, dst)| dst))
+        .filter(|&slot| !used_by_active[slot])
+        .collect();
 
     PreparedSlices {
         leaf_count,
@@ -1022,6 +1058,7 @@ pub(super) fn slice_hoist_stats(
     plan: &ContractionPlan,
     slice: &SlicePlan,
 ) -> (usize, usize, usize) {
+    let plan = slice.effective_plan(plan);
     let prepared = prepare_slices(tensors, plan, slice);
     let hoisted_pairs = plan.pairs.len() - prepared.active_pairs.len();
     (
@@ -1056,33 +1093,23 @@ fn run_prepared_slice(
         slots[*leaf_slot] = Some(pin_axes(&tensors[*leaf_slot], &pinned));
     }
 
+    let clean_ref = |slot: usize| -> &Tensor {
+        if slot < prepared.leaf_count {
+            &tensors[slot]
+        } else {
+            prepared.hoisted[slot - prepared.leaf_count]
+                .as_ref()
+                .expect("hoisted operand live")
+        }
+    };
     for &(i, j, dst) in &prepared.active_pairs {
         let owned_a = prepared.dep[i].then(|| slots[i].take().expect("dep operand live"));
         let owned_b = prepared.dep[j].then(|| slots[j].take().expect("dep operand live"));
-        let a_ref = owned_a.as_ref().unwrap_or_else(|| {
-            if i < prepared.leaf_count {
-                &tensors[i]
-            } else {
-                prepared.hoisted[i - prepared.leaf_count]
-                    .as_ref()
-                    .expect("hoisted operand live")
-            }
-        });
-        let b_ref = owned_b.as_ref().unwrap_or_else(|| {
-            if j < prepared.leaf_count {
-                &tensors[j]
-            } else {
-                prepared.hoisted[j - prepared.leaf_count]
-                    .as_ref()
-                    .expect("hoisted operand live")
-            }
-        });
+        let a_ref = owned_a.as_ref().unwrap_or_else(|| clean_ref(i));
+        let b_ref = owned_b.as_ref().unwrap_or_else(|| clean_ref(j));
         let out = contract_with(a_ref, b_ref, pool);
-        if let Some(a) = owned_a {
-            pool.give(a.data);
-        }
-        if let Some(b) = owned_b {
-            pool.give(b.data);
+        for t in [owned_a, owned_b].into_iter().flatten() {
+            pool.give(t.data);
         }
         slots[dst] = Some(out);
     }
@@ -1144,79 +1171,63 @@ pub(super) fn contract_slices(
         return out;
     }
 
-    let summed = {
+    #[cfg(feature = "parallel")]
+    let concurrency = slice_concurrency(
+        slice.peak,
+        slice.count,
+        concurrent_slice_mem_cap(peak_cap),
+        effective_slice_threads(),
+    );
+    #[cfg(not(feature = "parallel"))]
+    let concurrency = {
+        let _ = peak_cap;
+        1usize
+    };
+    let mut pool = BufferPool::default();
+    let summed = if concurrency <= 1 {
+        let mut slots: Vec<Option<Tensor>> = vec![None; prepared.total_slots];
+        let mut total = None;
+        for index in 0..slice.count {
+            let part = run_prepared_slice(tensors, &prepared, slice, index, &mut slots, &mut pool);
+            total = Some(accumulate_slice_with_pool(total, part, Some(&mut pool)));
+        }
+        total.expect("a slice plan holds at least one slice")
+    } else {
         #[cfg(feature = "parallel")]
         {
-            let concurrency = if crate::backend::serial_kernels() {
-                1
-            } else {
-                slice_concurrency(
-                    slice.peak,
-                    slice.count,
-                    concurrent_slice_mem_cap(peak_cap),
-                    rayon::current_num_threads().max(1),
-                )
-            };
-            if concurrency <= 1 {
-                let mut slots: Vec<Option<Tensor>> = vec![None; prepared.total_slots];
-                let mut pool = BufferPool::default();
-                let mut total = None;
-                for index in 0..slice.count {
-                    let part =
-                        run_prepared_slice(tensors, &prepared, slice, index, &mut slots, &mut pool);
-                    total = Some(accumulate_slice_with_pool(total, part, Some(&mut pool)));
-                }
-                total.expect("a slice plan holds at least one slice")
-            } else {
-                let next = std::sync::atomic::AtomicUsize::new(0);
-                (0..concurrency)
-                    .into_par_iter()
-                    .map(|_| {
-                        crate::backend::with_serial_kernels(|| {
-                            let mut slots: Vec<Option<Tensor>> = vec![None; prepared.total_slots];
-                            let mut pool = BufferPool::default();
-                            let mut total = None;
-                            loop {
-                                let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                                if index >= slice.count {
-                                    break;
-                                }
-                                let part = run_prepared_slice(
-                                    tensors, &prepared, slice, index, &mut slots, &mut pool,
-                                );
-                                total =
-                                    Some(accumulate_slice_with_pool(total, part, Some(&mut pool)));
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            (0..concurrency)
+                .into_par_iter()
+                .map(|_| {
+                    crate::backend::with_serial_kernels(|| {
+                        let mut slots: Vec<Option<Tensor>> = vec![None; prepared.total_slots];
+                        let mut pool = BufferPool::default();
+                        let mut total = None;
+                        loop {
+                            let index = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if index >= slice.count {
+                                break;
                             }
-                            total
-                        })
+                            let part = run_prepared_slice(
+                                tensors, &prepared, slice, index, &mut slots, &mut pool,
+                            );
+                            total = Some(accumulate_slice_with_pool(total, part, Some(&mut pool)));
+                        }
+                        total
                     })
-                    .reduce(
-                        || None,
-                        |left, right| match (left, right) {
-                            (Some(a), Some(b)) => {
-                                Some(accumulate_slice_with_pool(Some(a), b, None))
-                            }
-                            (Some(a), None) | (None, Some(a)) => Some(a),
-                            (None, None) => None,
-                        },
-                    )
-                    .expect("a slice plan holds at least one slice")
-            }
+                })
+                .reduce(
+                    || None,
+                    |left, right| match (left, right) {
+                        (Some(a), Some(b)) => Some(accumulate_slice_with_pool(Some(a), b, None)),
+                        (Some(a), None) | (None, Some(a)) => Some(a),
+                        (None, None) => None,
+                    },
+                )
+                .expect("a slice plan holds at least one slice")
         }
-
         #[cfg(not(feature = "parallel"))]
-        {
-            let _ = peak_cap;
-            let mut slots: Vec<Option<Tensor>> = vec![None; prepared.total_slots];
-            let mut pool = BufferPool::default();
-            let mut total = None;
-            for index in 0..slice.count {
-                let part =
-                    run_prepared_slice(tensors, &prepared, slice, index, &mut slots, &mut pool);
-                total = Some(accumulate_slice_with_pool(total, part, Some(&mut pool)));
-            }
-            total.expect("a slice plan holds at least one slice")
-        }
+        unreachable!()
     };
 
     if prepared.disjoint_clean.is_empty() {
@@ -1225,10 +1236,7 @@ pub(super) fn contract_slices(
 
     let mut final_slots = Vec::with_capacity(1 + prepared.disjoint_clean.len());
     final_slots.push(Some(summed));
-    for clean in prepared.disjoint_clean {
-        final_slots.push(Some(clean));
-    }
-    let mut pool = BufferPool::default();
+    final_slots.extend(prepared.disjoint_clean.into_iter().map(Some));
     join_disjoint(final_slots, &mut pool)
 }
 
@@ -1359,7 +1367,7 @@ fn contract_truncated(
 ) -> Result<Tensor> {
     let mut discarded = 0.0f64;
     let mut ranked = (usize::MAX, usize::MAX);
-    loop {
+    let plan = loop {
         let plan = plan_with_restarts(tensors);
         if plan.peak <= limits.peak_cap {
             LAST_SLICE_COUNT.with(|count| count.set(1));
@@ -1367,19 +1375,17 @@ fn contract_truncated(
             return Ok(replay_plan(tensors, &plan));
         }
         if (plan.peak, plan.total) >= ranked {
-            let summed = slice_to_fit(tensors, &plan, slices, limits, backend, operation)?;
-            LAST_DISCARDED.with(|weight| weight.set(discarded));
-            return Ok(summed);
+            break plan;
         }
         ranked = (plan.peak, plan.total);
         let Some(step) = truncate_one(tensors, &plan, limits.peak_cap, tolerance) else {
-            let plan = plan_with_restarts(tensors);
-            let summed = slice_to_fit(tensors, &plan, slices, limits, backend, operation)?;
-            LAST_DISCARDED.with(|weight| weight.set(discarded));
-            return Ok(summed);
+            break plan_with_restarts(tensors);
         };
         discarded += step;
-    }
+    };
+    let summed = slice_to_fit(tensors, &plan, slices, limits, backend, operation)?;
+    LAST_DISCARDED.with(|weight| weight.set(discarded));
+    Ok(summed)
 }
 
 /// Replay `plan` until a pair would cross `cap`, then factor one of that
@@ -1654,18 +1660,23 @@ pub(super) fn fold(hash: u64, word: usize) -> u64 {
     (hash ^ word as u64).wrapping_mul(0x0000_0100_0000_01b3)
 }
 
+fn fold_shape_legs(mut hash: u64, shape: &[usize], legs: impl IntoIterator<Item = LegId>) -> u64 {
+    hash = fold(hash, shape.len());
+    for &dim in shape {
+        hash = fold(hash, dim);
+    }
+    for leg in legs {
+        hash = fold(hash, leg);
+    }
+    hash
+}
+
 /// FNV-1a fold of the tensor count, then each tensor's rank, shape, and leg
 /// ids in order: everything the planner reads.
 fn metadata_fingerprint(tensors: &[Tensor]) -> u64 {
     let mut hash = fold(0xcbf2_9ce4_8422_2325, tensors.len());
     for tensor in tensors {
-        hash = fold(hash, tensor.rank());
-        for &dim in &tensor.shape {
-            hash = fold(hash, dim);
-        }
-        for &leg in &tensor.legs {
-            hash = fold(hash, leg);
-        }
+        hash = fold_shape_legs(hash, &tensor.shape, tensor.legs.iter().copied());
     }
     hash
 }
@@ -1683,20 +1694,12 @@ pub(super) fn doubled_metadata_fingerprint(
         if !kept {
             continue;
         }
-        hash = fold(hash, tensor.rank());
-        for &dim in &tensor.shape {
-            hash = fold(hash, dim);
-        }
-        for &leg in &tensor.legs {
-            hash = fold(hash, leg);
-        }
-        hash = fold(hash, tensor.rank());
-        for &dim in &tensor.shape {
-            hash = fold(hash, dim);
-        }
-        for &leg in &tensor.legs {
-            hash = fold(hash, bra_legs[leg]);
-        }
+        hash = fold_shape_legs(hash, &tensor.shape, tensor.legs.iter().copied());
+        hash = fold_shape_legs(
+            hash,
+            &tensor.shape,
+            tensor.legs.iter().map(|&l| bra_legs[l]),
+        );
     }
     hash
 }
@@ -1747,7 +1750,7 @@ pub(super) fn preflight_peak(
     backend: &str,
     operation: &str,
 ) -> Result<usize> {
-    if let Some(slot) = slot {
+    let (plan_peak, slice_peak) = if let Some(slot) = slot {
         let cached = cached_plan(tensors, slot);
         if cached.plan.peak <= limits.peak_cap {
             return Ok(cached.plan.peak);
@@ -1763,42 +1766,38 @@ pub(super) fn preflight_peak(
                 slice: choose_slices(&metas, &cached.plan, limits),
             });
         }
-        return match cached
+        let peak = cached
             .slices
             .as_ref()
             .expect("cache filled above")
             .slice
             .as_ref()
-        {
-            Some(slice) => Ok(slice.peak),
-            None => Err(tensor_peak_error(
-                backend,
-                operation,
-                cached.plan.peak,
-                limits.peak_cap,
-                limits.peak_source,
-            )),
-        };
-    }
-
-    let plan = plan_with_restarts(tensors);
-    if plan.peak <= limits.peak_cap {
-        return Ok(plan.peak);
-    }
-    if limits.tolerance.is_some() {
-        return Ok(limits.peak_cap);
-    }
-    let metas: Vec<TensorMeta> = tensors.iter().map(TensorMeta::of).collect();
-    match search_slices(&metas, &plan, limits) {
-        Some(slice) => Ok(slice.peak),
-        None => Err(tensor_peak_error(
+            .map(|s| s.peak);
+        (cached.plan.peak, peak)
+    } else {
+        let plan = plan_with_restarts(tensors);
+        if plan.peak <= limits.peak_cap {
+            return Ok(plan.peak);
+        }
+        if limits.tolerance.is_some() {
+            return Ok(limits.peak_cap);
+        }
+        let metas: Vec<TensorMeta> = tensors.iter().map(TensorMeta::of).collect();
+        (
+            plan.peak,
+            search_slices_for_threads(&metas, &plan, limits, effective_slice_threads())
+                .map(|s| s.peak),
+        )
+    };
+    slice_peak.ok_or_else(|| {
+        tensor_peak_error(
             backend,
             operation,
-            plan.peak,
+            plan_peak,
             limits.peak_cap,
             limits.peak_source,
-        )),
-    }
+        )
+    })
 }
 
 /// [`contract_within`] on the plan cached in `slot`, which also keeps the slice

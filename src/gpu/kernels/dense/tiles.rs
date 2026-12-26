@@ -540,6 +540,55 @@ pub(in crate::gpu::kernels::dense) fn launch_apply_mixed_tile_raw<'a: 'b, 'b>(
                 let flag = d[..3].iter().all(|&v| v == one);
                 (MIX_DIAG2, position[a], position[b], flag)
             }
+            TileOp::Mono2q { hi, lo, src, scale } => {
+                let packed = 2u64
+                    | (u64::from(src[0]) << 2)
+                    | (u64::from(src[1]) << 4)
+                    | (u64::from(src[2]) << 6)
+                    | (u64::from(src[3]) << 8);
+                arg.c[coefs] = f64::from_bits(0x3ff0_0000_0000_0000u64 | packed);
+                coefs += 1;
+                for v in scale {
+                    arg.c[coefs] = v.re;
+                    arg.c[coefs + 1] = v.im;
+                    coefs += 2;
+                }
+                (MIX_DENSE2Q, position[hi], position[lo], true)
+            }
+            TileOp::Block2q {
+                hi,
+                lo,
+                pairing,
+                b0,
+                b1,
+            } => {
+                let tag = match pairing {
+                    crate::gates::Block2x2Pairing::Low | crate::gates::Block2x2Pairing::High => {
+                        0u64
+                    }
+                    crate::gates::Block2x2Pairing::Fsim => 1u64,
+                };
+                arg.c[coefs] = f64::from_bits(0x3ff0_0000_0000_0000u64 | tag);
+                coefs += 1;
+                for block in [b0, b1] {
+                    for row in block {
+                        for v in row {
+                            arg.c[coefs] = v.re;
+                            arg.c[coefs + 1] = v.im - v.re;
+                            arg.c[coefs + 2] = v.re + v.im;
+                            coefs += 3;
+                        }
+                    }
+                }
+                match pairing {
+                    crate::gates::Block2x2Pairing::Low | crate::gates::Block2x2Pairing::Fsim => {
+                        (MIX_DENSE2Q, position[hi], position[lo], true)
+                    }
+                    crate::gates::Block2x2Pairing::High => {
+                        (MIX_DENSE2Q, position[lo], position[hi], true)
+                    }
+                }
+            }
             TileOp::Dense2q { hi, lo, m } => {
                 for row in m {
                     for v in row {
@@ -631,7 +680,10 @@ pub(in crate::gpu::kernels::dense) fn launch_apply_mixed_tile_raw<'a: 'b, 'b>(
     let outer_pinned_val = pinned_val & !tile;
     let active_outer_bits = n - MIXED_TILE_Q - outer_pinned_mask.count_ones() as usize;
     let num_tiles = 1u32 << active_outer_bits;
-    let use_aux = outer_pinned_mask != 0 || batch_count > 1 || pinned_mask != 0;
+    let has_struct_2q = ops_vec
+        .iter()
+        .any(|op| matches!(op, TileOp::Mono2q { .. } | TileOp::Block2q { .. }));
+    let use_aux = outer_pinned_mask != 0 || batch_count > 1 || pinned_mask != 0 || has_struct_2q;
     if !use_aux {
         let (stream, func) = stream_and_fn(ctx, "apply_mixed_tile")?;
         let cfg = cudarc::driver::LaunchConfig {

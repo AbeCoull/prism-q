@@ -4,6 +4,7 @@ use cudarc::driver::{LaunchConfig, PushKernelArg};
 use num_complex::Complex64;
 
 use crate::error::Result;
+use crate::gates::Block2x2Pairing;
 use crate::gpu::tiles::TileOp;
 use crate::gpu::{GpuContext, GpuState};
 
@@ -124,6 +125,66 @@ fn compose_unitary<'a: 'b, 'b>(
                     let row = &mut u[r * dim..(r + 1) * dim];
                     for v in row {
                         *v *= s;
+                    }
+                }
+            }
+            TileOp::Mono2q { hi, lo, src, scale } => {
+                let hbit = 1usize << local_pos(qubits, hi);
+                let lbit = 1usize << local_pos(qubits, lo);
+                for r in 0..dim {
+                    if (r & hbit) != 0 || (r & lbit) != 0 {
+                        continue;
+                    }
+                    let rows = [
+                        r * dim,
+                        (r | lbit) * dim,
+                        (r | hbit) * dim,
+                        (r | hbit | lbit) * dim,
+                    ];
+                    for c in 0..dim {
+                        let v = [
+                            u[rows[0] + c],
+                            u[rows[1] + c],
+                            u[rows[2] + c],
+                            u[rows[3] + c],
+                        ];
+                        for i in 0..4 {
+                            u[rows[i] + c] = scale[i] * v[src[i] as usize];
+                        }
+                    }
+                }
+            }
+            TileOp::Block2q {
+                hi,
+                lo,
+                pairing,
+                b0,
+                b1,
+            } => {
+                let hbit = 1usize << local_pos(qubits, hi);
+                let lbit = 1usize << local_pos(qubits, lo);
+                for r in 0..dim {
+                    if (r & hbit) != 0 || (r & lbit) != 0 {
+                        continue;
+                    }
+                    let rows = [
+                        r * dim,
+                        (r | lbit) * dim,
+                        (r | hbit) * dim,
+                        (r | hbit | lbit) * dim,
+                    ];
+                    let ((p0, p1), (q0, q1)) = match pairing {
+                        Block2x2Pairing::Low => ((rows[0], rows[1]), (rows[2], rows[3])),
+                        Block2x2Pairing::High => ((rows[0], rows[2]), (rows[1], rows[3])),
+                        Block2x2Pairing::Fsim => ((rows[0], rows[3]), (rows[1], rows[2])),
+                    };
+                    for c in 0..dim {
+                        let (a0, a1) = (u[p0 + c], u[p1 + c]);
+                        u[p0 + c] = b0[0][0] * a0 + b0[0][1] * a1;
+                        u[p1 + c] = b0[1][0] * a0 + b0[1][1] * a1;
+                        let (c0, c1) = (u[q0 + c], u[q1 + c]);
+                        u[q0 + c] = b1[0][0] * c0 + b1[0][1] * c1;
+                        u[q1 + c] = b1[1][0] * c0 + b1[1][1] * c1;
                     }
                 }
             }

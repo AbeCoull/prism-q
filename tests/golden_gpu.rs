@@ -6356,7 +6356,7 @@ fn gpu_ozaki_6q_qv20_matches_cpu() {
 }
 
 #[test]
-fn gpu_pinned_subspace_matches_cpu() {
+fn gpu_structured_2q_and_pinned_subspace_match_cpu() {
     let Some(f) = Fixture::try_new() else { return };
     for circuit in [
         prism_q::circuits::hardware_efficient_ansatz(16, 4, 42),
@@ -6365,4 +6365,43 @@ fn gpu_pinned_subspace_matches_cpu() {
     ] {
         f.compare_eps(16, &circuit.instructions, 1e-10);
     }
+
+    // Explicit Mono2q and all three Block2q pairings inside mixed tiles at 14q.
+    let n = 14;
+    let z = Complex64::new(0.0, 0.0);
+    let mono = [
+        [z, z, Complex64::from_polar(1.0, 0.3), z],
+        [Complex64::from_polar(1.0, -0.5), z, z, z],
+        [z, z, z, Complex64::from_polar(1.0, 0.7)],
+        [z, Complex64::from_polar(1.0, -1.1), z, z],
+    ];
+    let u2a = Gate::Rx(0.43).matrix_2x2();
+    let u2b = Gate::Ry(-0.61).matrix_2x2();
+    let mut block_low = [[z; 4]; 4];
+    let mut block_high = [[z; 4]; 4];
+    let mut block_fsim = [[z; 4]; 4];
+    for r in 0..2 {
+        for c in 0..2 {
+            block_low[r][c] = u2a[r][c];
+            block_low[r + 2][c + 2] = u2b[r][c];
+            block_high[r * 2][c * 2] = u2a[r][c];
+            block_high[r * 2 + 1][c * 2 + 1] = u2b[r][c];
+            let p0 = [0, 3];
+            let p1 = [1, 2];
+            block_fsim[p0[r]][p0[c]] = u2a[r][c];
+            block_fsim[p1[r]][p1[c]] = u2b[r][c];
+        }
+    }
+    let mut insts = Vec::new();
+    for q in 0..n {
+        insts.push(g(Gate::Ry(0.19 * (q + 1) as f64), &[q]));
+    }
+    for _ in 0..2 {
+        insts.push(g(Gate::Fused2q(Box::new(mono)), &[0, 1]));
+        insts.push(g(Gate::Fused2q(Box::new(block_low)), &[2, 3]));
+        insts.push(g(Gate::Fused2q(Box::new(block_high)), &[4, 5]));
+        insts.push(g(Gate::Fused2q(Box::new(block_fsim)), &[6, 7]));
+        insts.push(g(Gate::Fused2q(Box::new(block_fsim)), &[1, 12]));
+    }
+    f.compare_eps(n, &insts, 1e-10);
 }

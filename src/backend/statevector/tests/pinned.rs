@@ -66,3 +66,30 @@ fn pinned_subspace_tracks_measure_reset_and_manual_mutations() {
     let amps = mutated.export_statevector().unwrap();
     assert!((amps[0b1001].re - 1.0).abs() < 1e-12);
 }
+
+#[test]
+fn mixed_stage_reg3q_and_diagonal_match_manual() {
+    let n = 14;
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::Ry(0.17 * (q + 1) as f64), &[q]);
+    }
+    // Consecutive low-bit {0, 1, 2} 1q/Cx/Swap sequence alongside 2q diagonal gates.
+    for _ in 0..2 {
+        c.add_gate(Gate::Rx(0.31), &[0]);
+        c.add_gate(Gate::Cx, &[0, 1]);
+        c.add_gate(Gate::Ry(-0.43), &[1]);
+        c.add_gate(Gate::Cx, &[1, 2]);
+        c.add_gate(Gate::Rz(0.27), &[2]);
+        c.add_gate(Gate::Swap, &[0, 2]);
+        c.add_gate(Gate::Cz, &[0, 1]);
+        c.add_gate(Gate::Rzz(0.39), &[2, 3]);
+        c.add_gate(Gate::Cz, &[1, 12]);
+    }
+    let expected = run_manual_state(&c);
+    let fused = fuse_circuit(&c, true);
+    let mut backend = StatevectorBackend::new(42);
+    backend.init(n, 0).unwrap();
+    backend.apply_instructions(&fused.instructions).unwrap();
+    assert_amps_close(&backend.export_statevector().unwrap(), &expected, 1e-11);
+}

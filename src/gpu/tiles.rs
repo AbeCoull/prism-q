@@ -8,7 +8,10 @@ use num_complex::Complex64;
 
 use crate::circuit::Instruction;
 use crate::error::Result;
-use crate::gates::{DiagEntry, Gate, is_antidiagonal_2x2, is_diagonal_2x2};
+use crate::gates::{
+    Block2x2Pairing, DiagEntry, Gate, Matrix4Structure, classify_4x4_structure,
+    is_antidiagonal_2x2, is_diagonal_2x2,
+};
 use crate::gpu::GpuState;
 use crate::gpu::kernels::dense::{self as k, Route2q, route_2q};
 use crate::gpu::kernels::{check_pair, check_qubit};
@@ -84,6 +87,21 @@ pub(crate) enum TileOp<'a> {
         a: usize,
         b: usize,
         d: [Complex64; 4],
+    },
+    /// Monomial 4x4 (permutation + per-row scale) in the `(hi, lo)` basis.
+    Mono2q {
+        hi: usize,
+        lo: usize,
+        src: [u8; 4],
+        scale: [Complex64; 4],
+    },
+    /// Block-diagonal 2x2x2 matrix in the `(hi, lo)` basis (`Low`, `High`, or `Fsim`).
+    Block2q {
+        hi: usize,
+        lo: usize,
+        pairing: Block2x2Pairing,
+        b0: [[Complex64; 2]; 2],
+        b1: [[Complex64; 2]; 2],
     },
     /// A 4x4 in the `apply_fused_2q` basis (`hi` the high bit).
     Dense2q {
@@ -285,7 +303,9 @@ impl TileOp<'_> {
             TileOp::Cx { control, target } => (bit(control) | bit(target), bit(target)),
             TileOp::Swap { a, b } => (bit(a) | bit(b), bit(a) | bit(b)),
             TileOp::Diag2 { a, b, .. } => (bit(a) | bit(b), 0),
-            TileOp::Dense2q { hi, lo, .. } => (bit(hi) | bit(lo), bit(hi) | bit(lo)),
+            TileOp::Mono2q { hi, lo, .. }
+            | TileOp::Block2q { hi, lo, .. }
+            | TileOp::Dense2q { hi, lo, .. } => (bit(hi) | bit(lo), bit(hi) | bit(lo)),
             TileOp::PauliRot { xmask, zmask, .. } => (xmask | zmask, xmask),
             TileOp::Gate { targets, .. } => {
                 let all = targets.iter().fold(0, |m, &q| m | bit(q));
@@ -307,6 +327,8 @@ impl TileOp<'_> {
             }
             | TileOp::Swap { a, b }
             | TileOp::Diag2 { a, b, .. }
+            | TileOp::Mono2q { hi: a, lo: b, .. }
+            | TileOp::Block2q { hi: a, lo: b, .. }
             | TileOp::Dense2q { hi: a, lo: b, .. } => check_pair(n, a, b),
             TileOp::PauliRot { xmask, zmask, .. } => {
                 let support = xmask | zmask;
@@ -329,6 +351,8 @@ impl TileOp<'_> {
                 Some(if unit_axis_pair(*d).is_some() { 0 } else { 4 })
             }
             TileOp::Cx { .. } | TileOp::Swap { .. } => Some(0),
+            TileOp::Mono2q { .. } => Some(9),
+            TileOp::Block2q { .. } => Some(25),
             TileOp::Dense2q { .. } => Some(48),
             TileOp::PauliRot { .. } => Some(3),
             TileOp::Gate { .. } => None,
@@ -384,7 +408,19 @@ fn push_4x4<'a>(ops: &mut Vec<TileOp<'a>>, hi: usize, lo: usize, m: &'a [[Comple
             b: lo,
             d: scale,
         },
-        Route2q::Monomial { .. } | Route2q::Dense => TileOp::Dense2q { hi, lo, m },
+        Route2q::Monomial { src, scale } => TileOp::Mono2q { hi, lo, src, scale },
+        Route2q::Dense => match classify_4x4_structure(m) {
+            Matrix4Structure::Diagonal(d) => TileOp::Diag2 { a: hi, b: lo, d },
+            Matrix4Structure::Monomial { src, scale } => TileOp::Mono2q { hi, lo, src, scale },
+            Matrix4Structure::Block2x2 { pairing, b0, b1 } => TileOp::Block2q {
+                hi,
+                lo,
+                pairing,
+                b0,
+                b1,
+            },
+            Matrix4Structure::Dense => TileOp::Dense2q { hi, lo, m },
+        },
     });
 }
 
@@ -673,6 +709,8 @@ fn pad_mask_to<const K: usize>(mut mask: u64, n: usize) -> [usize; K] {
 fn op_ozaki_work(op: &TileOp<'_>) -> usize {
     match op {
         TileOp::Dense2q { .. } => 15,
+        TileOp::Block2q { .. } => 8,
+        TileOp::Mono2q { .. } => 4,
         TileOp::Mat1 { m, .. } => {
             if mat1_form(m) != 0 {
                 4
@@ -1166,6 +1204,34 @@ fn launch_single(
                 m[r][r] = v;
             }
             k::launch_apply_matrix_2q(ctx, state, a, b, &m)
+        }
+        TileOp::Mono2q { hi, lo, src, scale } => {
+            let mut m = [[zero; 4]; 4];
+            for r in 0..4 {
+                m[r][src[r] as usize] = scale[r];
+            }
+            k::launch_apply_matrix_2q(ctx, state, hi, lo, &m)
+        }
+        TileOp::Block2q {
+            hi,
+            lo,
+            pairing,
+            b0,
+            b1,
+        } => {
+            let mut m = [[zero; 4]; 4];
+            let (p0, p1) = match pairing {
+                Block2x2Pairing::Low => ([0, 1], [2, 3]),
+                Block2x2Pairing::High => ([0, 2], [1, 3]),
+                Block2x2Pairing::Fsim => ([0, 3], [1, 2]),
+            };
+            for r in 0..2 {
+                for c in 0..2 {
+                    m[p0[r]][p0[c]] = b0[r][c];
+                    m[p1[r]][p1[c]] = b1[r][c];
+                }
+            }
+            k::launch_apply_matrix_2q(ctx, state, hi, lo, &m)
         }
         TileOp::Dense2q { hi, lo, m } => k::launch_apply_matrix_2q(ctx, state, hi, lo, m),
         TileOp::PauliRot {

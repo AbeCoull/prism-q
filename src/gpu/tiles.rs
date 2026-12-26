@@ -563,6 +563,11 @@ pub(crate) enum Step {
         qubits: [usize; 5],
         ops: Range<usize>,
     },
+    /// One 6-qubit fused cluster executed via 2-warp cooperative 3M Ozaki-II.
+    Ozaki6q {
+        qubits: [usize; 6],
+        ops: Range<usize>,
+    },
     /// One op on its own kernel.
     Single(u32),
 }
@@ -645,14 +650,14 @@ pub(crate) fn plan(ops: &[TileOp<'_>], n: usize, geometry: &Geometry, out: &mut 
     plan_with_ozaki(ops, n, geometry, false, out);
 }
 
-fn pad_mask_to_5(mut mask: u64, n: usize) -> [usize; 5] {
+fn pad_mask_to<const K: usize>(mut mask: u64, n: usize) -> [usize; K] {
     for q in 0..n {
-        if mask.count_ones() == 5 {
+        if mask.count_ones() as usize == K {
             break;
         }
         mask |= 1u64 << q;
     }
-    let mut qubits = [0usize; 5];
+    let mut qubits = [0usize; K];
     let mut idx = 0usize;
     let mut m = mask;
     while m != 0 {
@@ -661,7 +666,7 @@ fn pad_mask_to_5(mut mask: u64, n: usize) -> [usize; 5] {
         idx += 1;
         m &= m - 1;
     }
-    debug_assert_eq!(idx, 5);
+    debug_assert_eq!(idx, K);
     qubits
 }
 
@@ -711,10 +716,16 @@ pub(crate) fn plan_with_ozaki(
     } else {
         Vec::new()
     };
-    let ozaki_geom = Geometry {
+    let ozaki_geom_5 = Geometry {
         anchor: 0,
         budget: 5,
         max_ops: 256,
+        max_coefs: usize::MAX,
+    };
+    let ozaki_geom_6 = Geometry {
+        anchor: 0,
+        budget: 6,
+        max_ops: 384,
         max_coefs: usize::MAX,
     };
     let mut work_rem: usize = op_work.iter().sum();
@@ -733,40 +744,39 @@ pub(crate) fn plan_with_ozaki(
         let mut emitted_ozaki = false;
         let mut taken;
         if work_rem >= k::OZAKI_5Q_MIN_WORK {
-            planner.geometry = &ozaki_geom;
-            let grow_mask = planner.grow_weighted(&op_work);
-            let mut best_mask = grow_mask;
-            taken = std::mem::take(&mut planner.taken);
-            planner.scan(grow_mask, &mut taken, false);
-            let mut best_work: usize = taken.iter().map(|&i| op_work[i as usize]).sum();
-            let mut scratch = Vec::new();
-            if n <= 64 {
-                for start in 0..=n - 5 {
-                    let cand = 0x1Fu64 << start;
-                    if cand == grow_mask {
-                        continue;
-                    }
-                    planner.scan(cand, &mut scratch, false);
-                    let w: usize = scratch.iter().map(|&i| op_work[i as usize]).sum();
-                    if w > best_work {
-                        best_work = w;
-                        best_mask = cand;
-                        std::mem::swap(&mut taken, &mut scratch);
-                    }
-                }
-            }
+            let (best_5_mask, best_5_work, taken_5) =
+                planner.pick_ozaki_cluster(&ozaki_geom_5, &op_work, n);
+            let (best_6_mask, best_6_work, taken_6) = if n >= 6 && work_rem >= k::OZAKI_6Q_MIN_WORK
+            {
+                planner.pick_ozaki_cluster(&ozaki_geom_6, &op_work, n)
+            } else {
+                (0u64, 0usize, Vec::new())
+            };
             planner.geometry = geometry;
-            if best_work >= k::OZAKI_5Q_MIN_WORK && best_mask.count_ones() <= 5 {
+            if best_6_work >= k::OZAKI_6Q_MIN_WORK
+                && best_6_mask.count_ones() <= 6
+                && best_6_work * 10 > best_5_work * 14
+            {
+                taken = taken_6;
+                let start = out.order.len();
+                out.order.extend_from_slice(&taken);
+                out.steps.push(Step::Ozaki6q {
+                    qubits: pad_mask_to::<6>(best_6_mask, n),
+                    ops: start..out.order.len(),
+                });
+                work_rem -= best_6_work;
+                emitted_ozaki = true;
+            } else if best_5_work >= k::OZAKI_5Q_MIN_WORK && best_5_mask.count_ones() <= 5 {
+                taken = taken_5;
                 let start = out.order.len();
                 out.order.extend_from_slice(&taken);
                 out.steps.push(Step::Ozaki5q {
-                    qubits: pad_mask_to_5(best_mask, n),
+                    qubits: pad_mask_to::<5>(best_5_mask, n),
                     ops: start..out.order.len(),
                 });
-                work_rem -= best_work;
+                work_rem -= best_5_work;
                 emitted_ozaki = true;
             } else {
-                planner.taken = taken;
                 taken = Vec::new();
             }
         } else {
@@ -858,7 +868,7 @@ struct Planner<'s> {
     front: Vec<u64>,
 }
 
-impl Planner<'_> {
+impl<'s> Planner<'s> {
     /// Fill `taken` with the ops a tile over `allowed` takes from `rem`, in order: each
     /// one that fits, stays within the launch budget, and conflicts with no op skipped
     /// before it. With `front`, also collect the missing qubits of each skipped op
@@ -996,6 +1006,39 @@ impl Planner<'_> {
         self.taken = taken;
         high
     }
+
+    fn pick_ozaki_cluster(
+        &mut self,
+        ozaki_geom: &'s Geometry,
+        op_work: &[usize],
+        n: usize,
+    ) -> (u64, usize, Vec<u32>) {
+        self.geometry = ozaki_geom;
+        let k = ozaki_geom.budget as usize;
+        let grow_mask = self.grow_weighted(op_work);
+        let mut best_mask = grow_mask;
+        let mut best_taken = std::mem::take(&mut self.taken);
+        self.scan(grow_mask, &mut best_taken, false);
+        let mut best_work: usize = best_taken.iter().map(|&i| op_work[i as usize]).sum();
+        let mut scratch = Vec::new();
+        if n <= 64 && n >= k {
+            let win_mask = (1u64 << k) - 1;
+            for start in 0..=n - k {
+                let cand = win_mask << start;
+                if cand == grow_mask {
+                    continue;
+                }
+                self.scan(cand, &mut scratch, false);
+                let w: usize = scratch.iter().map(|&i| op_work[i as usize]).sum();
+                if w > best_work {
+                    best_work = w;
+                    best_mask = cand;
+                    std::mem::swap(&mut best_taken, &mut scratch);
+                }
+            }
+        }
+        (best_mask, best_work, best_taken)
+    }
 }
 
 /// Lowered gates of one window, planned and launched on [`Window::flush`].
@@ -1045,6 +1088,12 @@ impl<'a> Window<'a> {
                         .iter()
                         .map(|&i| &self.ops[i as usize]);
                     k::launch_apply_ozaki_5q(&ctx, state, *qubits, tile_ops)?;
+                }
+                Step::Ozaki6q { qubits, ops } => {
+                    let tile_ops = self.plan.order[ops.clone()]
+                        .iter()
+                        .map(|&i| &self.ops[i as usize]);
+                    k::launch_apply_ozaki_6q(&ctx, state, *qubits, tile_ops)?;
                 }
                 Step::Single(i) => match self.ops[*i as usize] {
                     TileOp::Gate { gate, targets } => dispatch(state, gate, targets)?,

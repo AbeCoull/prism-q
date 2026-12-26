@@ -104,9 +104,11 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "dm_pauli_expect_finalize",
     "dm_partial_trace",
     "dm_partial_trace_wide",
-    // Guarded 3M Ozaki-II 5-qubit kernels.
+    // Guarded 3M Ozaki-II 5-qubit and 6-qubit kernels.
     "ozaki_pack_5q_3m",
     "ozaki_apply_5q_3m",
+    "ozaki_pack_6q_3m",
+    "ozaki_apply_6q_3m",
     // Real f64 dense statevector kernels.
     "real_set_initial_state",
     "real_scale_state",

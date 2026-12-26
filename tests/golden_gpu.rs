@@ -6347,3 +6347,10 @@ fn gpu_vjp_and_jacobian_with_z2_tapering_match_cpu() {
         }
     }
 }
+
+#[test]
+fn gpu_ozaki_6q_qv20_matches_cpu() {
+    let Some(f) = Fixture::try_new() else { return };
+    let qv = prism_q::circuits::quantum_volume_circuit(20, 4, 42);
+    f.compare_eps(20, &qv.instructions, 1e-9);
+}

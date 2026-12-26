@@ -18,13 +18,16 @@ use super::frontier::{
     contract_cached_with_frontier, replay_verified_frontier, try_contract_frontier,
 };
 use super::fuse::{
-    STAGE_B_UNREFINED_MIN_TOTAL, compact_tensors, plan_compacted_doubled,
+    STAGE_B_UNREFINED_MIN_TOTAL, compact_tensors, double_ket_owned, plan_compacted_doubled,
     plan_compacted_statevector,
 };
-use super::plan::{greedy_contract, prepare_diagonal_split_if_refined};
+use super::plan::{
+    greedy_contract, has_branching_2q_topology, plan_network, plan_network_with_mode,
+};
 use super::slice::{
-    CachedPlan, ContractionLimits, contract_cached, contract_cached_with_pool, contract_within,
-    doubled_metadata_fingerprint, last_discarded, preflight_peak,
+    CachedPlan, CachedSlices, ContractionLimits, contract_cached, contract_reusing,
+    contract_within, doubled_metadata_fingerprint, last_discarded, preflight_peak,
+    replay_plan_with_pool, reset_last_contraction_stats,
 };
 use super::tensor::{BufferPool, Tensor, transpose};
 
@@ -725,9 +728,13 @@ impl TensorNetworkBackend {
                 )?
             }
             (None, _) => {
-                let mut network = self.double_for_partial_trace(&[qubit]);
-                greedy_contract(
+                let (ket, bra_legs) = self.extract_ket_cone(|q| q == qubit, true);
+                let allow_non_diag_rank2 = has_branching_2q_topology(&ket);
+                let mut network = double_ket_owned(ket, &bra_legs);
+                let plan = plan_network_with_mode(&mut network, allow_non_diag_rank2);
+                contract_within(
                     &mut network,
+                    &plan,
                     self.contraction_limits(),
                     self.name(),
                     operation,
@@ -1014,10 +1021,10 @@ impl TensorNetworkBackend {
                 legs: smallvec::smallvec![leg],
             });
         }
-        prepare_diagonal_split_if_refined(&mut template);
+        let plan = plan_network(&mut template);
 
         let limits = self.contraction_limits();
-        let mut plan_slot: Option<CachedPlan> = None;
+        let mut slice_cache: Option<CachedSlices> = None;
         let mut pool = BufferPool::default();
         let mut out = Vec::with_capacity(basis_states.len());
         for bits in basis_states {
@@ -1029,14 +1036,19 @@ impl TensorNetworkBackend {
                     network[base + q].data[1] = one;
                 }
             }
-            let result = contract_cached_with_pool(
-                &mut network,
-                &mut plan_slot,
-                limits,
-                self.name(),
-                "amplitude",
-                &mut pool,
-            )?;
+            let result = if plan.peak <= limits.peak_cap {
+                reset_last_contraction_stats();
+                replay_plan_with_pool(&mut network, &plan, &mut pool)
+            } else {
+                contract_reusing(
+                    &mut network,
+                    &plan,
+                    Some(&mut slice_cache),
+                    limits,
+                    self.name(),
+                    "amplitude",
+                )?
+            };
             self.book_truncation();
             self.close_query();
             debug_assert!(result.legs.is_empty(), "amplitude closes every output leg");

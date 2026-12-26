@@ -451,3 +451,182 @@ fn test_a_cheap_fused_plan_skips_refining_the_plain_one() {
     let got = replay_plan(&mut network.tensors, &plan).data[0].re;
     assert!((got - want).abs() < 1e-10, "{got} against {want}");
 }
+
+#[test]
+fn test_minfill_and_treesa_exact_parity_against_statevector() {
+    use super::hypercut::plan_with_forced_treesa_for_test;
+    use super::slice::{ContractionLimits, SlicePlan, choose_slices, contract_slices};
+    use super::treesa::polish_sliced_treesa;
+    use crate::limits::LimitSource;
+
+    // 16q 4x4 d=5 grid <0|U|0> and <Z_5>, forced directly through Min-Fill + TreeSA.
+    let grid = grid_2d_circuit(4, 4, 5, 42);
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(grid.num_qubits, 0).unwrap();
+    sv.apply_instructions(&grid.instructions).unwrap();
+    let sv_amp0 = sv.export_statevector().unwrap()[0];
+    let sv_z5 = sv.pauli_expectations(&[vec![PauliTerm::z(5)]]).unwrap()[0];
+
+    let mut amp_net = zero_amplitude_network(&grid);
+    let amp_metas: Vec<TensorMeta> = amp_net.iter().map(TensorMeta::of).collect();
+    let amp_plan = plan_with_forced_treesa_for_test(&amp_metas).expect("forced TreeSA plans 4x4");
+    let amp_plan2 = plan_with_forced_treesa_for_test(&amp_metas).expect("deterministic TreeSA");
+    assert_eq!(amp_plan.pairs, amp_plan2.pairs);
+    assert_eq!(amp_plan.peak, amp_plan2.peak);
+    assert_eq!(amp_plan.total, amp_plan2.total);
+    let amp_got = replay_plan(&mut amp_net, &amp_plan).data[0];
+    assert!(
+        (amp_got - sv_amp0).norm() < 1e-10,
+        "4x4 forced TreeSA <0|U|0>: {amp_got:?} vs {sv_amp0:?}"
+    );
+
+    let mut z5_net = ScalarExpectationNetwork::for_observable(&grid, &[PauliTerm::z(5)]).unwrap();
+    let z5_metas: Vec<TensorMeta> = z5_net.tensors.iter().map(TensorMeta::of).collect();
+    let z5_plan = plan_with_forced_treesa_for_test(&z5_metas).expect("forced TreeSA plans <Z_5>");
+    let z5_got = replay_plan(&mut z5_net.tensors, &z5_plan).data[0].re;
+    assert!(
+        (z5_got - sv_z5).abs() < 1e-10,
+        "4x4 forced TreeSA <Z_5>: {z5_got} vs {sv_z5}"
+    );
+
+    // 20q QAOA p=2 amplitude forced through Min-Fill + TreeSA.
+    let (qaoa, _) = qaoa_3reg_circuit(20, 2, 42);
+    let mut sv_q = StatevectorBackend::new(42);
+    sv_q.init(qaoa.num_qubits, 0).unwrap();
+    sv_q.apply_instructions(&qaoa.instructions).unwrap();
+    let sv_q_amp0 = sv_q.export_statevector().unwrap()[0];
+
+    let mut q_net = zero_amplitude_network(&qaoa);
+    let q_metas: Vec<TensorMeta> = q_net.iter().map(TensorMeta::of).collect();
+    let q_plan = plan_with_forced_treesa_for_test(&q_metas).expect("forced TreeSA plans 20q QAOA");
+    let q_got = replay_plan(&mut q_net, &q_plan).data[0];
+    assert!(
+        (q_got - sv_q_amp0).norm() < 1e-10,
+        "20q QAOA forced TreeSA <0|U|0>: {q_got:?} vs {sv_q_amp0:?}"
+    );
+
+    // Sliced TreeSA polish parity on 16q HEA circuit.
+    let hea16 = crate::circuits::hardware_efficient_ansatz(16, 5, 42);
+    let terms = [PauliTerm::z(0), PauliTerm::z(8)];
+    let mut sv_h = StatevectorBackend::new(42);
+    sv_h.init(16, 0).unwrap();
+    sv_h.apply_instructions(&hea16.instructions).unwrap();
+    let sv_h_val = sv_h.pauli_expectations(&[terms.to_vec()]).unwrap()[0];
+    let h_net = ScalarExpectationNetwork::for_observable(&hea16, &terms).unwrap();
+    let h_metas: Vec<TensorMeta> = h_net.tensors.iter().map(TensorMeta::of).collect();
+    let h_greedy = plan_pairs(h_metas.clone(), None, usize::MAX, usize::MAX).unwrap();
+    let cap = (h_greedy.peak / 4).max(1);
+    let limits = ContractionLimits {
+        peak_cap: cap,
+        peak_source: LimitSource::Request,
+        slice_budget: 1 << 8,
+        tolerance: None,
+    };
+    let sp = choose_slices(&h_metas, &h_greedy, limits).expect("hea16 slices");
+    let (polished, pol_cost) = polish_sliced_treesa(&h_metas, &h_greedy, sp.legs(), sp.count, cap)
+        .expect("polish_sliced_treesa must produce a valid cap-fitting plan");
+    let (polished2, _) = polish_sliced_treesa(&h_metas, &h_greedy, sp.legs(), sp.count, cap)
+        .expect("polish_sliced_treesa must be deterministic");
+    assert_eq!(polished.pairs, polished2.pairs);
+    assert!(pol_cost.peak <= cap);
+    let dims: Vec<usize> = sp
+        .legs()
+        .iter()
+        .map(|&l| {
+            h_metas
+                .iter()
+                .find_map(|m| m.legs.iter().position(|&x| x == l).map(|i| m.shape[i]))
+                .unwrap()
+        })
+        .collect();
+    let polished_sp = SlicePlan::from_legs(sp.legs(), &dims, pol_cost.peak);
+    let got = contract_slices(&h_net.tensors, &polished, &polished_sp, cap).data[0].re;
+    assert!(
+        (got - sv_h_val).abs() < 1e-10,
+        "sliced TreeSA polish mismatch: {got} vs {sv_h_val}"
+    );
+}
+
+#[test]
+fn test_treesa_skipped_on_guard_circuits_and_improves_hard_circuits() {
+    use super::plan::plan_network;
+    use super::treesa::TREESA_CALLS;
+    use crate::circuit::fusion::{FusionProfile, fuse_circuit_for_backend};
+
+    const SEED: u64 = 0xDEAD_BEEF;
+
+    let hea50_6 = crate::circuits::hardware_efficient_ansatz(50, 6, SEED);
+    let hea50_7 = crate::circuits::hardware_efficient_ansatz(50, 7, SEED);
+    let mut net6 =
+        ScalarExpectationNetwork::for_observable(&hea50_6, &[PauliTerm::z(0), PauliTerm::z(25)])
+            .unwrap()
+            .tensors;
+    let mut net7 =
+        ScalarExpectationNetwork::for_observable(&hea50_7, &[PauliTerm::z(0), PauliTerm::z(25)])
+            .unwrap()
+            .tensors;
+
+    TREESA_CALLS.with(|c| c.set(0));
+    let p6 = plan_network(&mut net6);
+    let p7 = plan_network(&mut net7);
+    assert_eq!(TREESA_CALLS.with(std::cell::Cell::get), 0);
+    assert!(p6.peak <= (1 << 16));
+    assert!(
+        p7.peak <= (1 << 16),
+        "Min-Fill should bring hea(50,7) peak to <= 2^16, got {}",
+        p7.peak
+    );
+
+    // Min-Fill must not evict the HyperCut tree that reconfigures hea(50,6) fused to 2^15.
+    if let std::borrow::Cow::Owned(fused6_circ) =
+        crate::circuit::fusion::fuse_circuit(&hea50_6, true)
+    {
+        let plain6 = ScalarExpectationNetwork::for_observable(
+            &hea50_6,
+            &[PauliTerm::z(0), PauliTerm::z(25)],
+        )
+        .unwrap();
+        let fused6 = ScalarExpectationNetwork::for_observable(
+            &fused6_circ,
+            &[PauliTerm::z(0), PauliTerm::z(25)],
+        )
+        .unwrap();
+        TREESA_CALLS.with(|c| c.set(0));
+        let (_, _, plan6_fused) =
+            super::expectation::plan_against_fused(plain6, (), || Ok(Some((fused6, ())))).unwrap();
+        assert_eq!(TREESA_CALLS.with(std::cell::Cell::get), 0);
+        assert!(
+            plan6_fused.peak <= (1 << 15),
+            "Min-Fill must not evict the 2^15 HyperCut tree on hea(50,6) fused, got {}",
+            plan6_fused.peak
+        );
+    }
+
+    // `plan_against_fused` runs TreeSA at most once on the winning network.
+    let hea50_10 = crate::circuits::hardware_efficient_ansatz(50, 10, SEED);
+    let terms50 = [PauliTerm::z(0), PauliTerm::z(25)];
+    let plain50 = ScalarExpectationNetwork::for_observable(&hea50_10, &terms50).unwrap();
+    let fused50_circ = fuse_circuit_for_backend(&hea50_10, true, 50, FusionProfile::Host, false);
+    let fused50 = ScalarExpectationNetwork::for_observable(&fused50_circ, &terms50).unwrap();
+    TREESA_CALLS.with(|c| c.set(0));
+    let _ =
+        super::expectation::plan_against_fused(plain50, (), || Ok(Some((fused50, ())))).unwrap();
+    assert_eq!(
+        TREESA_CALLS.with(std::cell::Cell::get),
+        1,
+        "plan_against_fused must run TreeSA once on the winning network, not twice"
+    );
+
+    let grid6 = grid_2d_circuit(6, 6, 6, SEED);
+    let mut g6_net = ScalarExpectationNetwork::for_observable(&grid6, &[PauliTerm::x(14)])
+        .unwrap()
+        .tensors;
+    TREESA_CALLS.with(|c| c.set(0));
+    let g6_plan = plan_network(&mut g6_net);
+    assert_eq!(TREESA_CALLS.with(std::cell::Cell::get), 1);
+    assert!(
+        g6_plan.peak <= (1 << 23),
+        "TreeSA should cut 6x6 d=6 <X14> peak to <= 2^23, got {}",
+        g6_plan.peak
+    );
+}

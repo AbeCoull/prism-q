@@ -17,7 +17,8 @@ use crate::pauli::{PauliAxis, PauliTerm};
 
 use super::LegId;
 use super::plan::{
-    ContractionPlan, TensorMeta, greedy_plan, needs_refinement, plan_pairs, refine_network,
+    ContractionPlan, TensorMeta, finish_network_treesa, greedy_plan, needs_refinement, plan_pairs,
+    refine_network, refine_network_deferred,
 };
 use super::slice::{
     ContractionLimits, LAST_DISCARDED, LAST_SLICE_COUNT, SlicePlan, choose_slices, contract_slices,
@@ -581,23 +582,30 @@ pub(super) fn plan_against_fused<S>(
         && needs_refinement(&greedy)
         && needs_refinement(&fused_greedy)
     {
-        let (plan, fused_plan) = rayon::join(
-            || refine_network(&mut network.tensors, greedy),
-            || refine_network(&mut fused_network.tensors, fused_greedy),
+        let ((plan, pending), (fused_plan, fused_pending)) = rayon::join(
+            || refine_network_deferred(&mut network.tensors, greedy),
+            || refine_network_deferred(&mut fused_network.tensors, fused_greedy),
         );
         if plan.total >= FUSED_PLAN_TOTAL && lower(&fused_plan, &plan) {
+            let fused_plan =
+                finish_network_treesa(&fused_network.tensors, fused_plan, fused_pending);
             return Ok((fused_network, fused_slots, fused_plan));
         }
+        let plan = finish_network_treesa(&network.tensors, plan, pending);
         return Ok((network, slots, plan));
     }
 
-    let plan = refine_network(&mut network.tensors, greedy);
+    let (plan, pending) = refine_network_deferred(&mut network.tensors, greedy);
     if plan.total >= FUSED_PLAN_TOTAL {
-        let fused_plan = refine_network(&mut fused_network.tensors, fused_greedy);
+        let (fused_plan, fused_pending) =
+            refine_network_deferred(&mut fused_network.tensors, fused_greedy);
         if lower(&fused_plan, &plan) {
+            let fused_plan =
+                finish_network_treesa(&fused_network.tensors, fused_plan, fused_pending);
             return Ok((fused_network, fused_slots, fused_plan));
         }
     }
+    let plan = finish_network_treesa(&network.tensors, plan, pending);
     Ok((network, slots, plan))
 }
 

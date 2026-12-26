@@ -561,14 +561,41 @@ pub(super) fn refine_network(
     tensors: &mut Vec<Tensor>,
     greedy: ContractionPlan,
 ) -> ContractionPlan {
+    let (plan, pending) = refine_network_deferred(tensors, greedy);
+    finish_network_treesa(tensors, plan, pending)
+}
+
+/// Stage-1 half of [`refine_network`], deferring TreeSA escalation so callers
+/// comparing plain and fused networks run TreeSA once on the winner.
+pub(super) fn refine_network_deferred(
+    tensors: &mut Vec<Tensor>,
+    greedy: ContractionPlan,
+) -> (ContractionPlan, Option<super::hypercut::PendingTreeSa>) {
     if needs_refinement(&greedy)
         && open_output_elements(tensors) < greedy.peak
         && split_diagonal_rank4(tensors)
     {
         let split_greedy = greedy_plan(tensors);
-        return refine_plan(tensors, split_greedy);
+        return refine_plan_deferred(tensors, split_greedy);
     }
-    refine_plan(tensors, greedy)
+    refine_plan_deferred(tensors, greedy)
+}
+
+/// Complete any deferred TreeSA pass from [`refine_network_deferred`] on the
+/// winning network.
+pub(super) fn finish_network_treesa(
+    tensors: &[Tensor],
+    best: ContractionPlan,
+    pending: Option<super::hypercut::PendingTreeSa>,
+) -> ContractionPlan {
+    let Some(pending) = pending else {
+        return best;
+    };
+    let metas: Vec<TensorMeta> = tensors.iter().map(TensorMeta::of).collect();
+    if let Some(candidate) = super::hypercut::finish_pending_treesa(&metas, pending) {
+        return candidate;
+    }
+    best
 }
 
 /// Plan greedily, then refine with HyperCut and subtree reconfiguration once
@@ -597,11 +624,19 @@ pub(super) fn needs_refinement(greedy: &ContractionPlan) -> bool {
 
 /// The refinement half of [`plan_with_restarts`], on `tensors`' greedy plan.
 pub(super) fn refine_plan(tensors: &[Tensor], greedy: ContractionPlan) -> ContractionPlan {
+    let (plan, pending) = refine_plan_deferred(tensors, greedy);
+    finish_network_treesa(tensors, plan, pending)
+}
+
+fn refine_plan_deferred(
+    tensors: &[Tensor],
+    greedy: ContractionPlan,
+) -> (ContractionPlan, Option<super::hypercut::PendingTreeSa>) {
     let run_hypercut = needs_refinement(&greedy);
     let run_mem_removed = !run_hypercut && greedy.peak >= MEM_REMOVED_PEAK_THRESHOLD;
     let run_restarts = greedy.peak >= RESTART_PEAK_THRESHOLD;
     if !run_mem_removed && !run_hypercut && !run_restarts {
-        return greedy;
+        return (greedy, None);
     }
 
     let metas: Vec<TensorMeta> = tensors.iter().map(TensorMeta::of).collect();
@@ -615,13 +650,17 @@ pub(super) fn refine_plan(tensors: &[Tensor], greedy: ContractionPlan) -> Contra
     }
 
     let mut hypercut_ran = false;
+    let mut pending_treesa = None;
     if run_hypercut {
         #[cfg(test)]
         HYPERCUT_CALLS.with(|calls| calls.set(calls.get() + 1));
-        if let Some(candidate) = super::hypercut::plan_hypercut_reconf(&metas, &best) {
+        if let Some((candidate, pending)) =
+            super::hypercut::plan_hypercut_reconf_deferred(&metas, &best)
+        {
             hypercut_ran = true;
             if (candidate.peak, candidate.total) < (best.peak, best.total) {
                 best = candidate;
+                pending_treesa = pending;
             }
         }
     }
@@ -664,7 +703,7 @@ pub(super) fn refine_plan(tensors: &[Tensor], greedy: ContractionPlan) -> Contra
             });
     }
 
-    best
+    (best, pending_treesa)
 }
 
 /// Multiply out the tensors left once no pair shares a leg, smallest first.

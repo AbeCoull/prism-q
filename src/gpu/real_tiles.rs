@@ -436,7 +436,9 @@ impl<'a> RealWindow<'a> {
                         .map(|&i| &self.ops[i as usize]);
                     rk::launch_apply_mixed_tile(&ctx, state, *qubits, tile_ops)?;
                 }
-                Step::Ozaki5q { .. } => unreachable!("real planner emits no Ozaki5q steps"),
+                Step::Ozaki5q { .. } | Step::Ozaki6q { .. } => {
+                    unreachable!("real planner emits no Ozaki steps")
+                }
                 Step::Single(i) => match self.ops[*i as usize] {
                     RealTileOp::Gate { gate, targets } => dispatch(state, gate, targets)?,
                     op => launch_single(&ctx, state, &op)?,

@@ -18,6 +18,11 @@ impl<'c> Simulate<'c, Seeded> {
             return self.over(&named).seed(self.seed_value()).run();
         }
         validate_kind_parameters(&self.kind)?;
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            return self.over(&conj).seed(self.seed_value()).run();
+        }
         if self.noise_model.is_some() {
             self.reject_saves("a noisy run")?;
         }
@@ -181,6 +186,11 @@ impl<'c> Simulate<'c, Seeded> {
         if let Some(named) = self.named_clifford() {
             return self.over(&named).seed(self.seed_value()).shots(num_shots);
         }
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            return self.over(&conj).seed(self.seed_value()).shots(num_shots);
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let require_exact = self.require_exact;
@@ -214,6 +224,14 @@ impl<'c> Simulate<'c, Seeded> {
         if let Some(named) = self.named_clifford() {
             return self
                 .over(&named)
+                .seed(self.seed_value())
+                .sample_counts(num_shots);
+        }
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            return self
+                .over(&conj)
                 .seed(self.seed_value())
                 .sample_counts(num_shots);
         }
@@ -256,6 +274,11 @@ impl<'c> Simulate<'c, Seeded> {
         self.reject_saves("marginals")?;
         if let Some(named) = self.named_clifford() {
             return self.over(&named).seed(self.seed_value()).marginals();
+        }
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            return self.over(&conj).seed(self.seed_value()).marginals();
         }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;

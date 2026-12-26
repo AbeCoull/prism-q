@@ -265,6 +265,28 @@ impl<'c> Simulate<'c, Seeded> {
     pub(super) fn seed_value(&self) -> u64 {
         self.seed.seed
     }
+
+    /// Return the local S-gauge qubit mask when `Auto` or `AutoGpu` can promote this
+    /// noiseless circuit to `RealStatevector` by conjugating masked qubits with `S`.
+    pub(super) fn s_gauge_real_mask(&self) -> Option<u64> {
+        if !self.kind.is_auto()
+            || self.noise_model.is_some()
+            || self.shadow_noise_builder.is_some()
+            || self.initial_state.is_some()
+            || self.circuit.save_count() > 0
+        {
+            return None;
+        }
+        let min_qubits = match &self.kind {
+            #[cfg(feature = "gpu")]
+            BackendKind::AutoGpu { .. } => crate::gpu::real_min_qubits(),
+            _ => super::specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS,
+        };
+        if self.circuit.num_qubits < min_qubits {
+            return None;
+        }
+        crate::backend::real_statevector::detect_s_gauge_real(self.circuit)
+    }
 }
 
 /// Start a query-aware simulation request for `circuit`.

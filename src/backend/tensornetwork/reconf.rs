@@ -17,14 +17,14 @@ const RECONF_SWEEPS: usize = 2;
 
 #[derive(Clone)]
 pub(super) struct TreeNode {
-    children: Option<(usize, usize)>,
-    parent: usize,
-    leaf_count: usize,
+    pub(super) children: Option<(usize, usize)>,
+    pub(super) parent: usize,
+    pub(super) leaf_count: usize,
     pub(super) core_leaf: usize,
-    elems: u128,
-    flops: f64,
-    dep: bool,
-    legs: SmallVec<[usize; 8]>,
+    pub(super) elems: u128,
+    pub(super) flops: f64,
+    pub(super) dep: bool,
+    pub(super) legs: SmallVec<[usize; 8]>,
 }
 
 #[derive(Clone)]
@@ -464,7 +464,7 @@ pub(super) fn reconfigure_tree(tree: &mut CoreTree, leg_dim: &[usize]) {
     tree.recompute_stats();
 }
 
-fn reconfigure_tree_with_params(
+pub(super) fn reconfigure_tree_with_params(
     tree: &mut CoreTree,
     leg_dim: &[usize],
     sweeps: usize,
@@ -685,21 +685,13 @@ pub(super) fn emit_tree_pairs(
     out_slot
 }
 
-/// Reconfigure `plan` under `sliced` legs pinned to extent 1, keeping every
-/// sliced leg in tree connectivity and weighting slice-dependent FLOPs by
-/// `slice_count` so hoisted subtrees stay outside the slice loop.
-pub(super) fn reconfigure_plan_with_sliced_legs(
+/// Build a [`CoreTree`] from `plan` with `sliced` legs pinned to extent 1,
+/// returning `(tree, orig_leg_dim, eff_dim)` on valid degree-<=2 networks.
+pub(super) fn build_sliced_tree_from_plan(
     metas: &[TensorMeta],
     plan: &ContractionPlan,
     sliced: &[LegId],
-    slice_count: usize,
-    sweeps: usize,
-    hot_nodes: usize,
-) -> Option<ContractionPlan> {
-    if plan.pairs.len() < 4 || metas.len() < 3 {
-        return None;
-    }
-
+) -> Option<(CoreTree, Vec<usize>, Vec<usize>)> {
     let max_leg = metas
         .iter()
         .flat_map(|m| m.legs.iter().copied())
@@ -761,7 +753,6 @@ pub(super) fn reconfigure_plan_with_sliced_legs(
         flops: 0.0,
         total: 0,
     };
-
     for &(i, j) in &plan.pairs {
         if i >= tree.nodes.len()
             || j >= tree.nodes.len()
@@ -773,26 +764,28 @@ pub(super) fn reconfigure_plan_with_sliced_legs(
         }
         tree.push_internal(i, j, &leg_dim);
     }
+    tree.recompute_stats();
+    Some((tree, orig_leg_dim, leg_dim))
+}
 
-    let slice_weight = if slice_count > 1 {
-        slice_count as f64
-    } else {
-        1.0
-    };
-    if !reconfigure_tree_with_params(&mut tree, &leg_dim, sweeps, hot_nodes, slice_weight, false) {
-        return None;
-    }
-
-    let core_slots: Vec<usize> = (0..metas.len()).collect();
-    let mut pairs = Vec::with_capacity(plan.pairs.len());
-    let mut next_slot = metas.len();
+/// Emit a [`ContractionPlan`] with unpinned element counts from a sliced
+/// [`CoreTree`].
+pub(super) fn emit_plan_from_sliced_tree(
+    metas: &[TensorMeta],
+    tree: &CoreTree,
+    orig_leg_dim: &[usize],
+) -> ContractionPlan {
+    let metas_len = metas.len();
+    let core_slots: Vec<usize> = (0..metas_len).collect();
+    let mut pairs = Vec::with_capacity(tree.nodes.len().saturating_sub(metas_len));
+    let mut next_slot = metas_len;
     let mut sliced_peak = 0u128;
     let mut sliced_total = 0u128;
 
     for id in 0..tree.nodes.len() {
         if tree.nodes[id].parent == usize::MAX && tree.nodes[id].children.is_some() {
             emit_tree_pairs(
-                &tree,
+                tree,
                 id,
                 &core_slots,
                 &mut pairs,
@@ -823,7 +816,35 @@ pub(super) fn reconfigure_plan_with_sliced_legs(
     };
     #[cfg(debug_assertions)]
     debug_assert_valid_plan(metas, &out);
-    Some(out)
+    out
+}
+
+/// Reconfigure `plan` under `sliced` legs pinned to extent 1, keeping every
+/// sliced leg in tree connectivity and weighting slice-dependent FLOPs by
+/// `slice_count` so hoisted subtrees stay outside the slice loop.
+pub(super) fn reconfigure_plan_with_sliced_legs(
+    metas: &[TensorMeta],
+    plan: &ContractionPlan,
+    sliced: &[LegId],
+    slice_count: usize,
+    sweeps: usize,
+    hot_nodes: usize,
+) -> Option<ContractionPlan> {
+    if plan.pairs.len() < 4 || metas.len() < 3 {
+        return None;
+    }
+
+    let (mut tree, orig_leg_dim, leg_dim) = build_sliced_tree_from_plan(metas, plan, sliced)?;
+    let slice_weight = if slice_count > 1 {
+        slice_count as f64
+    } else {
+        1.0
+    };
+    if !reconfigure_tree_with_params(&mut tree, &leg_dim, sweeps, hot_nodes, slice_weight, false) {
+        return None;
+    }
+
+    Some(emit_plan_from_sliced_tree(metas, &tree, &orig_leg_dim))
 }
 
 /// Try one Phase 1 sliced reconfiguration pass and accept only when `(peak,
@@ -840,6 +861,23 @@ pub(super) fn try_reconfigure_phase1(
     let cost = sliced_cost(metas, &cand, sliced, cap);
     let cand_key = (cost.peak, cost.total_flops(slice_count), cost.total);
     (cand_key < cur_key).then_some(cand)
+}
+
+#[cfg(feature = "parallel")]
+fn slice_cost_wall(
+    cost: &super::slice::SliceCost,
+    slice_count: usize,
+    cap: usize,
+    threads: usize,
+) -> f64 {
+    let metrics = super::slice::SliceMetrics {
+        peak: cost.peak,
+        total: cost.total,
+        hoisted_flops: cost.hoisted_flops,
+        active_flops: cost.active_flops,
+        active_par_flops: cost.active_par_flops,
+    };
+    super::slice::estimate_slice_wall(&metrics, slice_count, cap, threads)
 }
 
 /// Try one final sliced polish pass when total work clears `min_work`,
@@ -864,29 +902,62 @@ pub(super) fn try_polish_sliced(
     if old_flops < min_work {
         return None;
     }
-    let cand = reconfigure_plan_with_sliced_legs(metas, plan, sliced, slice_count, 2, 32)?;
-    let new_cost = sliced_cost(metas, &cand, sliced, cap);
-    if new_cost.peak > cap || new_cost.total_flops(slice_count) >= old_flops {
-        return None;
-    }
     #[cfg(feature = "parallel")]
-    if threads > 1 {
-        let to_metrics = |c: &super::slice::SliceCost| super::slice::SliceMetrics {
-            peak: c.peak,
-            total: c.total,
-            hoisted_flops: c.hoisted_flops,
-            active_flops: c.active_flops,
-            active_par_flops: c.active_par_flops,
-        };
-        if super::slice::estimate_slice_wall(&to_metrics(&new_cost), slice_count, cap, threads)
-            > super::slice::estimate_slice_wall(&to_metrics(&old_cost), slice_count, cap, threads)
-        {
-            return None;
+    let wall_of = |c: &super::slice::SliceCost| {
+        if threads > 1 {
+            slice_cost_wall(c, slice_count, cap, threads)
+        } else {
+            0.0
         }
-    }
+    };
     #[cfg(not(feature = "parallel"))]
     let _ = threads;
-    Some((cand, new_cost.peak))
+
+    let mut best_plan: Option<ContractionPlan> = None;
+    let mut best_cost = old_cost;
+    #[cfg(feature = "parallel")]
+    let mut best_wall = wall_of(&best_cost);
+
+    if let Some(cand) = reconfigure_plan_with_sliced_legs(metas, plan, sliced, slice_count, 2, 32) {
+        let cand_cost = sliced_cost(metas, &cand, sliced, cap);
+        #[cfg(feature = "parallel")]
+        let wall_ok = wall_of(&cand_cost) <= best_wall;
+        #[cfg(not(feature = "parallel"))]
+        let wall_ok = true;
+        if cand_cost.peak <= cap
+            && cand_cost.total_flops(slice_count) < best_cost.total_flops(slice_count)
+            && wall_ok
+        {
+            #[cfg(feature = "parallel")]
+            {
+                best_wall = wall_of(&cand_cost);
+            }
+            best_cost = cand_cost;
+            best_plan = Some(cand);
+        }
+    }
+
+    if best_cost.total_flops(slice_count) >= super::treesa::MIN_SLICED_TREESA_WORK {
+        let seed = best_plan.as_ref().unwrap_or(plan);
+        if let Some((cand, cand_cost)) =
+            super::treesa::polish_sliced_treesa(metas, seed, sliced, slice_count, cap)
+        {
+            #[cfg(feature = "parallel")]
+            let wall_ok = wall_of(&cand_cost) <= best_wall;
+            #[cfg(not(feature = "parallel"))]
+            let wall_ok = true;
+            if cand_cost.peak <= cap
+                && cand_cost.total_flops(slice_count) < best_cost.total_flops(slice_count)
+                && wall_ok
+            {
+                best_cost = cand_cost;
+                best_plan = Some(cand);
+            }
+        }
+    }
+
+    let cand = best_plan?;
+    Some((cand, best_cost.peak))
 }
 
 #[cfg(debug_assertions)]

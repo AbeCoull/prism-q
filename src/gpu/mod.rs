@@ -4,6 +4,7 @@
 //! Device statevectors are `2 * 2^n` interleaved (re, im) `f64` values, the layout of
 //! `num_complex::Complex64` and CUDA's `double2`, so neither side converts.
 
+pub(crate) mod batched;
 pub(crate) mod cublas;
 pub(crate) mod cusolver;
 pub(crate) mod device;
@@ -20,8 +21,7 @@ use num_complex::Complex64;
 
 use crate::error::Result;
 
-pub(crate) use self::device::GpuDevice;
-pub(crate) use self::memory::GpuBuffer;
+pub(crate) use self::{batched::GpuBatchedState, device::GpuDevice, memory::GpuBuffer};
 
 #[cfg(windows)]
 const LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR: u32 = 0x0000_0100;

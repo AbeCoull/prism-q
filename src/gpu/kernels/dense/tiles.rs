@@ -396,8 +396,35 @@ pub(crate) fn launch_apply_mixed_tile<'a: 'b, 'b>(
     launch_apply_mixed_tile_raw(ctx, buffer, n, qubits, ops, pinned_mask, pinned_val, 0, 1)
 }
 
+/// Batched `gridDim.y = batch_count` variant of [`launch_apply_mixed_tile`] applying the
+/// same mixed tile across `batch_count` contiguous `2^n`-amplitude states in one launch.
 #[allow(clippy::too_many_arguments)]
-pub(in crate::gpu::kernels::dense) fn launch_apply_mixed_tile_raw<'a: 'b, 'b>(
+pub(crate) fn launch_apply_mixed_tile_batched<'a: 'b, 'b>(
+    ctx: &GpuContext,
+    buffer: &mut cudarc::driver::CudaSlice<f64>,
+    n: usize,
+    qubits: u64,
+    ops: impl Iterator<Item = &'b TileOp<'a>>,
+    pinned_mask: u64,
+    pinned_val: u64,
+    batch_count: u32,
+) -> Result<()> {
+    let stride = 1u64 << n;
+    launch_apply_mixed_tile_raw(
+        ctx,
+        buffer,
+        n,
+        qubits,
+        ops,
+        pinned_mask,
+        pinned_val,
+        stride,
+        batch_count,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_apply_mixed_tile_raw<'a: 'b, 'b>(
     ctx: &GpuContext,
     buffer: &mut cudarc::driver::CudaSlice<f64>,
     n: usize,

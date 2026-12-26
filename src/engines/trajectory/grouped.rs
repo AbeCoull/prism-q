@@ -1,5 +1,11 @@
 //! Pauli pattern grouping, checkpointed statevector and GPU chunking, and replayed groups.
 
+#[cfg(feature = "gpu")]
+#[path = "grouped_gpu.rs"]
+mod gpu;
+#[cfg(feature = "gpu")]
+pub(crate) use gpu::run_gpu_statevector_groups;
+
 use std::collections::{BTreeMap, HashMap};
 
 use num_complex::Complex64;
@@ -7,8 +13,6 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
-#[cfg(feature = "gpu")]
-use smallvec::smallvec;
 
 use crate::backend::Backend;
 use crate::backend::statevector::StatevectorBackend;
@@ -16,8 +20,6 @@ use crate::circuit::noise::{NoiseModel, ReadoutError};
 use crate::circuit::{Circuit, Instruction};
 use crate::engines::shots::ShotsResult;
 use crate::error::Result;
-#[cfg(feature = "gpu")]
-use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
 
 use super::channels::draw_two_qubit_depolarizing;
@@ -35,8 +37,8 @@ use super::trajectories_split;
 /// event).
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct Insertion {
-    event: usize,
-    letters: [PauliOp; 2],
+    pub(super) event: usize,
+    pub(super) letters: [PauliOp; 2],
 }
 
 /// Every shot's Pauli error pattern, drawn up front and grouped so each distinct
@@ -715,7 +717,7 @@ pub(super) fn evolve_error_free(
 
 /// Instructions `span` of `circuit` as the fused plan a noiseless run of them
 /// takes on `backend`.
-fn fused_noiseless(
+pub(super) fn fused_noiseless(
     backend: &dyn Backend,
     circuit: &Circuit,
     span: std::ops::Range<usize>,
@@ -833,169 +835,6 @@ pub(super) fn balanced_chunks<T>(
         }
     }
     chunks
-}
-
-/// Run Pauli grouped noisy shots on a GPU statevector backend using a device
-/// checkpoint, tiled group evolution, and sorted sampling on the device.
-#[cfg(feature = "gpu")]
-pub(crate) fn run_gpu_statevector_groups(run: GpuGroupRun<'_>) -> Result<ShotsResult> {
-    let GpuGroupRun {
-        groups,
-        circuit,
-        noise,
-        seed,
-        context,
-        soft,
-        route,
-        limits,
-    } = run;
-    let mut backend = if soft {
-        StatevectorBackend::with_limits(seed, limits).with_gpu_auto(context.clone())
-    } else {
-        StatevectorBackend::with_limits(seed, limits).with_gpu(context.clone())
-    };
-    backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
-    if !backend.is_gpu_resident() {
-        return run_pauli_groups(groups, circuit, noise, seed, None, route, limits);
-    }
-
-    let meas_map = circuit.measurement_map();
-    let readout = written_readout(circuit, &noise.readout);
-    let has_readout = readout.iter().any(Option::is_some);
-    let checkpointed = context
-        .fits_statevector_with_scratch(circuit.num_qubits)
-        .unwrap_or(false);
-    let mut checkpoint = if checkpointed {
-        let mut cp = StatevectorBackend::with_limits(seed, limits).with_gpu(context);
-        cp.init(circuit.num_qubits, circuit.num_classical_bits)?;
-        Some(cp)
-    } else {
-        None
-    };
-
-    let mut order: Vec<usize> = (0..groups.num_groups()).collect();
-    order.sort_by_key(|&group| groups.starts[group]);
-
-    let mut at = 0usize;
-    let mut ordinal = 0usize;
-    let mut group_stream: Vec<Instruction> = Vec::new();
-    let mut runs = Vec::with_capacity(order.len());
-    let mut error_free_fused: Option<Circuit> = None;
-
-    for (idx_in_order, &group) in order.iter().enumerate() {
-        if groups.patterns[group].is_empty() {
-            if idx_in_order > 0 {
-                backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
-            }
-            let fused = error_free_fused
-                .get_or_insert_with(|| fused_noiseless(&backend, circuit, 0..groups.prefix));
-            backend.apply_instructions(&fused.instructions)?;
-        } else {
-            let (from, start_ord) = if let Some(cp) = checkpoint.as_mut() {
-                let start = groups.starts[group];
-                if start > at {
-                    let span = &circuit.instructions[at..start];
-                    if span.len() == 1 {
-                        cp.apply(&span[0])?;
-                    } else {
-                        cp.apply_instructions(span)?;
-                    }
-                    for events in &noise.after_gate[at..start] {
-                        ordinal += events.len();
-                    }
-                    at = start;
-                }
-                backend.copy_gpu_state_from(cp)?;
-                (start, ordinal)
-            } else {
-                if idx_in_order > 0 {
-                    backend.init(circuit.num_qubits, circuit.num_classical_bits)?;
-                }
-                (0, 0)
-            };
-
-            group_stream.clear();
-            let mut insertions = groups.patterns[group].iter().peekable();
-            let mut ord = start_ord;
-            for (instruction, events) in circuit.instructions[from..groups.prefix]
-                .iter()
-                .zip(&noise.after_gate[from..])
-            {
-                group_stream.push(instruction.clone());
-                for event in events {
-                    if let Some(insertion) = insertions.next_if(|ins| ins.event == ord) {
-                        for (&qubit, &letter) in event.qubits.iter().zip(&insertion.letters) {
-                            let gate = match letter {
-                                PauliOp::X => Gate::X,
-                                PauliOp::Y => Gate::Y,
-                                PauliOp::Z => Gate::Z,
-                                PauliOp::I => continue,
-                            };
-                            group_stream.push(Instruction::Gate {
-                                gate,
-                                targets: smallvec![qubit],
-                            });
-                        }
-                    }
-                    ord += 1;
-                }
-            }
-            if group_stream.len() == 1 {
-                backend.apply(&group_stream[0])?;
-            } else if !group_stream.is_empty() {
-                backend.apply_instructions(&group_stream)?;
-            }
-        }
-
-        let members = groups.members(group);
-        let records = if backend.walks_on_device(members.len()) {
-            let mut draws: Vec<(f64, usize)> = members
-                .iter()
-                .enumerate()
-                .map(|(k, &shot)| {
-                    let mut rng = ChaCha8Rng::seed_from_u64(crate::rng::mix_seed(seed, shot));
-                    (rand::RngExt::random::<f64>(&mut rng), k)
-                })
-                .collect();
-            draws.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
-            let sorted: Vec<f64> = draws.iter().map(|&(u, _)| u).collect();
-            match backend.sample_sorted_on_device(&sorted)? {
-                Some(indices) => {
-                    let mut outcomes = vec![0usize; members.len()];
-                    for (&(_, k), &idx) in draws.iter().zip(&indices) {
-                        outcomes[k] = idx as usize;
-                    }
-                    members
-                        .iter()
-                        .zip(&outcomes)
-                        .map(|(&shot, &basis)| {
-                            let mut bits = vec![false; circuit.num_classical_bits];
-                            for &(qubit, cbit) in &meas_map {
-                                bits[cbit] = (basis >> qubit) & 1 == 1;
-                            }
-                            if has_readout {
-                                let mut rng =
-                                    ChaCha8Rng::seed_from_u64(crate::rng::mix_seed(seed, shot));
-                                let _: f64 = rand::RngExt::random(&mut rng);
-                                apply_readout_errors(&mut bits, &readout, &mut rng);
-                            }
-                            bits
-                        })
-                        .collect()
-                }
-                None => {
-                    let probs = backend.probabilities()?;
-                    group_records(groups, group, circuit, &meas_map, &readout, seed, probs)
-                }
-            }
-        } else {
-            let probs = backend.probabilities()?;
-            group_records(groups, group, circuit, &meas_map, &readout, seed, probs)
-        };
-        runs.push((group, records, crate::backend::backend_metadata(&backend)));
-    }
-
-    collect_groups(groups, circuit, route, runs)
 }
 
 /// Run every shot of `groups`, one evolution per distinct error pattern, and

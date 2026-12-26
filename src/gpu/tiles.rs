@@ -1144,6 +1144,74 @@ impl<'a> Window<'a> {
         self.ops.clear();
         Ok(())
     }
+
+    /// Plan and launch every pushed op over `batch_count` contiguous device states of
+    /// `num_qubits` qubits each using `gridDim.y = batch_count` in `apply_mixed_tile_aux`.
+    ///
+    /// Returns `Ok(false)` without launching if any pushed op cannot run inside a mixed tile.
+    pub(crate) fn flush_batched(
+        &mut self,
+        ctx: &crate::gpu::GpuContext,
+        buffer: &mut crate::gpu::GpuBuffer<f64>,
+        num_qubits: usize,
+        batch_count: usize,
+    ) -> Result<bool> {
+        if self.ops.is_empty() {
+            return Ok(true);
+        }
+        if self.ops.iter().any(|op| op.coefs().is_none()) || num_qubits < 11 {
+            return Ok(false);
+        }
+        plan_with_ozaki(
+            &self.ops,
+            num_qubits,
+            &k::MIXED_TILE_GEOMETRY,
+            false,
+            &mut self.plan,
+        );
+        let batch_u32 =
+            u32::try_from(batch_count).map_err(|_| crate::error::PrismError::InvalidParameter {
+                message: format!("batch_count={batch_count} exceeds u32"),
+            })?;
+        for step in &self.plan.steps {
+            match step {
+                Step::Tile { qubits, ops } => {
+                    let tile_ops = self.plan.order[ops.clone()]
+                        .iter()
+                        .map(|&i| &self.ops[i as usize]);
+                    k::launch_apply_mixed_tile_batched(
+                        ctx,
+                        buffer.raw_mut(),
+                        num_qubits,
+                        *qubits,
+                        tile_ops,
+                        0,
+                        0,
+                        batch_u32,
+                    )?;
+                }
+                Step::Single(i) => {
+                    let op = &self.ops[*i as usize];
+                    let tile_mask = k::MIXED_TILE_GEOMETRY.anchor | op.masks().0;
+                    k::launch_apply_mixed_tile_batched(
+                        ctx,
+                        buffer.raw_mut(),
+                        num_qubits,
+                        tile_mask,
+                        std::iter::once(op),
+                        0,
+                        0,
+                        batch_u32,
+                    )?;
+                }
+                Step::Ozaki5q { .. } | Step::Ozaki6q { .. } => {
+                    unreachable!("batched planner disables Ozaki steps")
+                }
+            }
+        }
+        self.ops.clear();
+        Ok(true)
+    }
 }
 
 fn launch_single(

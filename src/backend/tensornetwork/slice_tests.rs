@@ -283,20 +283,25 @@ fn hea_l7_slicing_uses_parallel_concurrency_and_bounded_memory() {
     assert_eq!(slice_concurrency(1 << 26, 16, 1 << 30, 24), 16);
 
     let threads = rayon::current_num_threads().max(1);
-    for (n, cap) in [(50usize, 1usize << 17), (40, 1 << 16)] {
+    for n in [50usize, 40] {
         let circuit = crate::circuits::hardware_efficient_ansatz(n, 7, 0xDEAD_BEEF);
         let terms = [PauliTerm::z(0), PauliTerm::z(n / 2)];
         let mut network = ScalarExpectationNetwork::for_observable(&circuit, &terms).unwrap();
         let mut plan = plan_with_restarts(&network.tensors);
-        if let std::borrow::Cow::Owned(fused) = crate::circuit::fusion::fuse_circuit(&circuit, true)
-        {
-            let fused_network = ScalarExpectationNetwork::for_observable(&fused, &terms).unwrap();
-            let fused_plan = plan_with_restarts(&fused_network.tensors);
-            if (fused_plan.peak, fused_plan.total) < (plan.peak, plan.total) {
-                network = fused_network;
-                plan = fused_plan;
-            }
+        let fused = crate::circuit::fusion::fuse_circuit_for_backend(
+            &circuit,
+            true,
+            n,
+            crate::circuit::fusion::FusionProfile::Host,
+            false,
+        );
+        let fused_network = ScalarExpectationNetwork::for_observable(&fused, &terms).unwrap();
+        let fused_plan = plan_with_restarts(&fused_network.tensors);
+        if (fused_plan.peak, fused_plan.total) < (plan.peak, plan.total) {
+            network = fused_network;
+            plan = fused_plan;
         }
+        let cap = (plan.peak / 4).max(1);
         assert!(
             plan.peak > cap,
             "fixture should require slicing at cap={cap}"

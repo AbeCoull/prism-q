@@ -118,6 +118,7 @@ mod reconf;
 mod slice;
 mod tci;
 mod tensor;
+mod treesa;
 
 use tensor::Tensor;
 

@@ -40,6 +40,26 @@ impl<'c> Simulate<'c, Seeded> {
                 .expectation_values_reported(observables);
         }
         validate_observables(observables, self.circuit.num_qubits)?;
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            let mut mapped = Vec::with_capacity(observables.len());
+            let mut signs = Vec::with_capacity(observables.len());
+            for obs in observables {
+                let (m, s) =
+                    crate::backend::real_statevector::conjugate_pauli_by_s_gauge(obs, mask);
+                mapped.push(m);
+                signs.push(s);
+            }
+            let mut res = self
+                .over(&conj)
+                .seed(self.seed_value())
+                .expectation_values_reported(&mapped)?;
+            for (val, sign) in res.values.iter_mut().zip(signs) {
+                *val *= sign;
+            }
+            return Ok(res);
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);
@@ -371,6 +391,20 @@ impl<'c> Simulate<'c, Seeded> {
         observable: &PauliObservable,
     ) -> Result<ObservableExpectation> {
         validate_weighted_observable(observable.terms(), self.circuit.num_qubits)?;
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            let mapped_terms = observable.terms().iter().map(|(coeff, factors)| {
+                let (m, sign) =
+                    crate::backend::real_statevector::conjugate_pauli_by_s_gauge(factors, mask);
+                (*coeff * sign, m)
+            });
+            let mapped_obs = PauliObservable::from_terms(mapped_terms)?;
+            return self
+                .over(&conj)
+                .seed(self.seed_value())
+                .observable_expectation_ref(&mapped_obs);
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);

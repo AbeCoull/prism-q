@@ -23,6 +23,7 @@ mod batches;
 #[cfg(feature = "gpu")]
 mod gpu_scaffold;
 mod parallel;
+mod pinned;
 
 #[test]
 fn test_x_gate() {
@@ -802,9 +803,8 @@ fn test_batch_phase_lut_multi_group() {
 
     let mut b = StatevectorBackend::new(42);
     b.init(n, 0).unwrap();
-    for i in 0..(1usize << n) {
-        b.state[i] = Complex64::new(1.0 / (1usize << n) as f64, 0.0);
-    }
+    let amp = Complex64::new(1.0 / (1usize << n) as f64, 0.0);
+    b.state_vector_mut().fill(amp);
     let original: Vec<Complex64> = b.state.clone();
 
     b.apply_batch_phase(control, &phases);
@@ -845,9 +845,10 @@ fn test_batch_phase_lut_large_k() {
 
     let mut b = StatevectorBackend::new(42);
     b.init(n, 0).unwrap();
-    b.state[0] = Complex64::new(0.0, 0.0);
     let all_ones = (1usize << n) - 1;
-    b.state[all_ones] = Complex64::new(1.0, 0.0);
+    let sv = b.state_vector_mut();
+    sv[0] = Complex64::new(0.0, 0.0);
+    sv[all_ones] = Complex64::new(1.0, 0.0);
 
     b.apply_batch_phase(control, &phases);
 

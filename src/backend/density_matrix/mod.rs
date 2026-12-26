@@ -994,7 +994,7 @@ impl Backend for DensityMatrixBackend {
         self.check_capacity(num_qubits)?;
         self.num_qubits = num_qubits;
         self.classical_bits = vec![false; num_classical_bits];
-        self.sv.init(2 * num_qubits, 0)
+        self.sv.init_unpinned(2 * num_qubits, 0)
     }
 
     /// The buffer becomes `rho` itself: moved in on the host, uploaded in one

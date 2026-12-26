@@ -201,7 +201,7 @@ impl DistributedStatevectorBackend {
         if self.gpu_context.is_some() && self.context.rank() != 0 {
             return self.inner.init_gpu_zeros(local_qubits, num_classical_bits);
         }
-        self.inner.init(local_qubits, num_classical_bits)?;
+        self.inner.init_unpinned(local_qubits, num_classical_bits)?;
         if self.context.rank() != 0
             && let Some(amp) = self.inner.state.get_mut(0)
         {

@@ -1057,9 +1057,22 @@ impl<'a> Window<'a> {
     }
 
     /// Plan and launch every pushed op, sending each [`TileOp::Gate`] to `dispatch`.
+    #[allow(dead_code)]
     pub(crate) fn flush(
         &mut self,
         state: &mut GpuState,
+        dispatch: impl FnMut(&mut GpuState, &Gate, &[usize]) -> Result<()>,
+    ) -> Result<()> {
+        let (mut mask, mut val) = (0u64, 0u64);
+        self.flush_pinned(state, &mut mask, &mut val, dispatch)
+    }
+
+    /// Plan and launch every pushed op, tracking and exploiting pinned qubits on tile steps.
+    pub(crate) fn flush_pinned(
+        &mut self,
+        state: &mut GpuState,
+        pinned_mask: &mut u64,
+        pinned_val: &mut u64,
         mut dispatch: impl FnMut(&mut GpuState, &Gate, &[usize]) -> Result<()>,
     ) -> Result<()> {
         if self.ops.is_empty() {
@@ -1075,30 +1088,57 @@ impl<'a> Window<'a> {
             use_ozaki,
             &mut self.plan,
         );
+        let unpin = |mask: &mut u64, val: &mut u64, moved: u64| {
+            *mask &= !moved;
+            *val &= *mask;
+        };
         for step in &self.plan.steps {
             match step {
                 Step::Tile { qubits, ops } => {
+                    let step_moved = self.plan.order[ops.clone()]
+                        .iter()
+                        .fold(0u64, |acc, &i| acc | self.ops[i as usize].masks().1);
+                    unpin(pinned_mask, pinned_val, step_moved);
                     let tile_ops = self.plan.order[ops.clone()]
                         .iter()
                         .map(|&i| &self.ops[i as usize]);
-                    k::launch_apply_mixed_tile(&ctx, state, *qubits, tile_ops)?;
+                    k::launch_apply_mixed_tile(
+                        &ctx,
+                        state,
+                        *qubits,
+                        tile_ops,
+                        *pinned_mask,
+                        *pinned_val,
+                    )?;
                 }
                 Step::Ozaki5q { qubits, ops } => {
+                    let step_moved = self.plan.order[ops.clone()]
+                        .iter()
+                        .fold(0u64, |acc, &i| acc | self.ops[i as usize].masks().1);
+                    unpin(pinned_mask, pinned_val, step_moved);
                     let tile_ops = self.plan.order[ops.clone()]
                         .iter()
                         .map(|&i| &self.ops[i as usize]);
                     k::launch_apply_ozaki_5q(&ctx, state, *qubits, tile_ops)?;
                 }
                 Step::Ozaki6q { qubits, ops } => {
+                    let step_moved = self.plan.order[ops.clone()]
+                        .iter()
+                        .fold(0u64, |acc, &i| acc | self.ops[i as usize].masks().1);
+                    unpin(pinned_mask, pinned_val, step_moved);
                     let tile_ops = self.plan.order[ops.clone()]
                         .iter()
                         .map(|&i| &self.ops[i as usize]);
                     k::launch_apply_ozaki_6q(&ctx, state, *qubits, tile_ops)?;
                 }
-                Step::Single(i) => match self.ops[*i as usize] {
-                    TileOp::Gate { gate, targets } => dispatch(state, gate, targets)?,
-                    op => launch_single(&ctx, state, &op)?,
-                },
+                Step::Single(i) => {
+                    let op = &self.ops[*i as usize];
+                    unpin(pinned_mask, pinned_val, op.masks().1);
+                    match *op {
+                        TileOp::Gate { gate, targets } => dispatch(state, gate, targets)?,
+                        op => launch_single(&ctx, state, &op)?,
+                    }
+                }
             }
         }
         self.ops.clear();

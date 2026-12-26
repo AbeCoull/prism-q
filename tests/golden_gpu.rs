@@ -6354,3 +6354,15 @@ fn gpu_ozaki_6q_qv20_matches_cpu() {
     let qv = prism_q::circuits::quantum_volume_circuit(20, 4, 42);
     f.compare_eps(20, &qv.instructions, 1e-9);
 }
+
+#[test]
+fn gpu_pinned_subspace_matches_cpu() {
+    let Some(f) = Fixture::try_new() else { return };
+    for circuit in [
+        prism_q::circuits::hardware_efficient_ansatz(16, 4, 42),
+        prism_q::circuits::random_circuit(16, 8, 42),
+        prism_q::circuits::qaoa_circuit(16, 3, 42),
+    ] {
+        f.compare_eps(16, &circuit.instructions, 1e-10);
+    }
+}

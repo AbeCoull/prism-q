@@ -133,7 +133,11 @@ const DIAG_BATCH_META_LEN: usize =
 /// CUDA C source template. [`kernel_source`] fills its `{{NAME}}` placeholders so the
 /// kernel's compile-time constants track the shared constants in
 /// [`crate::gates::batch_tables`].
-const KERNEL_SOURCE_TEMPLATE: &str = include_str!("../dense.cu");
+const KERNEL_SOURCE_TEMPLATE: &str = concat!(
+    include_str!("../dense.cu"),
+    "\n",
+    include_str!("../mixed_tile.cu")
+);
 
 /// Substitute the host constants into [`KERNEL_SOURCE_TEMPLATE`]. A new placeholder in
 /// the template needs a matching `.replace` here.

@@ -158,13 +158,15 @@ unsafe fn apply_mixed_subcube(
     state: *mut Complex64,
     plan: &SubcubePlan,
     rest: &[usize],
+    active_rest: &[usize],
+    fixed_base: usize,
     outer: usize,
     ops: &[Prepared],
 ) {
-    let base = rest
+    let base = active_rest
         .iter()
         .enumerate()
-        .fold(0, |base, (j, &q)| base | ((outer >> j & 1) << q));
+        .fold(fixed_base, |base, (j, &q)| base | ((outer >> j & 1) << q));
     if ops.iter().all(|op| op.is_noop_for(base)) {
         return;
     }
@@ -252,6 +254,17 @@ impl StatevectorBackend {
         actions: &[Action],
         indices: &[usize],
     ) {
+        let stage_moved = indices.iter().fold(0u64, |mask, &i| {
+            mask | match actions[i] {
+                Action::One(q, _) => 1u64 << q,
+                Action::Two(a, b, _) => (1u64 << a) | (1u64 << b),
+                Action::Pauli(x, _, _) => x as u64,
+                Action::Cx(_, b) => 1u64 << b,
+                Action::Swap(a, b) => (1u64 << a) | (1u64 << b),
+                _ => 0,
+            }
+        });
+        self.pinned.unpin(stage_moved);
         if indices
             .iter()
             .all(|&i| matches!(actions[i], Action::Two(..)))
@@ -395,6 +408,7 @@ impl StatevectorBackend {
             });
             cursor += 1;
         }
+        let pinned = self.pinned;
         #[cfg(test)]
         crate::backend::statevector::sweeps::tick();
         if plan.high.is_empty() {
@@ -404,22 +418,37 @@ impl StatevectorBackend {
                 self.state
                     .par_chunks_mut(len)
                     .enumerate()
-                    .for_each(|(i, tile)| apply_ops(tile, i * len, bits, &rest, &prepared));
+                    .for_each(|(i, tile)| {
+                        if pinned.matches_flat_tile(i * len, bits) {
+                            apply_ops(tile, i * len, bits, &rest, &prepared);
+                        }
+                    });
                 return;
             }
             for (i, tile) in self.state.chunks_mut(len).enumerate() {
-                apply_ops(tile, i * len, bits, &rest, &prepared);
+                if pinned.matches_flat_tile(i * len, bits) {
+                    apply_ops(tile, i * len, bits, &rest, &prepared);
+                }
             }
             return;
         }
-        let count = 1usize << (self.num_qubits - plan.tile_bits);
+        let (active_rest, fixed_base) = pinned.filter_rest(&rest);
+        let count = 1usize << active_rest.len();
         #[cfg(feature = "parallel")]
         if self.num_qubits >= crate::backend::kernel_parallel_qubits() {
             let ptr = SendPtr(self.state.as_mut_ptr());
             (0..count).into_par_iter().for_each(|outer| {
                 // SAFETY: each outer index owns a disjoint subcube of the initialized state.
                 unsafe {
-                    apply_mixed_subcube(ptr.as_complex_ptr(), &plan, &rest, outer, &prepared);
+                    apply_mixed_subcube(
+                        ptr.as_complex_ptr(),
+                        &plan,
+                        &rest,
+                        &active_rest,
+                        fixed_base,
+                        outer,
+                        &prepared,
+                    );
                 }
             });
             return;
@@ -427,7 +456,15 @@ impl StatevectorBackend {
         for outer in 0..count {
             // SAFETY: each outer index owns a disjoint subcube of the initialized state.
             unsafe {
-                apply_mixed_subcube(self.state.as_mut_ptr(), &plan, &rest, outer, &prepared);
+                apply_mixed_subcube(
+                    self.state.as_mut_ptr(),
+                    &plan,
+                    &rest,
+                    &active_rest,
+                    fixed_base,
+                    outer,
+                    &prepared,
+                );
             }
         }
     }

@@ -746,7 +746,8 @@ impl StatevectorBackend {
             #[cfg(test)]
             crate::backend::statevector::sweeps::tick();
             let rest = plan.rest(self.num_qubits);
-            let subcubes = 1usize << (self.num_qubits - plan.tile_bits);
+            let (active_rest, fixed_base) = self.pinned.filter_rest(&rest);
+            let subcubes = 1usize << active_rest.len();
             #[cfg(feature = "parallel")]
             if self.num_qubits >= kernel_parallel_qubits() {
                 let ptr = SendPtr(self.state.as_mut_ptr());
@@ -755,7 +756,14 @@ impl StatevectorBackend {
                     // `outer` values address disjoint subcubes, so no two tasks
                     // touch the same amplitude.
                     unsafe {
-                        apply_pauli_rot_subcube(ptr.as_complex_ptr(), &plan, &rest, outer, &tiled)
+                        apply_pauli_rot_subcube(
+                            ptr.as_complex_ptr(),
+                            &plan,
+                            &active_rest,
+                            fixed_base,
+                            outer,
+                            &tiled,
+                        )
                     };
                 });
                 return;
@@ -764,7 +772,9 @@ impl StatevectorBackend {
             for outer in 0..subcubes {
                 // SAFETY: `state` holds 2^num_qubits amplitudes and each `outer`
                 // addresses its own subcube, applied one at a time here.
-                unsafe { apply_pauli_rot_subcube(state, &plan, &rest, outer, &tiled) };
+                unsafe {
+                    apply_pauli_rot_subcube(state, &plan, &active_rest, fixed_base, outer, &tiled)
+                };
             }
             return;
         }
@@ -782,6 +792,7 @@ impl StatevectorBackend {
             .collect();
         let tile_len = 1usize << tile_bits;
 
+        let pinned = self.pinned;
         #[cfg(test)]
         crate::backend::statevector::sweeps::tick();
         #[cfg(feature = "parallel")]
@@ -791,6 +802,9 @@ impl StatevectorBackend {
                 .with_min_len(chunk_min_len(tile_len))
                 .enumerate()
                 .for_each(|(k, tile)| {
+                    if !pinned.matches_flat_tile(k * tile_len, tile_bits) {
+                        return;
+                    }
                     for rotation in &tiled {
                         rotation.apply(tile, k * tile_len);
                     }
@@ -799,6 +813,9 @@ impl StatevectorBackend {
         }
 
         for (k, tile) in self.state.chunks_mut(tile_len).enumerate() {
+            if !pinned.matches_flat_tile(k * tile_len, tile_bits) {
+                continue;
+            }
             for rotation in &tiled {
                 rotation.apply(tile, k * tile_len);
             }

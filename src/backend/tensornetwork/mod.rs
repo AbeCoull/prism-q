@@ -110,6 +110,7 @@ use rayon::prelude::*;
 mod backend_impl;
 pub(crate) mod expectation;
 mod frontier;
+mod fuse;
 mod hypercut;
 mod ops;
 mod plan;

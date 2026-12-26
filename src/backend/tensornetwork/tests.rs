@@ -2462,3 +2462,483 @@ fn memory_removed_greedy_reduces_high_depth_peak_and_matches_sv() {
     assert_eq!(HYPERCUT_CALLS.with(|calls| calls.get()), 1);
     assert_eq!(RESTART_CALLS.with(|calls| calls.get()), 0);
 }
+
+#[test]
+fn compact_tensors_rules_match_statevector_across_circuit_families() {
+    use super::fuse::compact_tensors;
+    use super::slice::replay_plan;
+
+    // 1. Random, brickwork, and CZ-chain circuits: Stage A and Stage B both
+    //    reduce tensor count, stay idempotent, and match StatevectorBackend.
+    let mut same_pair = Circuit::new(4, 0);
+    same_pair.add_gate(Gate::Ry(0.3), &[0]);
+    same_pair.add_gate(Gate::Rz(0.7), &[0]);
+    same_pair.add_gate(Gate::H, &[1]);
+    same_pair.add_gate(Gate::Cx, &[0, 1]);
+    same_pair.add_gate(Gate::Rx(0.4), &[0]);
+    same_pair.add_gate(Gate::Ry(0.5), &[1]);
+    same_pair.add_gate(Gate::Cx, &[1, 0]);
+    same_pair.add_gate(Gate::Cz, &[2, 3]);
+    same_pair.add_gate(Gate::T, &[2]);
+    same_pair.add_gate(Gate::Rzz(0.6), &[3, 2]);
+    same_pair.add_gate(Gate::Cx, &[1, 2]);
+    same_pair.add_gate(Gate::Rz(0.2), &[3]);
+
+    let cases = [
+        ("same_pair_r1_r2_r3_r4", same_pair),
+        ("random_6q_d8", crate::circuits::random_circuit(6, 8, 42)),
+        (
+            "brickwork_6q_d6",
+            crate::circuits::brickwork_circuit(6, 6, 42),
+        ),
+        (
+            "cz_chain_6q_d5",
+            crate::circuits::cz_chain_circuit(6, 5, 42),
+        ),
+    ];
+
+    for (label, circuit) in &cases {
+        let mut sv = StatevectorBackend::new(42);
+        sv.init(circuit.num_qubits, 0).unwrap();
+        sv.apply_instructions(&circuit.instructions).unwrap();
+        let sv_probs = sv.probabilities().unwrap();
+        let sv_rdm = sv.reduced_density_matrix_1q(0).unwrap();
+
+        let tn = loaded_backend(circuit);
+        let raw_len = tn.tensors.len();
+
+        for preserve_diagonal in [true, false] {
+            let mut compacted = tn.tensors.clone();
+            assert!(
+                compact_tensors(&mut compacted, preserve_diagonal).changed,
+                "{label} preserve_diagonal={preserve_diagonal} should compact"
+            );
+            assert!(
+                compacted.len() < raw_len,
+                "{label} preserve_diagonal={preserve_diagonal}: {} vs {raw_len}",
+                compacted.len()
+            );
+            assert!(
+                !compact_tensors(&mut compacted, preserve_diagonal).changed,
+                "{label} preserve_diagonal={preserve_diagonal} should be idempotent"
+            );
+            let plan = plan_with_restarts(&compacted);
+            let contracted = replay_plan(&mut compacted, &plan);
+            let target_order: Vec<LegId> = tn.output_legs.iter().rev().copied().collect();
+            let perm: SmallVec<[usize; 6]> = target_order
+                .iter()
+                .map(|t| contracted.legs.iter().position(|l| l == t).unwrap())
+                .collect();
+            let ordered = super::tensor::transpose(&contracted, &perm);
+            for (i, (amp, &want_p)) in ordered.data.iter().zip(&sv_probs).enumerate() {
+                assert!(
+                    (amp.norm_sqr() - want_p).abs() < 1e-10,
+                    "{label} preserve_diagonal={preserve_diagonal} idx={i}: {} vs {want_p}",
+                    amp.norm_sqr()
+                );
+            }
+        }
+
+        let tn_probs = tn.probabilities().unwrap();
+        for (i, (&got, &want)) in tn_probs.iter().zip(&sv_probs).enumerate() {
+            assert!(
+                (got - want).abs() < 1e-10,
+                "{label} probs[{i}]: {got} vs {want}"
+            );
+        }
+        let tn_rdm = tn.reduced_density_matrix_1q(0).unwrap();
+        for r in 0..2 {
+            for c in 0..2 {
+                assert!(
+                    (tn_rdm[r][c] - sv_rdm[r][c]).norm() < 1e-10,
+                    "{label} rdm[{r}][{c}]: {} vs {}",
+                    tn_rdm[r][c],
+                    sv_rdm[r][c]
+                );
+            }
+        }
+    }
+
+    // 2. Mid-circuit measurement and reset: compaction stays exact across
+    //    non-unitary collapses and matches StatevectorBackend for the same seed.
+    let mut mid = Circuit::new(4, 2);
+    mid.add_gate(Gate::H, &[0]);
+    mid.add_gate(Gate::Ry(0.4), &[1]);
+    mid.add_gate(Gate::Cz, &[0, 1]);
+    mid.add_gate(Gate::Rx(0.7), &[1]);
+    mid.add_gate(Gate::Cx, &[1, 2]);
+    mid.add_measure(1, 0);
+    mid.add_reset(0);
+    mid.add_gate(Gate::H, &[0]);
+    mid.add_gate(Gate::Rz(0.5), &[2]);
+    mid.add_gate(Gate::Cz, &[0, 3]);
+    mid.add_gate(Gate::Ry(0.9), &[3]);
+    mid.add_measure(2, 1);
+
+    for seed in [42u64, 7, 13] {
+        let mut sv = StatevectorBackend::new(seed);
+        sv.init(4, 2).unwrap();
+        let mut tn = TensorNetworkBackend::new(seed);
+        tn.init(4, 2).unwrap();
+        for inst in &mid.instructions {
+            sv.apply(inst).unwrap();
+            tn.apply(inst).unwrap();
+        }
+        assert_eq!(tn.classical_results(), sv.classical_results());
+        let sv_probs = sv.probabilities().unwrap();
+        let tn_probs = tn.probabilities().unwrap();
+        for (i, (&got, &want)) in tn_probs.iter().zip(&sv_probs).enumerate() {
+            assert!(
+                (got - want).abs() < 1e-10,
+                "seed={seed} probs[{i}]: {got} vs {want}"
+            );
+        }
+        let sv_rdm = sv.reduced_density_matrix_1q(3).unwrap();
+        let tn_rdm = tn.reduced_density_matrix_1q(3).unwrap();
+        for r in 0..2 {
+            for c in 0..2 {
+                assert!(
+                    (tn_rdm[r][c] - sv_rdm[r][c]).norm() < 1e-10,
+                    "seed={seed} rdm[{r}][{c}]"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn compact_tensors_preserve_diagonal_guards_cz_rzz_while_absorbing_diag_and_cx() {
+    use super::fuse::compact_tensors;
+    use super::plan::is_diagonal_rank4;
+
+    let mut c = Circuit::new(4, 0);
+    // Start with an entangler so initial |0> kets do not absorb the test 1q gates.
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::Cx, &[0, 1]);
+    c.add_gate(Gate::Ry(0.3), &[0]);
+    c.add_gate(Gate::Rz(0.5), &[1]);
+    // Diagonal rank-4 gates with diagonal (Rz/T) and non-diagonal (H/Rx/Ry) neighbors.
+    c.add_gate(Gate::Cz, &[1, 2]);
+    c.add_gate(Gate::T, &[1]);
+    c.add_gate(Gate::H, &[2]);
+    c.add_gate(Gate::Rzz(0.4), &[2, 3]);
+    c.add_gate(Gate::Rz(0.2), &[3]);
+    c.add_gate(Gate::Rx(0.6), &[2]);
+    // Non-diagonal CX absorbs adjacent non-diagonal 1q gates even in Stage A.
+    c.add_gate(Gate::Cx, &[2, 3]);
+    c.add_gate(Gate::Ry(0.8), &[3]);
+
+    let tn = loaded_backend(&c);
+    let mut stage_a = tn.tensors.clone();
+    let res_a = compact_tensors(&mut stage_a, true);
+    assert!(res_a.changed);
+
+    // Both CZ and Rzz stay diagonal rank-4 in Stage A.
+    let diag_count_a = stage_a.iter().filter(|t| is_diagonal_rank4(t)).count();
+    assert_eq!(diag_count_a, 2);
+    // Non-diagonal H/Rx between CZ/Rzz stay adjacent, so Stage B has work to do.
+    assert!(res_a.has_stage_b_work);
+    // T on q1 absorbed into CZ (no extra rank-2 left on q1's output).
+    assert!(stage_a.len() < tn.tensors.len());
+
+    let mut stage_b = stage_a.clone();
+    let res_b = compact_tensors(&mut stage_b, false);
+    assert!(res_b.changed);
+    assert!(stage_b.len() < stage_a.len());
+    assert!(!res_b.has_stage_b_work);
+
+    // Pure CX circuit (HEA) has no diagonal rank-4 tensors, so Stage B is a no-op.
+    let hea = crate::circuits::hardware_efficient_ansatz(6, 3, 42);
+    let hea_tn = loaded_backend(&hea);
+    let mut hea_stage_a = hea_tn.tensors.clone();
+    let hea_res_a = compact_tensors(&mut hea_stage_a, true);
+    assert!(hea_res_a.changed);
+    assert!(!hea_res_a.has_stage_b_work);
+    assert!(!compact_tensors(&mut hea_stage_a, false).changed);
+}
+
+#[test]
+fn rdm_brick_14q_d40_matches_statevector_without_hypercut() {
+    use super::plan::HYPERCUT_CALLS;
+
+    let circuit = crate::circuits::brickwork_circuit(14, 40, 0xDEAD_BEEF);
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(14, 0).unwrap();
+    sv.apply_instructions(&circuit.instructions).unwrap();
+    let want = sv.reduced_density_matrix_1q(7).unwrap();
+
+    let tn = loaded_backend(&circuit);
+    HYPERCUT_CALLS.with(|calls| calls.set(0));
+    let got = tn.reduced_density_matrix_1q(7).unwrap();
+    let hypercut_calls = HYPERCUT_CALLS.with(|calls| calls.get());
+
+    assert_eq!(
+        hypercut_calls, 0,
+        "Stage B fusion should keep brick_14q_d40 RDM under HyperCut threshold"
+    );
+    for r in 0..2 {
+        for c in 0..2 {
+            assert!(
+                (got[r][c] - want[r][c]).norm() < 1e-10,
+                "rdm[{r}][{c}]: {} vs {}",
+                got[r][c],
+                want[r][c]
+            );
+        }
+    }
+}
+
+#[test]
+fn compact_tensors_direct_r3_all_axes_and_r4_branches_match_contract() {
+    use super::fuse::compact_tensors;
+    use super::tensor::{contract, transpose};
+
+    let t_data: Vec<Complex64> = (0..16)
+        .map(|i| Complex64::new(0.13 * (i as f64 + 1.0), -0.07 * ((i * 3 % 11) as f64 + 0.5)))
+        .collect();
+    let m_data: Vec<Complex64> = (0..4)
+        .map(|i| Complex64::new(0.29 * (i as f64 + 1.0), 0.17 * ((i * 5 % 7) as f64 - 2.0)))
+        .collect();
+    let b_data: Vec<Complex64> = (0..16)
+        .map(|i| Complex64::new(-0.11 * ((i * 7 % 13) as f64 + 1.0), 0.19 * (i as f64 + 0.3)))
+        .collect();
+
+    let assert_tensor_eq = |got: &Tensor, want: &Tensor, label: &str| {
+        assert_eq!(got.rank(), want.rank(), "{label}: rank mismatch");
+        let perm: SmallVec<[usize; 6]> = got
+            .legs
+            .iter()
+            .map(|leg| {
+                want.legs
+                    .iter()
+                    .position(|l| l == leg)
+                    .expect("compacted legs match reference legs")
+            })
+            .collect();
+        let aligned = transpose(want, &perm);
+        assert_eq!(got.shape, aligned.shape, "{label}: shape mismatch");
+        for (idx, (g, w)) in got.data.iter().zip(&aligned.data).enumerate() {
+            assert!(
+                (g - w).norm() < 1e-12,
+                "{label} idx={idx}: got={g} want={w}"
+            );
+        }
+    };
+
+    // R3 across every rank-4 axis st in 0..4 and every rank-2 axis sm in 0..2.
+    for st in 0..4 {
+        for sm in 0..2 {
+            let mut t_legs: SmallVec<[LegId; 6]> = smallvec::smallvec![10, 11, 12, 13];
+            t_legs[st] = 0;
+            let m_legs: SmallVec<[LegId; 6]> = if sm == 0 {
+                smallvec::smallvec![0, 20]
+            } else {
+                smallvec::smallvec![20, 0]
+            };
+            let t = Tensor {
+                data: t_data.clone(),
+                shape: smallvec::smallvec![2, 2, 2, 2],
+                legs: t_legs,
+            };
+            let m = Tensor {
+                data: m_data.clone(),
+                shape: smallvec::smallvec![2, 2],
+                legs: m_legs,
+            };
+            let want = contract(&t, &m);
+            let mut net = vec![t, m];
+            assert!(compact_tensors(&mut net, false).changed);
+            assert_eq!(net.len(), 1);
+            assert_tensor_eq(&net[0], &want, &format!("R3 st={st} sm={sm}"));
+        }
+    }
+
+    // R4 covering both sb0 ^ 2 != sb1 (normal & reversed qubit order) and sb0 ^ 2 == sb1.
+    let r4_cases: [(&str, [LegId; 4], [LegId; 4]); 3] = [
+        ("r4_normal", [0, 1, 10, 11], [20, 21, 0, 1]),
+        ("r4_reversed", [0, 1, 10, 11], [21, 20, 1, 0]),
+        ("r4_same_xor2_pair", [0, 10, 1, 11], [0, 20, 1, 21]),
+    ];
+    for (label, a_legs, b_legs) in r4_cases {
+        let a = Tensor {
+            data: t_data.clone(),
+            shape: smallvec::smallvec![2, 2, 2, 2],
+            legs: SmallVec::from_slice(&a_legs),
+        };
+        let b = Tensor {
+            data: b_data.clone(),
+            shape: smallvec::smallvec![2, 2, 2, 2],
+            legs: SmallVec::from_slice(&b_legs),
+        };
+        let want = contract(&a, &b);
+        let mut net = vec![a, b];
+        assert!(compact_tensors(&mut net, false).changed);
+        assert_eq!(net.len(), 1);
+        assert_tensor_eq(&net[0], &want, label);
+    }
+}
+
+#[test]
+fn compact_tensors_skips_degenerate_and_unsupported_topologies() {
+    use super::fuse::compact_tensors;
+
+    let one = Complex64::new(1.0, 0.0);
+    let r2 = |legs: [LegId; 2]| Tensor {
+        data: vec![
+            one,
+            Complex64::new(0.5, 0.0),
+            Complex64::new(-0.2, 0.1),
+            one,
+        ],
+        shape: smallvec::smallvec![2, 2],
+        legs: SmallVec::from_slice(&legs),
+    };
+    let r4 = |legs: [LegId; 4]| Tensor {
+        data: vec![one; 16],
+        shape: smallvec::smallvec![2, 2, 2, 2],
+        legs: SmallVec::from_slice(&legs),
+    };
+
+    // Empty and single scalar networks.
+    let mut empty: Vec<Tensor> = Vec::new();
+    let res = compact_tensors(&mut empty, true);
+    assert!(!res.changed && !res.has_stage_b_work);
+
+    let mut scalar = vec![Tensor {
+        data: vec![one],
+        shape: smallvec::smallvec![1],
+        legs: SmallVec::new(),
+    }];
+    let res = compact_tensors(&mut scalar, false);
+    assert!(!res.changed && !res.has_stage_b_work);
+
+    // Self-loop on rank-2.
+    let mut self_loop = vec![r2([0, 0]), r2([1, 2])];
+    assert!(!compact_tensors(&mut self_loop, false).changed);
+    assert_eq!(self_loop.len(), 2);
+
+    // R1 with 2 shared legs (closed loop).
+    let mut r1_two_shared = vec![r2([0, 1]), r2([0, 1])];
+    assert!(!compact_tensors(&mut r1_two_shared, false).changed);
+    assert_eq!(r1_two_shared.len(), 2);
+
+    // R3 with 2 shared legs between rank-2 and rank-4.
+    let mut r3_two_shared = vec![r2([0, 1]), r4([0, 1, 2, 3])];
+    assert!(!compact_tensors(&mut r3_two_shared, false).changed);
+    assert_eq!(r3_two_shared.len(), 2);
+
+    // R4 with 3 shared legs between two rank-4 tensors.
+    let mut r4_three_shared = vec![r4([0, 1, 2, 3]), r4([0, 1, 2, 4])];
+    assert!(!compact_tensors(&mut r4_three_shared, false).changed);
+    assert_eq!(r4_three_shared.len(), 2);
+
+    // Degree-3 hyperedge on leg 0.
+    let mut hyperedge = vec![r2([0, 1]), r2([0, 2]), r2([0, 3])];
+    assert!(!compact_tensors(&mut hyperedge, false).changed);
+    assert_eq!(hyperedge.len(), 3);
+}
+
+#[test]
+fn diagonal_split_preserved_on_qaoa_and_cz_grid_queries() {
+    use super::fuse::plan_compacted_doubled;
+    use rand::{RngExt, SeedableRng};
+    use rand_chacha::ChaCha8Rng;
+
+    // 1. 12q QAOA p=3: RDM and Pauli expectations match StatevectorBackend.
+    let n = 12usize;
+    let mut rng = ChaCha8Rng::seed_from_u64(0xDEAD_BEEF);
+    let mut edges = Vec::new();
+    for i in 0..n {
+        edges.push((i, (i + 1) % n));
+    }
+    let mut perm: Vec<usize> = (0..n).collect();
+    for i in (1..n).rev() {
+        let j = rng.random_range(0..=i);
+        perm.swap(i, j);
+    }
+    for &[a, b] in perm.as_chunks::<2>().0 {
+        let (u, v) = (a.min(b), a.max(b));
+        if v != (u + 1) % n && !(u == 0 && v == n - 1) {
+            edges.push((u, v));
+        }
+    }
+    let mut qaoa = Circuit::new(n, 0);
+    for q in 0..n {
+        qaoa.add_gate(Gate::H, &[q]);
+    }
+    for layer in 0..3 {
+        for &(u, v) in &edges {
+            qaoa.add_gate(Gate::Rzz(0.3 + 0.2 * layer as f64), &[u, v]);
+        }
+        for q in 0..n {
+            qaoa.add_gate(Gate::Rx(0.4 + 0.15 * layer as f64), &[q]);
+        }
+    }
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&qaoa.instructions).unwrap();
+    let tn = loaded_backend(&qaoa);
+
+    let sv_rdm = sv.reduced_density_matrix_1q(0).unwrap();
+    let tn_rdm = tn.reduced_density_matrix_1q(0).unwrap();
+    for r in 0..2 {
+        for c in 0..2 {
+            assert!(
+                (tn_rdm[r][c] - sv_rdm[r][c]).norm() < 1e-10,
+                "qaoa rdm[{r}][{c}]: {} vs {}",
+                tn_rdm[r][c],
+                sv_rdm[r][c]
+            );
+        }
+    }
+
+    let observables = vec![
+        vec![PauliTerm::z(0), PauliTerm::z(1)],
+        vec![PauliTerm::x(5)],
+    ];
+    let sv_exps = sv.pauli_expectations(&observables).unwrap();
+    let tn_exps = tn.pauli_expectations(&observables).unwrap();
+    for (i, (&got, &want)) in tn_exps.iter().zip(&sv_exps).enumerate() {
+        assert!((got - want).abs() < 1e-10, "qaoa exp[{i}]: {got} vs {want}");
+    }
+
+    // 2. 4x5 depth-8 CZ grid: Stage A + diagonal split beats unsplit dense peak.
+    let mut grid = Circuit::new(20, 0);
+    let mut grng = ChaCha8Rng::seed_from_u64(0xDEAD_BEEF);
+    let hp = std::f64::consts::FRAC_PI_2;
+    for cyc in 0..8 {
+        for q in 0..20 {
+            let g = match grng.random_range(0..3) {
+                0 => Gate::Rx(hp),
+                1 => Gate::Ry(hp),
+                _ => Gate::T,
+            };
+            grid.add_gate(g, &[q]);
+        }
+        let kind = cyc % 4;
+        for r in 0..4 {
+            for col in 0..5 {
+                let q = r * 5 + col;
+                if kind < 2 && col % 2 == kind && col + 1 < 5 {
+                    grid.add_gate(Gate::Cz, &[q, q + 1]);
+                }
+                if kind >= 2 && r % 2 == kind - 2 && r + 1 < 4 {
+                    grid.add_gate(Gate::Cz, &[q, q + 5]);
+                }
+            }
+        }
+    }
+    let grid_tn = loaded_backend(&grid);
+    let raw_doubled = grid_tn.double_for_partial_trace(&[10]);
+    let raw_unsplit_peak = plan_with_restarts(&raw_doubled).peak;
+    let (ket, bra_legs) = grid_tn.extract_ket_cone(|q| q == 10, true);
+    let (_, _, planned) = plan_compacted_doubled(ket, &bra_legs, |_| {}, None);
+    assert!(
+        planned.peak <= raw_unsplit_peak,
+        "compacted doubled plan peak {} exceeded raw unsplit peak {}",
+        planned.peak,
+        raw_unsplit_peak
+    );
+}

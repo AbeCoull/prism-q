@@ -450,9 +450,9 @@ thread_local! {
     pub(super) static RESTART_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-const DIAG_ZERO_SQ_TOL: f64 = 1e-24;
+pub(super) const DIAG_ZERO_SQ_TOL: f64 = 1e-24;
 
-fn is_diagonal_rank4(t: &Tensor) -> bool {
+pub(super) fn is_diagonal_rank4(t: &Tensor) -> bool {
     if t.shape.as_slice() != [2, 2, 2, 2] {
         return false;
     }
@@ -511,7 +511,7 @@ pub(super) fn split_diagonal_rank4(tensors: &mut Vec<Tensor>) -> bool {
 
 /// Product of dimensions of legs held by a single tensor (the irreducible
 /// element count of the final contracted tensor).
-fn open_output_elements(tensors: &[Tensor]) -> usize {
+pub(super) fn open_output_elements(tensors: &[Tensor]) -> usize {
     let max_leg = tensors
         .iter()
         .flat_map(|t| t.legs.iter().copied())

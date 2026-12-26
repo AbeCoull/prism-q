@@ -17,9 +17,13 @@ use super::expectation::{GateTensorOp, append_gate_tensor, for_each_gate_tensor,
 use super::frontier::{
     contract_cached_with_frontier, replay_verified_frontier, try_contract_frontier,
 };
+use super::fuse::{
+    STAGE_B_UNREFINED_MIN_TOTAL, compact_tensors, plan_compacted_doubled,
+    plan_compacted_statevector,
+};
 use super::plan::{greedy_contract, prepare_diagonal_split_if_refined};
 use super::slice::{
-    CachedPlan, ContractionLimits, contract_cached, contract_cached_with_pool,
+    CachedPlan, ContractionLimits, contract_cached, contract_cached_with_pool, contract_within,
     doubled_metadata_fingerprint, last_discarded, preflight_peak,
 };
 use super::tensor::{BufferPool, Tensor, transpose};
@@ -144,7 +148,15 @@ impl TensorNetworkBackend {
         use rand::RngExt;
 
         let uniform = self.rng.random::<f64>();
-        let outcome = self.collapse_qubit_with(qubit, reset, uniform, None, None);
+        let outcome = (|| -> Result<bool> {
+            let rho = self.marginal_1q_compacted(qubit)?;
+            let trace = (rho[0][0].re + rho[1][1].re).max(NORM_CLAMP_MIN);
+            let prob_one = (rho[1][1].re / trace).clamp(0.0, 1.0);
+            let outcome = uniform < prob_one;
+            let inv_norm = crate::backend::measurement_inv_norm(outcome, prob_one);
+            self.append_collapse(qubit, outcome, reset, inv_norm);
+            Ok(outcome)
+        })();
         self.run_discarded += self.query_discarded.replace(0.0);
         outcome
     }
@@ -555,6 +567,7 @@ impl TensorNetworkBackend {
     /// skipped before doubling. Any closed leg held by a single kept tensor
     /// (either a non-unitary output leg or an internal leg whose downstream
     /// unitary gate was pruned) is closed directly against its bra twin.
+    #[cfg(test)]
     pub(super) fn double_cone(&self, is_open: impl Fn(usize) -> bool) -> Vec<Tensor> {
         self.double_cone_inner(is_open, false)
     }
@@ -583,6 +596,46 @@ impl TensorNetworkBackend {
         network
     }
 
+    pub(super) fn extract_ket_cone(
+        &self,
+        is_open: impl Fn(usize) -> bool,
+        only_open_components: bool,
+    ) -> (Vec<Tensor>, Vec<LegId>) {
+        let (keep, kept_count, bra_legs) =
+            self.double_cone_topology_inner(is_open, only_open_components);
+        if kept_count == 0 {
+            return (Vec::new(), bra_legs);
+        }
+        let mut ket = Vec::with_capacity(kept_count);
+        for (tensor, &kept) in self.tensors.iter().zip(&keep) {
+            if kept {
+                ket.push(tensor.clone());
+            }
+        }
+        (ket, bra_legs)
+    }
+
+    pub(super) fn contract_compacted_partial_trace(
+        &self,
+        kept: &[usize],
+        operation: &str,
+    ) -> Result<Tensor> {
+        let mut open = vec![false; self.num_qubits];
+        for &q in kept {
+            open[q] = true;
+        }
+        let (ket, bra_legs) = self.extract_ket_cone(|q| open[q], true);
+        let (mut network, _, plan) =
+            plan_compacted_doubled(ket, &bra_legs, |_| {}, Some(STAGE_B_UNREFINED_MIN_TOTAL));
+        contract_within(
+            &mut network,
+            &plan,
+            self.contraction_limits(),
+            self.name(),
+            operation,
+        )
+    }
+
     /// Build the network for the partial trace of `|psi><psi|` over every qubit
     /// outside `kept`, leaving each kept qubit's ket and bra indices open.
     ///
@@ -597,14 +650,13 @@ impl TensorNetworkBackend {
         self.double_cone_inner(|q| open[q], true)
     }
 
-    /// Contract `tr_{q != qubit} |psi><psi|` to its four entries, replaying
-    /// or filling `plan` when the caller holds a cache slot.
-    pub(super) fn marginal_1q(
-        &self,
-        qubit: usize,
-        plan: Option<&mut Option<CachedPlan>>,
-    ) -> Result<[[Complex64; 2]; 2]> {
-        self.marginal_1q_with_dirty(qubit, plan, None)
+    /// Contract `tr_{q != qubit} |psi><psi|` after compacting its ket cone.
+    pub(super) fn marginal_1q_compacted(&self, qubit: usize) -> Result<[[Complex64; 2]; 2]> {
+        let ket_leg = self.output_legs[qubit];
+        let bra_leg = ket_leg + self.next_leg;
+        let rho = self.contract_compacted_partial_trace(&[qubit], "reduced density matrix")?;
+        self.book_truncation();
+        Ok(extract_1q_marginal(&rho, ket_leg, bra_leg))
     }
 
     pub(super) fn marginal_1q_with_dirty(
@@ -693,19 +745,27 @@ impl TensorNetworkBackend {
     /// leg closed directly against its twin rather than a tensor appended, which
     /// keeps `n - k` tensors out of the network for a weight-`k` observable.
     pub(super) fn contract_pauli_sandwich(&self, axes: &[Option<PauliAxis>]) -> Result<f64> {
-        let mut network = self.double_cone(|q| axes[q].is_some());
-        if network.is_empty() {
+        let (ket, bra_legs) = self.extract_ket_cone(|q| axes[q].is_some(), false);
+        if ket.is_empty() {
             return Ok(1.0);
         }
-        for (q, &axis) in axes.iter().enumerate() {
-            if let Some(axis) = axis {
-                let ket_leg = self.output_legs[q];
-                network.push(pauli_tensor(Some(axis), ket_leg + self.next_leg, ket_leg));
-            }
-        }
+        let (mut network, _, plan) = plan_compacted_doubled(
+            ket,
+            &bra_legs,
+            |net| {
+                for (q, &axis) in axes.iter().enumerate() {
+                    if let Some(axis) = axis {
+                        let ket_leg = self.output_legs[q];
+                        net.push(pauli_tensor(Some(axis), ket_leg + self.next_leg, ket_leg));
+                    }
+                }
+            },
+            Some(STAGE_B_UNREFINED_MIN_TOTAL),
+        );
 
-        let result = greedy_contract(
+        let result = contract_within(
             &mut network,
+            &plan,
             self.contraction_limits(),
             self.name(),
             "pauli expectation",
@@ -723,9 +783,10 @@ impl TensorNetworkBackend {
             return Ok(vec![Complex64::new(1.0, 0.0)]);
         }
 
-        let mut tensors = self.tensors.clone();
-        let result = greedy_contract(
+        let (mut tensors, plan) = plan_compacted_statevector(self.tensors.clone());
+        let result = contract_within(
             &mut tensors,
+            &plan,
             self.contraction_limits(),
             self.name(),
             "contraction",
@@ -763,12 +824,15 @@ impl TensorNetworkBackend {
         if self.is_unitary.iter().all(|&u| u) {
             return Ok(1.0);
         }
-        let mut network = self.double_cone(|_| false);
-        if network.is_empty() {
+        let (ket, bra_legs) = self.extract_ket_cone(|_| false, false);
+        if ket.is_empty() {
             return Ok(1.0);
         }
-        let result = greedy_contract(
+        let (mut network, _, plan) =
+            plan_compacted_doubled(ket, &bra_legs, |_| {}, Some(STAGE_B_UNREFINED_MIN_TOTAL));
+        let result = contract_within(
             &mut network,
+            &plan,
             self.contraction_limits(),
             self.name(),
             operation,
@@ -856,28 +920,38 @@ impl TensorNetworkBackend {
             );
         }
 
-        let mut network = self.double_for_partial_trace(qubits);
+        let mut open = vec![false; self.num_qubits];
+        for &q in qubits {
+            open[q] = true;
+        }
+        let (ket, bra_legs) = self.extract_ket_cone(|q| open[q], true);
         let base_out = self.next_leg * 2;
-        let mut out_legs = Vec::with_capacity(qubits.len());
+        let out_legs: Vec<LegId> = (0..qubits.len()).map(|i| base_out + i).collect();
         let zero = Complex64::new(0.0, 0.0);
         let one = Complex64::new(1.0, 0.0);
-        for (i, &q) in qubits.iter().enumerate() {
-            let ket_leg = self.output_legs[q];
-            let bra_leg = ket_leg + self.next_leg;
-            let out_leg = base_out + i;
-            out_legs.push(out_leg);
-            let mut data = vec![zero; 8];
-            data[0] = one;
-            data[7] = one;
-            network.push(Tensor {
-                data,
-                shape: smallvec::smallvec![2, 2, 2],
-                legs: smallvec::smallvec![out_leg, ket_leg, bra_leg],
-            });
-        }
+        let (mut network, _, plan) = plan_compacted_doubled(
+            ket,
+            &bra_legs,
+            |net| {
+                for (i, &q) in qubits.iter().enumerate() {
+                    let ket_leg = self.output_legs[q];
+                    let bra_leg = ket_leg + self.next_leg;
+                    let mut data = vec![zero; 8];
+                    data[0] = one;
+                    data[7] = one;
+                    net.push(Tensor {
+                        data,
+                        shape: smallvec::smallvec![2, 2, 2],
+                        legs: smallvec::smallvec![out_legs[i], ket_leg, bra_leg],
+                    });
+                }
+            },
+            Some(STAGE_B_UNREFINED_MIN_TOTAL),
+        );
 
-        let result = greedy_contract(
+        let result = contract_within(
             &mut network,
+            &plan,
             self.contraction_limits(),
             self.name(),
             "subset probabilities",
@@ -929,9 +1003,10 @@ impl TensorNetworkBackend {
             return Ok(vec![one; basis_states.len()]);
         }
 
-        let base = self.tensors.len();
-        let mut template = Vec::with_capacity(base + self.num_qubits);
-        template.extend(self.tensors.iter().cloned());
+        let mut template = self.tensors.clone();
+        compact_tensors(&mut template, true);
+        let base = template.len();
+        template.reserve(self.num_qubits);
         for &leg in &self.output_legs {
             template.push(Tensor {
                 data: vec![one, zero],

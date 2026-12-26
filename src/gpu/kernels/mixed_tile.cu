@@ -63,6 +63,23 @@ __device__ __forceinline__ void swap_entries(double2 *tile, int i, int j)
     tile[j] = t;
 }
 
+__device__ __forceinline__ void apply_block2q_pair_gauss(
+    double2 *tile, int i0, int i1, const double *c)
+{
+    double2 v0 = tile[i0];
+    double2 v1 = tile[i1];
+    double s0 = v0.x + v0.y;
+    double s1 = v1.x + v1.y;
+    double k1 = fma(c[3], s1, c[0] * s0);
+    double k2 = fma(c[4], v1.x, c[1] * v0.x);
+    double k3 = fma(c[5], v1.y, c[2] * v0.y);
+    tile[i0] = make_double2(k1 - k3, k1 + k2);
+    k1 = fma(c[9], s1, c[6] * s0);
+    k2 = fma(c[10], v1.x, c[7] * v0.x);
+    k3 = fma(c[11], v1.y, c[8] * v0.y);
+    tile[i1] = make_double2(k1 - k3, k1 + k2);
+}
+
 template <bool AUX>
 __device__ __forceinline__ void apply_mixed_tile_body(
     double2 *state, MixedOps ops, const double2 * __restrict__ diag_tables,
@@ -383,28 +400,68 @@ __device__ __forceinline__ void apply_mixed_tile_body(
         } else {
             const int lo = a < b ? a : b;
             const int hi = a < b ? b : a;
-            #pragma unroll 1
-            for (int m = 0; m < MIX_PER_THREAD / 4; ++m) {
-                int x = insert_zero_bit(insert_zero_bit(tid + m * MIX_BLOCK, lo), hi);
-                int idx[4] = { x, x | (1 << b), x | (1 << a), x | (1 << a) | (1 << b) };
-                double2 in[4];
-                double sum[4];
-                #pragma unroll
-                for (int col = 0; col < 4; ++col) {
-                    in[col] = tile[idx[col]];
-                    sum[col] = in[col].x + in[col].y;
+            if (AUX && flag) {
+                const unsigned long long meta = __double_as_longlong(c[0]);
+                const int sub = (int)(meta & 3ULL);
+                const double *p = c + 1;
+                if (sub == 2) {
+                    const int s0 = (int)((meta >> 2) & 3ULL);
+                    const int s1 = (int)((meta >> 4) & 3ULL);
+                    const int s2 = (int)((meta >> 6) & 3ULL);
+                    const int s3 = (int)((meta >> 8) & 3ULL);
+                    const double2 f0 = make_double2(p[0], p[1]);
+                    const double2 f1 = make_double2(p[2], p[3]);
+                    const double2 f2 = make_double2(p[4], p[5]);
+                    const double2 f3 = make_double2(p[6], p[7]);
+                    #pragma unroll
+                    for (int m = 0; m < MIX_PER_THREAD / 4; ++m) {
+                        int x = insert_zero_bit(insert_zero_bit(tid + m * MIX_BLOCK, lo), hi);
+                        int idx[4] = { x, x | (1 << b), x | (1 << a), x | (1 << a) | (1 << b) };
+                        double2 in[4] = { tile[idx[0]], tile[idx[1]], tile[idx[2]], tile[idx[3]] };
+                        tile[idx[0]] = cmul(f0, in[s0]);
+                        tile[idx[1]] = cmul(f1, in[s1]);
+                        tile[idx[2]] = cmul(f2, in[s2]);
+                        tile[idx[3]] = cmul(f3, in[s3]);
+                    }
+                } else if (sub == 1) {
+                    #pragma unroll
+                    for (int m = 0; m < MIX_PER_THREAD / 4; ++m) {
+                        int x = insert_zero_bit(insert_zero_bit(tid + m * MIX_BLOCK, lo), hi);
+                        apply_block2q_pair_gauss(tile, x, x | (1 << a) | (1 << b), p);
+                        apply_block2q_pair_gauss(tile, x | (1 << b), x | (1 << a), p + 12);
+                    }
+                } else {
+                    #pragma unroll
+                    for (int m = 0; m < MIX_PER_THREAD / 4; ++m) {
+                        int x = insert_zero_bit(insert_zero_bit(tid + m * MIX_BLOCK, lo), hi);
+                        apply_block2q_pair_gauss(tile, x, x | (1 << b), p);
+                        apply_block2q_pair_gauss(tile, x | (1 << a), x | (1 << a) | (1 << b), p + 12);
+                    }
                 }
+            } else {
                 #pragma unroll 1
-                for (int row = 0; row < 4; ++row) {
-                    double k1 = 0.0, k2 = 0.0, k3 = 0.0;
+                for (int m = 0; m < MIX_PER_THREAD / 4; ++m) {
+                    int x = insert_zero_bit(insert_zero_bit(tid + m * MIX_BLOCK, lo), hi);
+                    int idx[4] = { x, x | (1 << b), x | (1 << a), x | (1 << a) | (1 << b) };
+                    double2 in[4];
+                    double sum[4];
                     #pragma unroll
                     for (int col = 0; col < 4; ++col) {
-                        const double *e = c + 3 * (row * 4 + col);
-                        k1 = fma(e[0], sum[col], k1);
-                        k2 = fma(e[1], in[col].x, k2);
-                        k3 = fma(e[2], in[col].y, k3);
+                        in[col] = tile[idx[col]];
+                        sum[col] = in[col].x + in[col].y;
                     }
-                    tile[idx[row]] = make_double2(k1 - k3, k1 + k2);
+                    #pragma unroll 1
+                    for (int row = 0; row < 4; ++row) {
+                        double k1 = 0.0, k2 = 0.0, k3 = 0.0;
+                        #pragma unroll
+                        for (int col = 0; col < 4; ++col) {
+                            const double *e = c + 3 * (row * 4 + col);
+                            k1 = fma(e[0], sum[col], k1);
+                            k2 = fma(e[1], in[col].x, k2);
+                            k3 = fma(e[2], in[col].y, k3);
+                        }
+                        tile[idx[row]] = make_double2(k1 - k3, k1 + k2);
+                    }
                 }
             }
         }

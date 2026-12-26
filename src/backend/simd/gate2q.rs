@@ -4,6 +4,9 @@
 use num_complex::Complex64;
 
 #[cfg(target_arch = "x86_64")]
+use crate::gates::{Matrix4Structure, classify_4x4_structure};
+
+#[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
 #[cfg(target_arch = "aarch64")]
@@ -128,7 +131,13 @@ unsafe fn apply_fused_2q_group_fma_inner(state: *mut f64, i: [usize; 4], mat: &M
 /// shifts were a third of the instruction stream and the loop read at about
 /// twice its port-limited cost.
 #[inline(always)]
-fn for_each_2q_base(n_iter: usize, lo: usize, hi: usize, step: usize, mut f: impl FnMut(usize)) {
+pub(super) fn for_each_2q_base(
+    n_iter: usize,
+    lo: usize,
+    hi: usize,
+    step: usize,
+    mut f: impl FnMut(usize),
+) {
     let a_len = 1usize << lo;
     let b_len = 1usize << (hi - lo - 1);
     let c_len = n_iter / (a_len * b_len);
@@ -668,6 +677,8 @@ pub(crate) struct PreparedGate2q {
     broadcast256: Option<Mat4x4Broadcast256>,
     #[cfg(target_arch = "x86_64")]
     pub(super) tier: SimdTier,
+    #[cfg(target_arch = "x86_64")]
+    structure: Matrix4Structure,
     #[cfg(target_arch = "aarch64")]
     broadcast: Mat4x4Broadcast,
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -679,9 +690,12 @@ impl PreparedGate2q {
     pub(crate) fn new(mat: &[[Complex64; 4]; 4]) -> Self {
         #[cfg(target_arch = "x86_64")]
         {
+            let structure = classify_4x4_structure(mat);
             let broadcast = Mat4x4Broadcast::from_matrix(mat);
             let tier = simd_tier();
-            let broadcast256 = if matches!(tier, SimdTier::Avx512 | SimdTier::Avx2Fma) {
+            let broadcast256 = if matches!(structure, Matrix4Structure::Dense)
+                && matches!(tier, SimdTier::Avx512 | SimdTier::Avx2Fma)
+            {
                 // SAFETY: AVX support is implied by the detected AVX2 feature.
                 Some(unsafe { Mat4x4Broadcast256::from_matrix(mat) })
             } else {
@@ -691,6 +705,7 @@ impl PreparedGate2q {
                 broadcast,
                 broadcast256,
                 tier,
+                structure,
             }
         }
         #[cfg(target_arch = "aarch64")]
@@ -702,6 +717,35 @@ impl PreparedGate2q {
         #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
         {
             Self { mat: *mat }
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn try_apply_structured_x86(
+        &self,
+        base: *mut f64,
+        n_iter: usize,
+        lo: usize,
+        hi: usize,
+        mask0: usize,
+        mask1: usize,
+        prefer_wide: bool,
+    ) -> bool {
+        // SAFETY: same contract as the enclosing unsafe fn.
+        unsafe {
+            super::gate2q_structured::try_apply_structured_x86(
+                self.structure,
+                self.tier,
+                base,
+                n_iter,
+                lo,
+                hi,
+                mask0,
+                mask1,
+                prefer_wide,
+            )
         }
     }
 
@@ -733,6 +777,10 @@ impl PreparedGate2q {
         #[cfg(target_arch = "x86_64")]
         {
             let base = state.as_mut_ptr() as *mut f64;
+            // SAFETY: The loop builds in-bounds, disjoint 4-amplitude groups.
+            if unsafe { self.try_apply_structured_x86(base, n_iter, lo, hi, mask0, mask1, false) } {
+                return;
+            }
             if !matches!(self.tier, SimdTier::Sse2) {
                 // SAFETY: FMA support is guaranteed by the selected tier. The
                 // loop builds in-bounds, disjoint 4-amplitude groups.
@@ -811,6 +859,9 @@ impl PreparedGate2q {
             // SAFETY: The selected tier is guarded by runtime feature checks
             // in the constructor. The loop builds disjoint 4-amplitude groups.
             unsafe {
+                if self.try_apply_structured_x86(base, n_iter, lo, hi, mask0, mask1, true) {
+                    return;
+                }
                 match self.tier {
                     SimdTier::Avx512 if avx2_2q_enabled() => {
                         // SAFETY: broadcast256 is Some whenever tier is Avx512 (constructor invariant).
@@ -900,6 +951,10 @@ impl PreparedGate2q {
         // is guarded by runtime feature checks in the constructor.
         unsafe {
             let base = state.add(start * 2);
+            #[cfg(target_arch = "x86_64")]
+            if self.try_apply_structured_x86(base, n_iter, run_lo, run_hi, mask0, mask1, true) {
+                return;
+            }
             #[cfg(target_arch = "x86_64")]
             match self.tier {
                 SimdTier::Avx512 if avx2_2q_enabled() => {

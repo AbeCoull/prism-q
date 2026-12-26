@@ -19,6 +19,7 @@ use super::reconf::{
     CoreTree, LEAF_EXACT_LIMIT, contract_subset_exact_or_greedy, emit_tree_pairs, is_better_cost,
     merge_roots_greedy, reconfigure_tree,
 };
+use super::treesa::{TREESA_PEAK_THRESHOLD, build_min_fill_core_tree, optimize_component_treesa};
 
 const LOG_SCALE: f64 = 1024.0;
 const COARSE_TARGET: usize = 24;
@@ -52,22 +53,171 @@ const TRIALS: [(f64, u8, u64); 16] = [
     (0.30, 0, 15),
 ];
 
+/// Deferred TreeSA state carried past HyperCut stage-1 so callers comparing
+/// plain against fused networks run TreeSA once on the winning network only.
+pub(super) struct PendingTreeSa {
+    simplified: SimplifiedNetwork,
+    components: Vec<ComponentStage1>,
+    greedy_peak: u128,
+    greedy_total: u128,
+}
+
+struct ComponentStage1 {
+    refined: Vec<CoreTree>,
+    best_idx: usize,
+}
+
 /// Plan a contraction tree via non-expanding simplification, multi-level
-/// recursive bipartitioning, and bounded subtree reconfiguration.
+/// recursive bipartitioning, weighted Min-Fill, bounded subtree
+/// reconfiguration, and TreeSA when the peak clears [`TREESA_PEAK_THRESHOLD`].
 ///
 /// Returns `None` when the network is too small to benefit or violates the
 /// degree-2 pairwise-leg invariant.
+#[cfg(test)]
 pub(super) fn plan_hypercut_reconf(
     metas: &[TensorMeta],
     greedy: &ContractionPlan,
 ) -> Option<ContractionPlan> {
+    let (plan, pending) = plan_hypercut_reconf_deferred(metas, greedy)?;
+    if let Some(pending) = pending
+        && let Some(improved) = finish_pending_treesa(metas, pending)
+    {
+        return Some(improved);
+    }
+    Some(plan)
+}
+
+/// Stage-1 HyperCut + Min-Fill + bounded DP reconfiguration without running
+/// TreeSA yet, returning deferred TreeSA state only when a component's peak
+/// clears [`TREESA_PEAK_THRESHOLD`].
+pub(super) fn plan_hypercut_reconf_deferred(
+    metas: &[TensorMeta],
+    greedy: &ContractionPlan,
+) -> Option<(ContractionPlan, Option<PendingTreeSa>)> {
     if metas.len() <= 2 {
         return None;
     }
 
     let mut simplified = simplify_network(metas)?;
     let components = connected_components(&simplified);
+    let mut stage1: Vec<ComponentStage1> = Vec::with_capacity(components.len());
+    for comp in components {
+        if comp.len() < 2 {
+            continue;
+        }
+        stage1.push(plan_component_stage1(&simplified, &comp, greedy));
+    }
 
+    let needs_treesa = stage1
+        .iter()
+        .any(|c| c.refined[c.best_idx].peak >= TREESA_PEAK_THRESHOLD);
+
+    let mut pairs = if needs_treesa {
+        simplified.simp_pairs.clone()
+    } else {
+        std::mem::take(&mut simplified.simp_pairs)
+    };
+    let mut peak = simplified.simp_peak;
+    let mut total = simplified.simp_total;
+    let mut next_slot = metas.len() + pairs.len();
+
+    for comp in &stage1 {
+        let tree = &comp.refined[comp.best_idx];
+        emit_tree_pairs(
+            tree,
+            tree.root,
+            &simplified.core_slots,
+            &mut pairs,
+            &mut next_slot,
+            &mut peak,
+            &mut total,
+        );
+    }
+
+    let plan = ContractionPlan {
+        pairs,
+        peak: peak.min(usize::MAX as u128) as usize,
+        total: total.min(usize::MAX as u128) as usize,
+    };
+    #[cfg(debug_assertions)]
+    debug_assert_valid_plan(metas, &plan);
+
+    let pending = needs_treesa.then_some(PendingTreeSa {
+        simplified,
+        components: stage1,
+        greedy_peak: greedy.peak as u128,
+        greedy_total: greedy.total as u128,
+    });
+    Some((plan, pending))
+}
+
+/// Complete deferred TreeSA optimization on `pending`, returning `Some(plan)`
+/// only when TreeSA strictly improves at least one component without losing
+/// the greedy beat property.
+pub(super) fn finish_pending_treesa(
+    metas: &[TensorMeta],
+    mut pending: PendingTreeSa,
+) -> Option<ContractionPlan> {
+    let mut any_improved = false;
+    let mut trees: Vec<CoreTree> = Vec::with_capacity(pending.components.len());
+
+    for comp in pending.components {
+        let best = &comp.refined[comp.best_idx];
+        let best_beats_greedy =
+            (best.peak, best.total) < (pending.greedy_peak, pending.greedy_total);
+        if best.peak >= TREESA_PEAK_THRESHOLD
+            && let Some(improved) =
+                optimize_component_treesa(&comp.refined, best, &pending.simplified.leg_dim)
+            && !(best_beats_greedy
+                && (improved.peak, improved.total) >= (pending.greedy_peak, pending.greedy_total))
+        {
+            any_improved = true;
+            trees.push(improved);
+        } else {
+            trees.push(
+                comp.refined
+                    .into_iter()
+                    .nth(comp.best_idx)
+                    .expect("at least one tree"),
+            );
+        }
+    }
+
+    if !any_improved {
+        return None;
+    }
+
+    let mut pairs = std::mem::take(&mut pending.simplified.simp_pairs);
+    let mut peak = pending.simplified.simp_peak;
+    let mut total = pending.simplified.simp_total;
+    let mut next_slot = metas.len() + pairs.len();
+
+    for tree in &trees {
+        emit_tree_pairs(
+            tree,
+            tree.root,
+            &pending.simplified.core_slots,
+            &mut pairs,
+            &mut next_slot,
+            &mut peak,
+            &mut total,
+        );
+    }
+
+    let plan = ContractionPlan {
+        pairs,
+        peak: peak.min(usize::MAX as u128) as usize,
+        total: total.min(usize::MAX as u128) as usize,
+    };
+    #[cfg(debug_assertions)]
+    debug_assert_valid_plan(metas, &plan);
+    Some(plan)
+}
+
+#[cfg(test)]
+pub(super) fn plan_with_forced_treesa_for_test(metas: &[TensorMeta]) -> Option<ContractionPlan> {
+    let mut simplified = simplify_network(metas)?;
+    let components = connected_components(&simplified);
     let mut pairs = std::mem::take(&mut simplified.simp_pairs);
     let mut peak = simplified.simp_peak;
     let mut total = simplified.simp_total;
@@ -77,7 +227,10 @@ pub(super) fn plan_hypercut_reconf(
         if comp.len() < 2 {
             continue;
         }
-        let tree = plan_component(&simplified, &comp, greedy);
+        let mf = build_min_fill_core_tree(&simplified, &comp);
+        let gr = build_greedy_core_tree(&simplified, &comp);
+        let seeds = [mf.clone(), gr];
+        let tree = optimize_component_treesa(&seeds, &mf, &simplified.leg_dim).unwrap_or(mf);
         emit_tree_pairs(
             &tree,
             tree.root,
@@ -101,15 +254,15 @@ pub(super) fn plan_hypercut_reconf(
 
 /// Core network after absorbing degree-1, non-expanding degree-2, and small
 /// parallel-edge contractions.
-struct SimplifiedNetwork {
+pub(super) struct SimplifiedNetwork {
     simp_pairs: Vec<(usize, usize)>,
     simp_peak: u128,
     simp_total: u128,
     core_slots: Vec<usize>,
-    core_legs: Vec<SmallVec<[usize; 8]>>,
-    core_elems: Vec<u128>,
-    leg_dim: Vec<usize>,
-    leg_weight: Vec<i64>,
+    pub(super) core_legs: Vec<SmallVec<[usize; 8]>>,
+    pub(super) core_elems: Vec<u128>,
+    pub(super) leg_dim: Vec<usize>,
+    pub(super) leg_weight: Vec<i64>,
     leg_holders: Vec<[usize; 2]>,
 }
 
@@ -312,40 +465,54 @@ fn connected_components(net: &SimplifiedNetwork) -> Vec<Vec<usize>> {
     components
 }
 
-fn plan_component(net: &SimplifiedNetwork, comp: &[usize], greedy: &ContractionPlan) -> CoreTree {
+fn plan_component_stage1(
+    net: &SimplifiedNetwork,
+    comp: &[usize],
+    greedy: &ContractionPlan,
+) -> ComponentStage1 {
     if comp.len() <= LEAF_EXACT_LIMIT {
         let mut tree = CoreTree::from_leaves(comp, &net.core_elems, &net.core_legs);
         let leaves: Vec<usize> = (0..comp.len()).collect();
         tree.root = contract_subset_exact_or_greedy(&mut tree, &leaves, &net.leg_dim);
         tree.recompute_stats();
-        return tree;
+        return ComponentStage1 {
+            refined: vec![tree],
+            best_idx: 0,
+        };
     }
 
-    let core_greedy = build_greedy_core_tree(net, comp);
-
-    let run_trial = |idx: usize| -> CoreTree {
-        let (imbalance, ext_mode, seed_offset) = TRIALS[idx];
-        let cfg = TrialConfig {
-            imbalance,
-            ext_mode,
-        };
-        let seed = HYPERCUT_SEED ^ (seed_offset << 32) ^ (comp.len() as u64);
-        let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        build_hypercut_tree(net, comp, cfg, &mut rng)
+    // Dispatch weighted Min-Fill (index 0) and core greedy (index 1) inside
+    // the same Rayon pool as the HyperCut trials to hide Min-Fill latency.
+    let total_tasks = TRIALS.len() + 2;
+    let run_task = |task_idx: usize| -> CoreTree {
+        match task_idx {
+            0 => build_min_fill_core_tree(net, comp),
+            1 => build_greedy_core_tree(net, comp),
+            _ => {
+                let (imbalance, ext_mode, seed_offset) = TRIALS[task_idx - 2];
+                let cfg = TrialConfig {
+                    imbalance,
+                    ext_mode,
+                };
+                let seed = HYPERCUT_SEED ^ (seed_offset << 32) ^ (comp.len() as u64);
+                let mut rng = ChaCha8Rng::seed_from_u64(seed);
+                build_hypercut_tree(net, comp, cfg, &mut rng)
+            }
+        }
     };
 
     #[cfg(feature = "parallel")]
-    let mut candidates: Vec<CoreTree> = if crate::backend::serial_kernels() {
-        (0..TRIALS.len()).map(run_trial).collect()
+    let candidates: Vec<CoreTree> = if crate::backend::serial_kernels() {
+        (0..total_tasks).map(run_task).collect()
     } else {
-        (0..TRIALS.len()).into_par_iter().map(run_trial).collect()
+        (0..total_tasks).into_par_iter().map(run_task).collect()
     };
     #[cfg(not(feature = "parallel"))]
-    let mut candidates: Vec<CoreTree> = (0..TRIALS.len()).map(run_trial).collect();
+    let candidates: Vec<CoreTree> = (0..total_tasks).map(run_task).collect();
 
-    candidates.push(core_greedy);
-
-    let mut ranked: Vec<usize> = (0..candidates.len()).collect();
+    // Rank HyperCut and greedy candidates first so Min-Fill never evicts a
+    // HyperCut tree whose peak drops below Min-Fill after reconfiguration.
+    let mut ranked: Vec<usize> = (1..candidates.len()).collect();
     ranked.sort_by(|&a, &b| {
         let ta = &candidates[a];
         let tb = &candidates[b];
@@ -356,21 +523,31 @@ fn plan_component(net: &SimplifiedNetwork, comp: &[usize], greedy: &ContractionP
             .then_with(|| a.cmp(&b))
     });
 
-    let mut selected_indices: Vec<usize> = Vec::with_capacity(RECONF_TOP_TREES);
+    let is_dup_tree = |cand: &CoreTree, kept_indices: &[usize]| -> bool {
+        kept_indices.iter().any(|&kept| {
+            let t = &candidates[kept];
+            t.peak == cand.peak
+                && t.total == cand.total
+                && (t.flops - cand.flops).abs() <= t.flops.max(1.0) * 1e-12
+        })
+    };
+
+    let mut selected_indices: Vec<usize> = Vec::with_capacity(RECONF_TOP_TREES + 1);
     for &idx in &ranked {
         if selected_indices.len() >= RECONF_TOP_TREES {
             break;
         }
         let cand = &candidates[idx];
-        let dup = selected_indices.iter().any(|&kept| {
-            let t = &candidates[kept];
-            t.peak == cand.peak
-                && t.total == cand.total
-                && (t.flops - cand.flops).abs() <= t.flops.max(1.0) * 1e-12
-        });
-        if !dup || selected_indices.is_empty() {
+        if !is_dup_tree(cand, &selected_indices) || selected_indices.is_empty() {
             selected_indices.push(idx);
         }
+    }
+    let best_base_peak = selected_indices
+        .first()
+        .map_or(u128::MAX, |&i| candidates[i].peak);
+    let mf = &candidates[0];
+    if mf.peak <= best_base_peak.saturating_mul(4) && !is_dup_tree(mf, &selected_indices) {
+        selected_indices.push(0);
     }
 
     let selected: Vec<CoreTree> = selected_indices
@@ -411,10 +588,7 @@ fn plan_component(net: &SimplifiedNetwork, comp: &[usize], greedy: &ContractionP
             best_idx = i;
         }
     }
-    refined
-        .into_iter()
-        .nth(best_idx)
-        .expect("at least one tree")
+    ComponentStage1 { refined, best_idx }
 }
 
 fn build_greedy_core_tree(net: &SimplifiedNetwork, comp: &[usize]) -> CoreTree {

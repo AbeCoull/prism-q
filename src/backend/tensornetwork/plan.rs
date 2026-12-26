@@ -47,6 +47,7 @@ impl TensorMeta {
 /// index. `peak` is the largest result element count; `total` sums them and
 /// breaks peak ties.
 #[derive(Clone)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) struct ContractionPlan {
     pub(super) pairs: Vec<(usize, usize)>,
     pub(super) peak: usize,

@@ -114,6 +114,7 @@ mod fuse;
 mod hypercut;
 mod ops;
 mod plan;
+mod reconf;
 mod slice;
 mod tci;
 mod tensor;

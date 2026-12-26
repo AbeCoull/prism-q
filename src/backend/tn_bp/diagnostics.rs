@@ -11,7 +11,7 @@ use super::readout::{
     MAX_DENSE_CONTRACTION_QUBITS, MAX_PAULI_RDM_QUBITS, contract_dense_subset, permute_tensor,
 };
 use super::{BondEdge, SiteTensor, TensorNetworkBpBackend};
-use crate::backend::gemm::{gemm_nh, gemm_nn};
+use crate::backend::gemm::{gemm_nh_seq, gemm_nn_seq};
 use crate::backend::mps::svd_singular_values;
 use crate::backend::{Backend, NORM_CLAMP_MIN, overlap, schmidt};
 use crate::error::{PrismError, Result};
@@ -150,7 +150,7 @@ impl TensorNetworkBpBackend {
             hermitian_psd_sqrt_into(m1, chi, &mut ws, &mut r_b);
 
             let mut prod = vec![ZERO; n2];
-            gemm_nn(&mut prod, &r_a, &r_b, chi, chi, chi);
+            gemm_nn_seq(&mut prod, &r_a, &r_b, chi, chi, chi);
             let edge_vals = schmidt::finish_schmidt_values(svd_singular_values(&prod, chi, chi));
             let next_len = combined.len().saturating_mul(edge_vals.len());
             if next_len > max_values {
@@ -398,7 +398,7 @@ fn tree_inner_product_log(
         let cols = 2 * inner_b;
 
         // Pack ta[s, a, i] -> ta_mat[a, s * inner_b + i] and tb[s, b, i].conj() -> tb_mat[b, s * inner_b + i],
-        // so gemm_nh computes m[a, b] = sum_{s, i} ta[s, a, i] * tb[s, b, i].
+        // so gemm_nh_seq computes m[a, b] = sum_{s, i} ta[s, a, i] * tb[s, b, i].
         let mut ta_mat = vec![ZERO; d_p_a * cols];
         let mut tb_mat = vec![ZERO; d_p_b * cols];
         for s in 0..2 {
@@ -420,7 +420,7 @@ fn tree_inner_product_log(
         }
 
         let mut msg = vec![ZERO; d_p_a * d_p_b];
-        gemm_nh(&mut msg, &ta_mat, &tb_mat, d_p_a, cols, d_p_b);
+        gemm_nh_seq(&mut msg, &ta_mat, &tb_mat, d_p_a, cols, d_p_b);
 
         let norm = msg.iter().map(Complex64::norm_sqr).sum::<f64>().sqrt();
         if norm <= NORM_CLAMP_MIN || !norm.is_finite() {

@@ -43,7 +43,6 @@ use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use smallvec::SmallVec;
 
-use crate::backend::mps::{SvdWorkspace, ThinQr};
 use crate::backend::{
     Backend, BasisSamples, NORM_CLAMP_MIN, dense_probability_len, overlap, reduced_density,
     reserve_dense_output, schmidt,
@@ -65,6 +64,7 @@ mod readout;
 pub(crate) use pepo::PepoBp;
 
 use bp::{BpScratch, BpState, has_entangled_cycles, run_bp_pass};
+use evolve::PureEdgeScratch;
 use linalg::{JacobiWorkspace, ONE, ZERO};
 use readout::{MAX_DENSE_CONTRACTION_QUBITS, MAX_PAULI_RDM_QUBITS};
 
@@ -79,7 +79,7 @@ pub(super) struct NeighborLeg {
     pub(super) side: usize,
 }
 
-#[derive(Clone)]
+#[derive(Clone, Default)]
 pub(super) struct SiteTensor {
     pub(super) neighbors: SmallVec<[NeighborLeg; 6]>,
     pub(super) dims: SmallVec<[usize; 6]>,
@@ -108,13 +108,6 @@ pub(super) struct BondEdge {
     pub(super) dim: usize,
 }
 
-#[derive(Default)]
-pub(super) struct EnvLegScratch {
-    pub(super) slot: usize,
-    pub(super) r_mat: Vec<Complex64>,
-    pub(super) r_inv: Vec<Complex64>,
-}
-
 /// Graph-native tensor-network belief propagation backend with bounded bond dimension.
 pub struct TensorNetworkBpBackend {
     num_qubits: usize,
@@ -139,22 +132,8 @@ pub struct TensorNetworkBpBackend {
     global_bp_sweeps: usize,
     bp_swept_for_truncation: bool,
     state_epoch: u64,
-    scratch_u: Vec<Complex64>,
-    scratch_v: Vec<Complex64>,
-    scratch_tmp: Vec<Complex64>,
-    scratch_perm_u: Vec<Complex64>,
-    scratch_perm_v: Vec<Complex64>,
-    scratch_a_u: Vec<Complex64>,
-    scratch_a_v: Vec<Complex64>,
-    scratch_theta: Vec<Complex64>,
-    scratch_m_u: Vec<Complex64>,
-    scratch_m_v: Vec<Complex64>,
-    qr_u: ThinQr,
-    qr_v: ThinQr,
-    svd: SvdWorkspace,
+    edge_scratch: PureEdgeScratch,
     jacobi: JacobiWorkspace,
-    env_u: SmallVec<[EnvLegScratch; 6]>,
-    env_v: SmallVec<[EnvLegScratch; 6]>,
     bp_scratch: BpScratch,
 }
 
@@ -183,22 +162,8 @@ impl Clone for TensorNetworkBpBackend {
             global_bp_sweeps: self.global_bp_sweeps,
             bp_swept_for_truncation: self.bp_swept_for_truncation,
             state_epoch: self.state_epoch,
-            scratch_u: Vec::new(),
-            scratch_v: Vec::new(),
-            scratch_tmp: Vec::new(),
-            scratch_perm_u: Vec::new(),
-            scratch_perm_v: Vec::new(),
-            scratch_a_u: Vec::new(),
-            scratch_a_v: Vec::new(),
-            scratch_theta: Vec::new(),
-            scratch_m_u: Vec::new(),
-            scratch_m_v: Vec::new(),
-            qr_u: ThinQr::default(),
-            qr_v: ThinQr::default(),
-            svd: SvdWorkspace::default(),
+            edge_scratch: PureEdgeScratch::default(),
             jacobi: JacobiWorkspace::default(),
-            env_u: SmallVec::new(),
-            env_v: SmallVec::new(),
             bp_scratch: BpScratch::default(),
         }
     }
@@ -242,22 +207,8 @@ impl TensorNetworkBpBackend {
             global_bp_sweeps: 0,
             bp_swept_for_truncation: false,
             state_epoch: 0,
-            scratch_u: Vec::new(),
-            scratch_v: Vec::new(),
-            scratch_tmp: Vec::new(),
-            scratch_perm_u: Vec::new(),
-            scratch_perm_v: Vec::new(),
-            scratch_a_u: Vec::new(),
-            scratch_a_v: Vec::new(),
-            scratch_theta: Vec::new(),
-            scratch_m_u: Vec::new(),
-            scratch_m_v: Vec::new(),
-            qr_u: ThinQr::default(),
-            qr_v: ThinQr::default(),
-            svd: SvdWorkspace::default(),
+            edge_scratch: PureEdgeScratch::default(),
             jacobi: JacobiWorkspace::default(),
-            env_u: SmallVec::new(),
-            env_v: SmallVec::new(),
             bp_scratch: BpScratch::default(),
         }
     }
@@ -457,6 +408,7 @@ impl Backend for TensorNetworkBpBackend {
         {
             let mut bp = self.bp.borrow_mut();
             bp.msgs.clear();
+            bp.msg_sqrt.clear();
             bp.dirty = false;
             bp.residual = 0.0;
             bp.iterations = 0;
@@ -616,6 +568,10 @@ impl Backend for TensorNetworkBpBackend {
             other,
             &self.limits,
         )
+    }
+
+    fn fusion_profile(&self, _num_qubits: usize) -> crate::circuit::fusion::FusionProfile {
+        crate::circuit::fusion::FusionProfile::Device
     }
 }
 

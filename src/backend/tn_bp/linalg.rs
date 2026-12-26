@@ -3,7 +3,7 @@
 use num_complex::Complex64;
 
 use crate::backend::NORM_CLAMP_MIN;
-use crate::backend::gemm::{gemm_nn, gemm_tn};
+use crate::backend::gemm::{gemm_nn_seq, gemm_tn_seq};
 use crate::pauli::PauliAxis;
 
 pub(super) const ZERO: Complex64 = Complex64::new(0.0, 0.0);
@@ -37,12 +37,12 @@ pub(super) fn apply_leg_matrix(
         return;
     }
     if inner == 1 {
-        gemm_nn(dst, src, mat, outer, dim, dim);
+        gemm_nn_seq(dst, src, mat, outer, dim, dim);
         return;
     }
     let block = dim * inner;
     for (dst_blk, src_blk) in dst.chunks_exact_mut(block).zip(src.chunks_exact(block)) {
-        gemm_tn::<false>(dst_blk, mat, src_blk, dim, dim, inner);
+        gemm_tn_seq::<false>(dst_blk, mat, src_blk, dim, dim, inner);
     }
 }
 
@@ -73,7 +73,7 @@ pub(super) fn apply_rect_leg_matrix(
         return;
     }
     if inner == 1 {
-        gemm_nn(dst, src, mat, outer, dim_in, dim_out);
+        gemm_nn_seq(dst, src, mat, outer, dim_in, dim_out);
         return;
     }
     let src_block = dim_in * inner;
@@ -82,7 +82,7 @@ pub(super) fn apply_rect_leg_matrix(
         .chunks_exact_mut(dst_block)
         .zip(src.chunks_exact(src_block))
     {
-        gemm_tn::<false>(dst_blk, mat, src_blk, dim_in, dim_out, inner);
+        gemm_tn_seq::<false>(dst_blk, mat, src_blk, dim_in, dim_out, inner);
     }
 }
 

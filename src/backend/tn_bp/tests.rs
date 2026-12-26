@@ -1360,3 +1360,243 @@ fn plaquette_cache_populates_reuses_and_invalidates_on_state_mutation() {
         );
     }
 }
+
+#[cfg(feature = "parallel")]
+#[test]
+fn parallel_and_serial_2q_layers_are_bitwise_deterministic_and_cache_sqrt() {
+    let (n, edges) = heavy_hex_graph(1, 2, Some(21));
+    assert_eq!(n, 21);
+
+    // 1. Commuting diagonal Rzz layers (apply_diagonal_2q_colored).
+    let diag_circ = kicked_ising_circuit(n, &edges, 4, FRAC_PI_8, -FRAC_PI_4);
+    // 2. General mixed Cx + Rzz layers (apply_general_2q_layered).
+    let mut gen_circ = Circuit::new(n, 0);
+    for layer in 0..4 {
+        for q in 0..n {
+            gen_circ.add_gate(Gate::Rx(0.35 + 0.03 * (q % 5) as f64), &[q]);
+            gen_circ.add_gate(Gate::Ry(-0.2 + 0.02 * (layer as f64)), &[q]);
+        }
+        for (idx, &(u, v)) in edges.iter().enumerate() {
+            if (idx + layer) % 2 == 0 {
+                gen_circ.add_gate(Gate::Cx, &[u, v]);
+            } else {
+                gen_circ.add_gate(Gate::Rzz(-2.0 * FRAC_PI_4), &[u, v]);
+            }
+        }
+    }
+
+    let obs: Vec<Vec<PauliTerm>> = (0..n)
+        .map(|q| vec![PauliTerm::z(q)])
+        .chain(
+            edges
+                .iter()
+                .map(|&(u, v)| vec![PauliTerm::z(u), PauliTerm::z(v)]),
+        )
+        .collect();
+
+    for (label, circ) in [("diagonal", &diag_circ), ("general", &gen_circ)] {
+        let mut bp_par = TensorNetworkBpBackend::new(SEED, 8);
+        bp_par.init(n, 0).unwrap();
+        bp_par.apply_instructions(&circ.instructions).unwrap();
+
+        let mut bp_ser = TensorNetworkBpBackend::new(SEED, 8);
+        bp_ser.init(n, 0).unwrap();
+        crate::backend::with_serial_kernels(|| {
+            bp_ser.apply_instructions(&circ.instructions).unwrap();
+        });
+
+        let vals_par = bp_par.pauli_expectations(&obs).unwrap();
+        let vals_ser = bp_ser.pauli_expectations(&obs).unwrap();
+        for (k, (&a, &b)) in vals_par.iter().zip(&vals_ser).enumerate() {
+            assert_eq!(
+                a.to_bits(),
+                b.to_bits(),
+                "{label} obs[{k}]: par={a:.16} vs ser={b:.16}"
+            );
+        }
+        assert_eq!(bp_par.bp_iterations(), bp_ser.bp_iterations());
+        assert_eq!(
+            bp_par.bp_residual().to_bits(),
+            bp_ser.bp_residual().to_bits()
+        );
+        assert_eq!(
+            bp_par.total_discarded().to_bits(),
+            bp_ser.total_discarded().to_bits()
+        );
+        assert!(
+            bp_par.total_discarded() > 0.0,
+            "{label} must exercise truncation"
+        );
+
+        // Verify cached sqrt/inv_sqrt entries are valid inverses of each other.
+        let mut needed = Vec::new();
+        for (eid, edge) in bp_par.edges.iter().enumerate() {
+            if edge.dim > 1 {
+                needed.push((eid, 0, edge.dim));
+                needed.push((eid, 1, edge.dim));
+            }
+        }
+        bp_par
+            .bp
+            .borrow_mut()
+            .ensure_sqrt_slots(&needed, &mut bp_par.jacobi);
+        let bp_state = bp_par.bp.borrow();
+        for &(eid, side, dim) in &needed {
+            let slot = &bp_state.msg_sqrt[eid][side];
+            assert!(slot.valid);
+            for i in 0..dim {
+                for j in 0..dim {
+                    let mut prod = Complex64::new(0.0, 0.0);
+                    for k in 0..dim {
+                        prod += slot.r_mat[i * dim + k] * slot.r_inv[k * dim + j];
+                    }
+                    let expected = if i == j { 1.0 } else { 0.0 };
+                    assert!(
+                        (prod - Complex64::new(expected, 0.0)).norm() < 1e-8,
+                        "{label} edge {eid} side {side} [{i},{j}]: {prod:?}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn disjoint_2q_layer_rolls_back_atomically_on_workspace_cap() {
+    // 5-qubit state: build an entangled star around q2 with edges (2,3) and (2,4)
+    // so q2 has bond_prod = 4 (d_u = 4 on a new edge (1,2)). Then apply a 2-edge
+    // disjoint layer [(0, 4), (1, 2)] under workspace_cap = 10:
+    // - Edge (0, 4) succeeds with chi: 1 -> 2 (site sizes 4 and 8 <= 10).
+    // - Edge (1, 2) grows chi: 1 -> 2 on q2 (new_len = 2 * 4 * 2 = 16 > 10), failing.
+    let mut bp = TensorNetworkBpBackend::new(SEED, 8);
+    bp.init(5, 0).unwrap();
+
+    let mut prep = Circuit::new(5, 0);
+    for q in 0..5 {
+        prep.add_gate(Gate::H, &[q]);
+    }
+    prep.add_gate(Gate::Rzz(-0.7), &[2, 3]);
+    prep.add_gate(Gate::Rzz(-0.7), &[2, 4]);
+    bp.apply_instructions(&prep.instructions).unwrap();
+
+    let orig_edges = bp.num_edges();
+    let orig_epoch = bp.state_epoch;
+    let obs: Vec<Vec<PauliTerm>> = (0..5).map(|q| vec![PauliTerm::z(q)]).collect();
+    let before_vals = bp.pauli_expectations(&obs).unwrap();
+
+    bp.workspace_cap = 10;
+    let mut failing_layer = Circuit::new(5, 0);
+    failing_layer.add_gate(Gate::Rzz(-0.8), &[0, 4]);
+    failing_layer.add_gate(Gate::Rzz(-0.8), &[1, 2]);
+    let err = bp.apply_instructions(&failing_layer.instructions);
+    assert!(
+        matches!(err, Err(PrismError::ResourceLimit(_))),
+        "expected ResourceLimit on second edge, got {err:?}"
+    );
+
+    // State, topology, and expectations must be unchanged after rollback.
+    assert_eq!(bp.num_edges(), orig_edges);
+    assert_eq!(bp.state_epoch, orig_epoch);
+    let after_rollback_vals = bp.pauli_expectations(&obs).unwrap();
+    for (q, (&a, &b)) in before_vals.iter().zip(&after_rollback_vals).enumerate() {
+        assert!(
+            (a - b).abs() < 1e-12,
+            "q[{q}] changed after rollback: before={a} vs after={b}"
+        );
+    }
+
+    // Subsequent gate + BP pass + readout must succeed cleanly with restored workspace cap.
+    bp.workspace_cap = 1024;
+    let mut follow_up = Circuit::new(5, 0);
+    follow_up.add_gate(Gate::Rx(0.4), &[0]);
+    follow_up.add_gate(Gate::Rzz(-0.5), &[0, 1]);
+    bp.apply_instructions(&follow_up.instructions).unwrap();
+    let final_vals = bp.pauli_expectations(&obs).unwrap();
+    assert!(final_vals.iter().all(|v| v.is_finite()));
+}
+
+#[test]
+fn simulate_device_fusion_matches_direct_backend_at_wide_width() {
+    let (n, edges) = heavy_hex_graph(1, 2, Some(21));
+    assert_eq!(n, 21);
+    let circuit = kicked_ising_circuit(n, &edges, 3, FRAC_PI_8, -FRAC_PI_4);
+    let obs: Vec<Vec<PauliTerm>> = (0..n)
+        .map(|q| vec![PauliTerm::z(q)])
+        .chain(
+            edges
+                .iter()
+                .map(|&(u, v)| vec![PauliTerm::z(u), PauliTerm::z(v)]),
+        )
+        .collect();
+
+    let sim_vals = simulate(&circuit)
+        .backend(BackendKind::TensorNetworkBp { max_bond_dim: 8 })
+        .seed(SEED)
+        .expectation_values(&obs)
+        .unwrap();
+
+    let mut direct = TensorNetworkBpBackend::new(SEED, 8);
+    direct.init(n, 0).unwrap();
+    direct.apply_instructions(&circuit.instructions).unwrap();
+    let direct_vals = direct.pauli_expectations(&obs).unwrap();
+
+    for (k, (&a, &b)) in sim_vals.iter().zip(&direct_vals).enumerate() {
+        assert!(
+            (a - b).abs() < 1e-11,
+            "21q device-fused vs direct obs[{k}]: sim={a:.16} vs direct={b:.16}"
+        );
+    }
+}
+
+#[test]
+fn set_diag_edge_sqrt_matches_jacobi_evd_for_degenerate_spectra() {
+    use super::bp::{BpState, ENV_SQRT_REG};
+    use super::linalg::{JacobiWorkspace, ONE, ZERO, hermitian_psd_sqrt_and_inv_into};
+
+    let cases: &[&[f64]] = &[
+        &[1.0],
+        &[0.0],
+        &[0.5, 0.5],
+        &[0.999_999, 1e-6, 0.0, 0.0],
+        &[1.0, 1e-16, 1e-35, 0.0],
+        &[0.0, 0.0, 0.0],
+        &[0.4, 0.3, 0.2, 0.1, 1e-13, 1e-20],
+    ];
+
+    let mut ws = JacobiWorkspace::default();
+    for (case_idx, &diag) in cases.iter().enumerate() {
+        let dim = diag.len();
+        let n2 = dim * dim;
+        let mut mat = vec![ZERO; n2];
+        for (i, &v) in diag.iter().enumerate() {
+            mat[i * dim + i] = Complex64::new(v, 0.0);
+        }
+
+        let mut ref_r = vec![ZERO; n2];
+        let mut ref_inv = vec![ZERO; n2];
+        hermitian_psd_sqrt_and_inv_into(&mat, dim, ENV_SQRT_REG, &mut ws, &mut ref_r, &mut ref_inv);
+
+        let mut bp = BpState::default();
+        bp.msgs.push([vec![ONE], vec![ONE]]);
+        bp.set_diag_edge_sqrt(0, diag);
+        let slot = &bp.msg_sqrt[0][0];
+        assert!(slot.valid);
+        assert_eq!(slot.r_mat, bp.msg_sqrt[0][1].r_mat);
+        assert_eq!(slot.r_inv, bp.msg_sqrt[0][1].r_inv);
+
+        for k in 0..n2 {
+            assert!(
+                (slot.r_mat[k] - ref_r[k]).norm() < 1e-14,
+                "case {case_idx} r_mat[{k}]: got {:?}, ref {:?}",
+                slot.r_mat[k],
+                ref_r[k]
+            );
+            assert!(
+                (slot.r_inv[k] - ref_inv[k]).norm() < 1e-12,
+                "case {case_idx} r_inv[{k}]: got {:?}, ref {:?}",
+                slot.r_inv[k],
+                ref_inv[k]
+            );
+        }
+    }
+}

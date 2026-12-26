@@ -7,14 +7,34 @@ use num_complex::Complex64;
 use rayon::prelude::*;
 use smallvec::SmallVec;
 
-use super::linalg::{ONE, ZERO, apply_leg_matrix, frobenius_diff, symmetrize_and_normalize_trace};
+use super::linalg::{
+    JacobiWorkspace, ONE, ZERO, apply_leg_matrix, frobenius_diff, hermitian_psd_sqrt_and_inv_into,
+    symmetrize_and_normalize_trace,
+};
 use super::readout::PlaquetteCache;
 use super::{BondEdge, SiteTensor};
-use crate::backend::gemm::gemm_nh;
+use crate::backend::NORM_CLAMP_MIN;
+use crate::backend::gemm::gemm_nh_seq;
 
 /// Minimum sites in one independent color class before fanning out across Rayon threads.
 #[cfg(feature = "parallel")]
 const MIN_PAR_BP_SITES: usize = 8;
+
+/// Minimum missing message square roots before computing Jacobi EVDs in parallel.
+#[cfg(feature = "parallel")]
+const MIN_PAR_SQRT_SLOTS: usize = 4;
+
+/// Relative eigenvalue regularization floor for `R = sqrt(M)` / `R^{-1}` during
+/// truncating two-site updates (`cond(R) <= 1e6`).
+pub(super) const ENV_SQRT_REG: f64 = 1e-12;
+
+/// Cached regularized `(sqrt(M), M^{-1/2})` pair for one directed BP message slot.
+#[derive(Default)]
+pub(super) struct MsgSqrtSlot {
+    pub(super) r_mat: Vec<Complex64>,
+    pub(super) r_inv: Vec<Complex64>,
+    pub(super) valid: bool,
+}
 
 /// Mutable belief-propagation message state held behind a `RefCell` so `&self` readout
 /// methods can converge stale messages lazily while keeping the backend `Send`.
@@ -23,6 +43,8 @@ pub(super) struct BpState {
     /// Directed Hermitian PSD messages per edge: `[u -> v, v -> u]`, each `dim x dim`
     /// row-major and normalized to unit trace.
     pub(super) msgs: Vec<[Vec<Complex64>; 2]>,
+    /// Lazily populated regularized `(sqrt(M), M^{-1/2})` cache aligned with `msgs`.
+    pub(super) msg_sqrt: Vec<[MsgSqrtSlot; 2]>,
     pub(super) dirty: bool,
     pub(super) residual: f64,
     pub(super) iterations: usize,
@@ -32,10 +54,143 @@ pub(super) struct BpState {
     pub(super) plaquette_cache: PlaquetteCache,
 }
 
+impl BpState {
+    pub(super) fn invalidate_slot_sqrt(&mut self, edge: usize, side: usize) {
+        if let Some(pair) = self.msg_sqrt.get_mut(edge) {
+            pair[side].valid = false;
+        }
+    }
+
+    pub(super) fn invalidate_all_sqrt(&mut self) {
+        for pair in &mut self.msg_sqrt {
+            pair[0].valid = false;
+            pair[1].valid = false;
+        }
+    }
+
+    /// Populate both directions of `edge` directly from a real non-negative diagonal
+    /// message spectrum `diag_vals` in `O(dim)` without running a Jacobi EVD.
+    pub(super) fn set_diag_edge_sqrt(&mut self, edge: usize, diag_vals: &[f64]) {
+        if self.msg_sqrt.len() < self.msgs.len() {
+            self.msg_sqrt.resize_with(self.msgs.len(), Default::default);
+        }
+        let dim = diag_vals.len();
+        let n2 = dim * dim;
+        let d_max = diag_vals.iter().copied().fold(0.0f64, f64::max);
+        let [s0, s1] = &mut self.msg_sqrt[edge];
+        s0.r_mat.resize(n2, ZERO);
+        s0.r_mat.fill(ZERO);
+        s0.r_inv.resize(n2, ZERO);
+        s0.r_inv.fill(ZERO);
+        if dim == 1 {
+            let w = diag_vals[0].max(NORM_CLAMP_MIN).sqrt();
+            s0.r_mat[0] = Complex64::new(w, 0.0);
+            s0.r_inv[0] = Complex64::new(1.0 / w, 0.0);
+        } else if d_max <= NORM_CLAMP_MIN || !d_max.is_finite() {
+            for i in 0..dim {
+                s0.r_mat[i * dim + i] = ONE;
+                s0.r_inv[i * dim + i] = ONE;
+            }
+        } else {
+            let floor = (ENV_SQRT_REG * d_max).max(NORM_CLAMP_MIN);
+            for (i, &val) in diag_vals.iter().enumerate() {
+                let w = val.max(floor).sqrt();
+                s0.r_mat[i * dim + i] = Complex64::new(w, 0.0);
+                s0.r_inv[i * dim + i] = Complex64::new(1.0 / w, 0.0);
+            }
+        }
+        s0.valid = true;
+        s1.r_mat.resize(n2, ZERO);
+        s1.r_mat.copy_from_slice(&s0.r_mat[..n2]);
+        s1.r_inv.resize(n2, ZERO);
+        s1.r_inv.copy_from_slice(&s0.r_inv[..n2]);
+        s1.valid = true;
+    }
+
+    /// Ensure cached `(sqrt(M), M^{-1/2})` entries exist for every `(edge, side, dim)` in
+    /// `needed`, computing missing entries once (in parallel when the batch is wide).
+    pub(super) fn ensure_sqrt_slots(
+        &mut self,
+        needed: &[(usize, usize, usize)],
+        jacobi: &mut JacobiWorkspace,
+    ) {
+        if needed.is_empty() {
+            return;
+        }
+        if self.msg_sqrt.len() < self.msgs.len() {
+            self.msg_sqrt.resize_with(self.msgs.len(), Default::default);
+        }
+        let mut missing: SmallVec<[(usize, usize, usize); 16]> = SmallVec::new();
+        for &(edge, side, dim) in needed {
+            let slot = &self.msg_sqrt[edge][side];
+            if slot.valid {
+                debug_assert_eq!(slot.r_mat.len(), dim * dim);
+                debug_assert_eq!(slot.r_inv.len(), dim * dim);
+            } else if !missing.iter().any(|&(e, s, _)| e == edge && s == side) {
+                missing.push((edge, side, dim));
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+
+        #[cfg(feature = "parallel")]
+        if missing.len() >= MIN_PAR_SQRT_SLOTS
+            && !crate::backend::serial_kernels()
+            && rayon::current_num_threads() > 1
+        {
+            let msgs_ref = self.msgs.as_slice();
+            let computed: Vec<(usize, usize, Vec<Complex64>, Vec<Complex64>)> = missing
+                .par_iter()
+                .map_init(JacobiWorkspace::default, |ws, &(edge, side, dim)| {
+                    let n2 = dim * dim;
+                    let mut r_mat = vec![ZERO; n2];
+                    let mut r_inv = vec![ZERO; n2];
+                    hermitian_psd_sqrt_and_inv_into(
+                        &msgs_ref[edge][side],
+                        dim,
+                        ENV_SQRT_REG,
+                        ws,
+                        &mut r_mat,
+                        &mut r_inv,
+                    );
+                    (edge, side, r_mat, r_inv)
+                })
+                .collect();
+            for (edge, side, r_mat, r_inv) in computed {
+                let slot = &mut self.msg_sqrt[edge][side];
+                slot.r_mat = r_mat;
+                slot.r_inv = r_inv;
+                slot.valid = true;
+            }
+            return;
+        }
+
+        for &(edge, side, dim) in &missing {
+            let n2 = dim * dim;
+            let slot = &mut self.msg_sqrt[edge][side];
+            slot.r_mat.resize(n2, ZERO);
+            slot.r_inv.resize(n2, ZERO);
+            hermitian_psd_sqrt_and_inv_into(
+                &self.msgs[edge][side],
+                dim,
+                ENV_SQRT_REG,
+                jacobi,
+                &mut slot.r_mat[..n2],
+                &mut slot.r_inv[..n2],
+            );
+            slot.valid = true;
+        }
+    }
+}
+
 impl Clone for BpState {
     fn clone(&self) -> Self {
         Self {
             msgs: self.msgs.clone(),
+            msg_sqrt: (0..self.msgs.len())
+                .map(|_| [MsgSqrtSlot::default(), MsgSqrtSlot::default()])
+                .collect(),
             dirty: self.dirty,
             residual: self.residual,
             iterations: self.iterations,
@@ -153,7 +308,7 @@ fn finalize_slot_message(
     let cols = len / chi;
     move_leg_to_outermost(&mut w_perm[..len], w_slice, &site.dims, slot);
     move_leg_to_outermost(&mut t_perm[..len], &site.data, &site.dims, slot);
-    gemm_nh(out, &w_perm[..len], &t_perm[..len], chi, cols, chi);
+    gemm_nh_seq(out, &w_perm[..len], &t_perm[..len], chi, cols, chi);
     symmetrize_and_normalize_trace(out, chi);
 }
 
@@ -479,6 +634,7 @@ pub(super) fn refresh_local_messages(
         for (slot, leg) in site.neighbors.iter().enumerate() {
             let n2 = site.dims[slot] * site.dims[slot];
             bp.msgs[leg.edge][leg.side].copy_from_slice(&packed[off..off + n2]);
+            bp.invalidate_slot_sqrt(leg.edge, leg.side);
             off += n2;
         }
     }
@@ -551,6 +707,7 @@ pub(super) fn refresh_neighborhood_messages(
         for (slot, leg) in site.neighbors.iter().enumerate() {
             let n2 = site.dims[slot] * site.dims[slot];
             bp.msgs[leg.edge][leg.side].copy_from_slice(&packed[off..off + n2]);
+            bp.invalidate_slot_sqrt(leg.edge, leg.side);
             off += n2;
         }
     }
@@ -727,6 +884,7 @@ pub(super) fn run_bp_pass(
     scratch: &mut BpScratch,
 ) {
     bp.plaquette_cache.invalidate();
+    bp.invalidate_all_sqrt();
     if edges.is_empty() {
         bp.residual = 0.0;
         bp.iterations = 0;

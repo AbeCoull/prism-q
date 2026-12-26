@@ -50,8 +50,8 @@ pub(crate) use ozaki::{compose_5q_unitary, compose_6q_unitary};
 pub(in crate::gpu::kernels) use sample::{SAMPLE_BLOCK_LOG, SAMPLE_THREADS, plan_walk};
 pub(crate) use sample::{sample_sorted, walk_moves_fewer_bytes};
 pub(crate) use tiles::{
-    MIXED_TILE_GEOMETRY, launch_apply_mixed_tile, launch_apply_multi_fused_nondiag,
-    launch_apply_qft_block,
+    MIXED_TILE_GEOMETRY, launch_apply_mixed_tile, launch_apply_mixed_tile_batched,
+    launch_apply_multi_fused_nondiag, launch_apply_qft_block,
 };
 
 use expect::PAULI_AMPS_PER_THREAD;

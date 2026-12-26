@@ -6366,3 +6366,27 @@ fn gpu_pinned_subspace_matches_cpu() {
         f.compare_eps(16, &circuit.instructions, 1e-10);
     }
 }
+
+#[test]
+fn gpu_batched_noisy_trajectories_match_cpu_14q() {
+    use prism_q::{BackendKind, NoiseModel, simulate};
+
+    let Some(f) = Fixture::try_new() else { return };
+    let mut circuit = prism_q::circuits::hardware_efficient_ansatz(14, 3, 42);
+    circuit.measure_all();
+    let noise = NoiseModel::uniform_depolarizing(&circuit, 0.01);
+
+    let cpu = simulate(&circuit)
+        .backend(BackendKind::Statevector)
+        .noise(&noise)
+        .seed(42)
+        .shots(64)
+        .unwrap();
+    let gpu = simulate(&circuit)
+        .gpu(f.ctx.clone())
+        .noise(&noise)
+        .seed(42)
+        .shots(64)
+        .unwrap();
+    assert_eq!(cpu.shots, gpu.shots);
+}

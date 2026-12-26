@@ -31,6 +31,41 @@ fn apply_op(state: &mut [Complex64], op: &TileOp<'_>) {
                 *amp *= d[2 * bit(i, a) + bit(i, b)];
             }
         }
+        TileOp::Mono2q { hi, lo, src, scale } => {
+            for i in 0..state.len() {
+                if bit(i, hi) == 0 && bit(i, lo) == 0 {
+                    let idx = [i, i | 1 << lo, i | 1 << hi, i | 1 << hi | 1 << lo];
+                    let v = idx.map(|j| state[j]);
+                    for (r, &j) in idx.iter().enumerate() {
+                        state[j] = scale[r] * v[src[r] as usize];
+                    }
+                }
+            }
+        }
+        TileOp::Block2q {
+            hi,
+            lo,
+            pairing,
+            b0,
+            b1,
+        } => {
+            for i in 0..state.len() {
+                if bit(i, hi) == 0 && bit(i, lo) == 0 {
+                    let idx = [i, i | 1 << lo, i | 1 << hi, i | 1 << hi | 1 << lo];
+                    let ((p0, p1), (q0, q1)) = match pairing {
+                        Block2x2Pairing::Low => ((idx[0], idx[1]), (idx[2], idx[3])),
+                        Block2x2Pairing::High => ((idx[0], idx[2]), (idx[1], idx[3])),
+                        Block2x2Pairing::Fsim => ((idx[0], idx[3]), (idx[1], idx[2])),
+                    };
+                    let (a0, a1) = (state[p0], state[p1]);
+                    state[p0] = b0[0][0] * a0 + b0[0][1] * a1;
+                    state[p1] = b0[1][0] * a0 + b0[1][1] * a1;
+                    let (c0, c1) = (state[q0], state[q1]);
+                    state[q0] = b1[0][0] * c0 + b1[0][1] * c1;
+                    state[q1] = b1[1][0] * c0 + b1[1][1] * c1;
+                }
+            }
+        }
         TileOp::Dense2q { hi, lo, m } => {
             for i in 0..state.len() {
                 if bit(i, hi) == 0 && bit(i, lo) == 0 {

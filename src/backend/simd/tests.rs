@@ -1254,11 +1254,13 @@ fn target_feature_kernel_count_is_pinned() {
     let needle = concat!("target_feature", "(enable");
     let root = env!("CARGO_MANIFEST_DIR");
     // Per-file expected counts; the breakdown makes a drift easy to localise.
-    let expected: [(&str, usize); 21] = [
+    let expected: [(&str, usize); 23] = [
         ("src/backend/simd/mod.rs", 3),
         ("src/backend/simd/gate1q.rs", 18),
         ("src/backend/simd/gate2q.rs", 8),
+        ("src/backend/simd/gate2q_structured.rs", 8),
         ("src/backend/simd/kraus.rs", 6),
+        ("src/backend/simd/reg3q.rs", 1),
         ("src/backend/simd/slice.rs", 21),
         ("src/backend/simd/walsh.rs", 2),
         ("src/backend/word_ops.rs", 3),
@@ -1308,4 +1310,255 @@ fn simd_tier_matches_word_tier() {
         simd_tier() == SimdTier::Avx512,
         has_avx2_fma() && word_tier() == WordTier::Avx512
     );
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn structured_2q_kernels_match_reference_all_pairings_and_orientations() {
+    use crate::gates::{Block2x2Pairing, Matrix4Structure, classify_4x4_structure};
+
+    let z = c(0.0, 0.0);
+    let p0 = Complex64::from_polar(1.0, 0.31);
+    let p1 = Complex64::from_polar(1.0, -0.77);
+    let p2 = Complex64::from_polar(1.0, 1.23);
+    let p3 = Complex64::from_polar(1.0, -2.11);
+    let diag = [[p0, z, z, z], [z, p1, z, z], [z, z, p2, z], [z, z, z, p3]];
+    assert!(matches!(
+        classify_4x4_structure(&diag),
+        Matrix4Structure::Diagonal(_)
+    ));
+
+    let mono_phased = [[z, z, p0, z], [p1, z, z, z], [z, z, z, p2], [z, p3, z, z]];
+    assert!(matches!(
+        classify_4x4_structure(&mono_phased),
+        Matrix4Structure::Monomial { .. }
+    ));
+
+    let b0 = [
+        [c(0.6, 0.2), c(-0.3, 0.714142842854285)],
+        [c(0.3, 0.714142842854285), c(0.6, -0.2)],
+    ];
+    let b1 = [
+        [c(0.5, -0.4), c(0.4, 0.6557438524302)],
+        [c(-0.4, 0.6557438524302), c(0.5, 0.4)],
+    ];
+    let build_block = |pairing: Block2x2Pairing| {
+        let mut m = [[z; 4]; 4];
+        let (pa, pb) = match pairing {
+            Block2x2Pairing::Low => ([0, 1], [2, 3]),
+            Block2x2Pairing::High => ([0, 2], [1, 3]),
+            Block2x2Pairing::Fsim => ([0, 3], [1, 2]),
+        };
+        for r in 0..2 {
+            for col in 0..2 {
+                m[pa[r]][pa[col]] = b0[r][col];
+                m[pb[r]][pb[col]] = b1[r][col];
+            }
+        }
+        m
+    };
+    let block_low = build_block(Block2x2Pairing::Low);
+    let block_high = build_block(Block2x2Pairing::High);
+    let block_fsim = build_block(Block2x2Pairing::Fsim);
+    assert!(matches!(
+        classify_4x4_structure(&block_low),
+        Matrix4Structure::Block2x2 {
+            pairing: Block2x2Pairing::Low,
+            ..
+        }
+    ));
+    assert!(matches!(
+        classify_4x4_structure(&block_high),
+        Matrix4Structure::Block2x2 {
+            pairing: Block2x2Pairing::High,
+            ..
+        }
+    ));
+    assert!(matches!(
+        classify_4x4_structure(&block_fsim),
+        Matrix4Structure::Block2x2 {
+            pairing: Block2x2Pairing::Fsim,
+            ..
+        }
+    ));
+
+    let mats = [
+        ("diag", diag),
+        ("cx", cx_4x4()),
+        ("mono_phased", mono_phased),
+        ("block_low", block_low),
+        ("block_high", block_high),
+        ("block_fsim", block_fsim),
+        ("dense", dense_4x4()),
+    ];
+    for n in [2usize, 4, 6] {
+        let dim = 1usize << n;
+        let base_state: Vec<Complex64> = (0..dim)
+            .map(|i| {
+                c(
+                    ((i * 37 + 5) % 97) as f64 * 0.01 - 0.5,
+                    ((i * 19 + 11) % 89) as f64 * 0.01 - 0.4,
+                )
+            })
+            .collect();
+        let pairs: Vec<(usize, usize)> = if n == 2 {
+            vec![(0, 1), (1, 0)]
+        } else {
+            vec![
+                (0, 1),
+                (1, 0),
+                (0, 3),
+                (3, 0),
+                (1, 3),
+                (3, 1),
+                (2, n - 1),
+                (n - 1, 2),
+            ]
+        };
+        for (name, mat) in &mats {
+            let prepared = PreparedGate2q::new(mat);
+            for &(q0, q1) in &pairs {
+                let mut expected = base_state.clone();
+                apply_2q_reference(&mut expected, mat, q0, q1);
+
+                let mut got_full = base_state.clone();
+                prepared.apply_full(&mut got_full, n, q0, q1);
+                assert_state_close(
+                    &got_full,
+                    &expected,
+                    &format!("{name} full n={n} ({q0},{q1})"),
+                );
+
+                let mut got_tiled = base_state.clone();
+                prepared.apply_tiled(&mut got_tiled, n, q0, q1);
+                assert_state_close(
+                    &got_tiled,
+                    &expected,
+                    &format!("{name} tiled n={n} ({q0},{q1})"),
+                );
+
+                #[cfg(feature = "parallel")]
+                {
+                    let mut got_groups = base_state.clone();
+                    let n_iter = dim >> 2;
+                    let half = (n_iter / 2).max(1);
+                    let mut first = 0;
+                    while first < n_iter {
+                        // SAFETY: disjoint aligned ranges covering `got_groups`.
+                        unsafe {
+                            prepared.apply_groups_ptr(
+                                got_groups.as_mut_ptr() as *mut f64,
+                                first,
+                                half,
+                                q0,
+                                q1,
+                            );
+                        }
+                        first += half;
+                    }
+                    assert_state_close(
+                        &got_groups,
+                        &expected,
+                        &format!("{name} groups n={n} ({q0},{q1})"),
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[test]
+fn reg3q_in_register_matches_scalar_all_ops() {
+    use crate::gates::Gate;
+    let m0 = Gate::Rx(0.41).matrix_2x2();
+    let m1 = Gate::Ry(-0.73).matrix_2x2();
+    let m2 = crate::gates::mat_mul_2x2(&Gate::Rz(0.55).matrix_2x2(), &Gate::H.matrix_2x2());
+    let ops = vec![
+        Reg3qOp::Gate1q { q: 0, m: m0 },
+        Reg3qOp::Gate1q { q: 1, m: m1 },
+        Reg3qOp::Gate1q { q: 2, m: m2 },
+        Reg3qOp::Cx {
+            control: 0,
+            target: 1,
+        },
+        Reg3qOp::Cx {
+            control: 1,
+            target: 0,
+        },
+        Reg3qOp::Cx {
+            control: 0,
+            target: 2,
+        },
+        Reg3qOp::Cx {
+            control: 2,
+            target: 0,
+        },
+        Reg3qOp::Cx {
+            control: 1,
+            target: 2,
+        },
+        Reg3qOp::Cx {
+            control: 2,
+            target: 1,
+        },
+        Reg3qOp::Swap { lo: 0, hi: 1 },
+        Reg3qOp::Swap { lo: 0, hi: 2 },
+        Reg3qOp::Swap { lo: 1, hi: 2 },
+        Reg3qOp::Gate1q { q: 0, m: m2 },
+        Reg3qOp::Gate1q { q: 1, m: m0 },
+        Reg3qOp::Gate1q { q: 2, m: m1 },
+    ];
+    for len in [8usize, 64, 256] {
+        let base: Vec<Complex64> = (0..len)
+            .map(|i| {
+                c(
+                    ((i * 29 + 3) % 71) as f64 * 0.02 - 0.7,
+                    ((i * 13 + 7) % 67) as f64 * 0.02 - 0.6,
+                )
+            })
+            .collect();
+        let mut expected = base.clone();
+        for op in &ops {
+            match *op {
+                Reg3qOp::Gate1q { q, m } => {
+                    let bit = 1usize << q;
+                    for blk in expected.as_chunks_mut::<8>().0 {
+                        for i in 0..8 {
+                            if i & bit == 0 {
+                                let (a, b) = (blk[i], blk[i | bit]);
+                                blk[i] = m[0][0] * a + m[0][1] * b;
+                                blk[i | bit] = m[1][0] * a + m[1][1] * b;
+                            }
+                        }
+                    }
+                }
+                Reg3qOp::Cx { control, target } => {
+                    let cb = 1usize << control;
+                    let tb = 1usize << target;
+                    for blk in expected.as_chunks_mut::<8>().0 {
+                        for i in 0..8 {
+                            if (i & cb) != 0 && (i & tb) == 0 {
+                                blk.swap(i, i | tb);
+                            }
+                        }
+                    }
+                }
+                Reg3qOp::Swap { lo, hi } => {
+                    let lb = 1usize << lo;
+                    let hb = 1usize << hi;
+                    for blk in expected.as_chunks_mut::<8>().0 {
+                        for i in 0..8 {
+                            if (i & lb) != 0 && (i & hb) == 0 {
+                                blk.swap(i, i ^ lb ^ hb);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let mut got = base;
+        apply_reg3q_tile(&mut got, &ops);
+        assert_state_close(&got, &expected, &format!("reg3q len={len}"));
+    }
 }

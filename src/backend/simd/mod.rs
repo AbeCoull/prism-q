@@ -27,7 +27,11 @@ use crate::backend::word_ops::{WordTier, word_tier};
 
 mod gate1q;
 mod gate2q;
+#[cfg(target_arch = "x86_64")]
+mod gate2q_structured;
 mod kraus;
+#[cfg(target_arch = "x86_64")]
+mod reg3q;
 mod slice;
 mod walsh;
 
@@ -35,6 +39,8 @@ pub(crate) use gate1q::{PreparedGate1q, apply_1q_sandwich_blocked, apply_diagona
 pub(crate) use gate2q::PreparedGate2q;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use kraus::PreparedKraus2q;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use reg3q::{Reg3qOp, apply_reg3q_tile};
 #[cfg(feature = "distributed")]
 pub(crate) use slice::combine_global_half;
 pub(crate) use slice::{

@@ -20,6 +20,8 @@ enum Prepared {
         target: usize,
     },
     Swap(usize, usize),
+    #[cfg(target_arch = "x86_64")]
+    Reg3q(Vec<simd::Reg3qOp>),
 }
 
 impl Prepared {
@@ -126,6 +128,8 @@ fn apply_ops(tile: &mut [Complex64], base: usize, bits: usize, rest: &[usize], o
                     }
                 }
             }
+            #[cfg(target_arch = "x86_64")]
+            Prepared::Reg3q(reg_ops) => simd::apply_reg3q_tile(tile, reg_ops),
             Prepared::Diagonal {
                 a,
                 b,
@@ -134,18 +138,55 @@ fn apply_ops(tile: &mut [Complex64], base: usize, bits: usize, rest: &[usize], o
                 phases,
             } => {
                 let fixed = usize::from(base & outer_a != 0) * 2 + usize::from(base & outer_b != 0);
-                if *a == 0 && *b == 0 {
+                let (a, b) = (*a, *b);
+                let one = Complex64::new(1.0, 0.0);
+                if a == 0 && b == 0 {
                     let phase = phases[fixed];
-                    if phase != Complex64::new(1.0, 0.0) {
-                        for value in tile.iter_mut() {
-                            *value *= phase;
-                        }
+                    if phase != one {
+                        simd::scale_complex_slice(tile, phase);
                     }
-                    continue;
-                }
-                for (i, value) in tile.iter_mut().enumerate() {
-                    let index = fixed | (usize::from(i & a != 0) * 2) | usize::from(i & b != 0);
-                    *value *= phases[index];
+                } else if a == b {
+                    simd::apply_diagonal_sequential(
+                        tile,
+                        a.trailing_zeros() as usize,
+                        phases[0],
+                        phases[3],
+                        phases[0] == one,
+                    );
+                } else if a != 0 && b == 0 {
+                    let (d0, d1) = (phases[fixed], phases[fixed | 2]);
+                    simd::apply_diagonal_sequential(
+                        tile,
+                        a.trailing_zeros() as usize,
+                        d0,
+                        d1,
+                        d0 == one,
+                    );
+                } else if a == 0 {
+                    let (d0, d1) = (phases[fixed], phases[fixed | 1]);
+                    simd::apply_diagonal_sequential(
+                        tile,
+                        b.trailing_zeros() as usize,
+                        d0,
+                        d1,
+                        d0 == one,
+                    );
+                } else if a > b {
+                    let lo_bit = b.trailing_zeros() as usize;
+                    let (s0, s1) = (phases[0] == one, phases[2] == one);
+                    for blk in tile.chunks_exact_mut(a << 1) {
+                        let (p0, p1) = blk.split_at_mut(a);
+                        simd::apply_diagonal_sequential(p0, lo_bit, phases[0], phases[1], s0);
+                        simd::apply_diagonal_sequential(p1, lo_bit, phases[2], phases[3], s1);
+                    }
+                } else {
+                    let lo_bit = a.trailing_zeros() as usize;
+                    let (s0, s1) = (phases[0] == one, phases[1] == one);
+                    for blk in tile.chunks_exact_mut(b << 1) {
+                        let (p0, p1) = blk.split_at_mut(b);
+                        simd::apply_diagonal_sequential(p0, lo_bit, phases[0], phases[2], s0);
+                        simd::apply_diagonal_sequential(p1, lo_bit, phases[1], phases[3], s1);
+                    }
                 }
             }
         }
@@ -377,6 +418,45 @@ impl StatevectorBackend {
                     let mut tables = Box::new(DiagBatchTables::empty());
                     assert!(fill_diagonal_batch_tables(&entries, &mut tables));
                     prepared.push(Prepared::DiagonalBatch(tables));
+                    continue;
+                }
+                cursor = start;
+            }
+            #[cfg(target_arch = "x86_64")]
+            if bits >= 3 && simd::has_avx2_fma() {
+                let start = cursor;
+                let mut reg_ops = Vec::new();
+                while cursor < indices.len() {
+                    let op = match &actions[indices[cursor]] {
+                        Action::One(q, m) if plan.map[*q] < 3 => Some(simd::Reg3qOp::Gate1q {
+                            q: plan.map[*q] as u8,
+                            m: *m,
+                        }),
+                        Action::Cx(a, b) if plan.map[*a] < 3 && plan.map[*b] < 3 => {
+                            Some(simd::Reg3qOp::Cx {
+                                control: plan.map[*a] as u8,
+                                target: plan.map[*b] as u8,
+                            })
+                        }
+                        Action::Swap(a, b) if plan.map[*a] < 3 && plan.map[*b] < 3 => {
+                            let ma = plan.map[*a] as u8;
+                            let mb = plan.map[*b] as u8;
+                            Some(simd::Reg3qOp::Swap {
+                                lo: ma.min(mb),
+                                hi: ma.max(mb),
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(op) = op {
+                        reg_ops.push(op);
+                        cursor += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if reg_ops.len() >= 3 {
+                    prepared.push(Prepared::Reg3q(reg_ops));
                     continue;
                 }
                 cursor = start;

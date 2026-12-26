@@ -7,12 +7,12 @@ use super::{
     EIGEN_PAIR_TOL, ENV_SQRT_REG, EdgeUpdateOutput, MAX_EIGEN_SWEEPS, PIN_COND_LIMIT,
     PIN_DENOM_FLOOR, PepoSite,
 };
-use crate::backend::gemm::{gemm_nn_f64, gemm_nt_f64};
+use crate::backend::gemm::{gemm_nn_f64_seq, gemm_nt_f64_seq};
 use crate::backend::mpo::ptm::{
     fold_1q_channel_into_1q_ptm, fold_1q_channel_into_2q_ptm, fold_2q_channel_into_2q_ptm,
 };
 use crate::backend::tensor_linalg::{
-    SvdWorkspace, ThinQr, svd_with_workspace_seq, truncated_svd_rank,
+    SvdWorkspace, ThinQr, scratch_slice, svd_with_workspace_seq, truncated_svd_rank,
 };
 use crate::backend::tn_bp::BondEdge;
 use crate::circuit::noise::NoiseEvent;
@@ -23,6 +23,26 @@ pub(super) struct EdgeScratch {
     qr_u: ThinQr<f64>,
     qr_v: ThinQr<f64>,
     svd: SvdWorkspace<f64>,
+    buf_a: Vec<f64>,
+    buf_b: Vec<f64>,
+    perm: Vec<f64>,
+    mat_col: Vec<f64>,
+    phi: Vec<f64>,
+    theta: Vec<f64>,
+    theta_col: Vec<f64>,
+    p_col: Vec<f64>,
+    p_row: Vec<f64>,
+    l_fac: Vec<f64>,
+    r_fac: Vec<f64>,
+    s_vals: Vec<f64>,
+    q_row: Vec<f64>,
+    fac_rk: Vec<f64>,
+    merged: Vec<f64>,
+    last_layout: Vec<f64>,
+    w_ext: Vec<f64>,
+    w_ext_next: Vec<f64>,
+    c_u: Vec<f64>,
+    c_v: Vec<f64>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -46,14 +66,18 @@ pub(super) fn evolve_edge_pair(
     let d_u_ext = site_u.bond_prod() / d_old;
     let d_v_ext = site_v.bond_prod() / d_old;
 
-    // 1. Gauge external legs of u and v with precomputed R = sqrt(M_hs).
-    let weighted_u = gauge_external_legs(&site_u, slot_u, msgs_hs_sqrt);
-    let weighted_v = gauge_external_legs(&site_v, slot_v, msgs_hs_sqrt);
-
-    // 2. Permute shared leg to last -> [4, D_ext, d_old], transpose to col-major [D_ext, 4 * d_old].
-    let mut perm_u = vec![0.0; weighted_u.len()];
-    move_leg_to_last_4(&mut perm_u, &weighted_u, &site_u.dims, slot_u);
-    let mut mat_u_col = vec![0.0; d_u_ext * 4 * d_old];
+    // 1. Gauge external legs of u, permute shared leg last, pack col-major, run thin QR.
+    let len_u = site_u.data.len();
+    gauge_external_legs_into(
+        &site_u,
+        slot_u,
+        msgs_hs_sqrt,
+        &mut scratch.buf_a,
+        &mut scratch.buf_b,
+    );
+    let perm_u = scratch_slice(&mut scratch.perm, len_u);
+    move_leg_to_last_4(perm_u, &scratch.buf_a[..len_u], &site_u.dims, slot_u);
+    let mat_u_col = scratch_slice(&mut scratch.mat_col, d_u_ext * 4 * d_old);
     for p in 0..4 {
         for ext in 0..d_u_ext {
             let src = &perm_u[(p * d_u_ext + ext) * d_old..(p * d_u_ext + ext + 1) * d_old];
@@ -63,10 +87,21 @@ pub(super) fn evolve_edge_pair(
             }
         }
     }
+    scratch.qr_u.factorize_seq(mat_u_col, d_u_ext, 4 * d_old);
+    let r_u = scratch.qr_u.rank.max(1);
 
-    let mut perm_v = vec![0.0; weighted_v.len()];
-    move_leg_to_last_4(&mut perm_v, &weighted_v, &site_v.dims, slot_v);
-    let mut mat_v_col = vec![0.0; d_v_ext * 4 * d_old];
+    // 2. Gauge external legs of v, permute shared leg last, pack col-major, run thin QR.
+    let len_v = site_v.data.len();
+    gauge_external_legs_into(
+        &site_v,
+        slot_v,
+        msgs_hs_sqrt,
+        &mut scratch.buf_a,
+        &mut scratch.buf_b,
+    );
+    let perm_v = scratch_slice(&mut scratch.perm, len_v);
+    move_leg_to_last_4(perm_v, &scratch.buf_a[..len_v], &site_v.dims, slot_v);
+    let mat_v_col = scratch_slice(&mut scratch.mat_col, d_v_ext * 4 * d_old);
     for p in 0..4 {
         for ext in 0..d_v_ext {
             let src = &perm_v[(p * d_v_ext + ext) * d_old..(p * d_v_ext + ext + 1) * d_old];
@@ -76,30 +111,28 @@ pub(super) fn evolve_edge_pair(
             }
         }
     }
-
-    // 3. Reduced thin QR on u and v using Par::Seq with reused scratch.
-    scratch.qr_u.factorize_seq(&mat_u_col, d_u_ext, 4 * d_old);
-    let r_u = scratch.qr_u.rank.max(1);
-    scratch.qr_v.factorize_seq(&mat_v_col, d_v_ext, 4 * d_old);
+    scratch.qr_v.factorize_seq(mat_v_col, d_v_ext, 4 * d_old);
     let r_v = scratch.qr_v.rank.max(1);
 
-    // 4. Contract R_u (r_u * 4 x d_old) * R_v^T (d_old x r_v * 4) -> Phi [(a_u, p_u), (a_v, p_v)].
+    // 3. Contract R_u (r_u * 4 x d_old) * R_v^T (d_old x r_v * 4) -> Phi [(a_u, p_u), (a_v, p_v)].
     let m = r_u * 4;
     let n = r_v * 4;
-    let mut phi = vec![0.0; m * n];
+    let phi = scratch_slice(&mut scratch.phi, m * n);
     if scratch.qr_u.rank > 0 && scratch.qr_v.rank > 0 {
-        gemm_nt_f64(
-            &mut phi,
+        gemm_nt_f64_seq(
+            phi,
             &scratch.qr_u.r[..m * d_old],
             &scratch.qr_v.r[..n * d_old],
             m,
             d_old,
             n,
         );
+    } else {
+        phi.fill(0.0);
     }
 
-    // 5. Apply 16x16 PTM in-place into Theta [a_u * 4 + p_u', a_v * 4 + p_v'].
-    let mut theta = vec![0.0; m * n];
+    // 4. Apply 16x16 PTM into Theta [a_u * 4 + p_u', a_v * 4 + p_v'].
+    let theta = scratch_slice(&mut scratch.theta, m * n);
     for au in 0..r_u {
         let row_base = au * 4;
         for av in 0..r_v {
@@ -125,9 +158,9 @@ pub(super) fn evolve_edge_pair(
         }
     }
 
-    // 6. Factorize Theta with Rank-1 Wedderburn trace-leg pinning when truncating.
-    let (l_fac, r_fac, d_new, discarded, s_vals) = if m.min(n) > max_bond_dim {
-        let c_u = build_reduced_trace_vec(
+    // 5. Factorize Theta with Rank-1 Wedderburn trace-leg pinning when truncating.
+    let (d_new, discarded) = if m.min(n) > max_bond_dim {
+        build_reduced_trace_vec_into(
             &site_u,
             slot_u,
             msgs_hs_inv_sqrt,
@@ -135,8 +168,11 @@ pub(super) fn evolve_edge_pair(
             &scratch.qr_u.q,
             d_u_ext,
             r_u,
+            &mut scratch.w_ext,
+            &mut scratch.w_ext_next,
+            &mut scratch.c_u,
         );
-        let c_v = build_reduced_trace_vec(
+        build_reduced_trace_vec_into(
             &site_v,
             slot_v,
             msgs_hs_inv_sqrt,
@@ -144,51 +180,51 @@ pub(super) fn evolve_edge_pair(
             &scratch.qr_v.q,
             d_v_ext,
             r_v,
+            &mut scratch.w_ext,
+            &mut scratch.w_ext_next,
+            &mut scratch.c_v,
         );
-        factorize_theta_wedderburn(
-            &theta,
-            m,
-            n,
-            &c_u,
-            &c_v,
-            max_bond_dim,
-            svd_epsilon,
-            &mut scratch.svd,
-        )
+        factorize_theta_wedderburn(m, n, max_bond_dim, svd_epsilon, scratch)
     } else {
-        factorize_theta_svd(&theta, m, n, max_bond_dim, svd_epsilon, &mut scratch.svd)
+        factorize_theta_svd(m, n, max_bond_dim, svd_epsilon, scratch)
     };
 
-    // 7. Absorb L into Q_u (un-gauging external legs) and R_fac into Q_v.
-    let new_u_data = rebuild_site_from_qr(
+    // 6. Absorb L into Q_u (un-gauging external legs) and R_fac into Q_v in place.
+    rebuild_site_from_qr_into(
         &scratch.qr_u.q[..d_u_ext * r_u],
-        &l_fac,
+        &scratch.l_fac[..m * d_new],
         d_u_ext,
         r_u,
         d_new,
-        &site_u,
+        &mut site_u,
         slot_u,
         msgs_hs_inv_sqrt,
         true,
+        &mut scratch.q_row,
+        &mut scratch.fac_rk,
+        &mut scratch.merged,
+        &mut scratch.last_layout,
+        &mut scratch.buf_a,
     );
-    let new_v_data = rebuild_site_from_qr(
+    rebuild_site_from_qr_into(
         &scratch.qr_v.q[..d_v_ext * r_v],
-        &r_fac,
+        &scratch.r_fac[..d_new * n],
         d_v_ext,
         r_v,
         d_new,
-        &site_v,
+        &mut site_v,
         slot_v,
         msgs_hs_inv_sqrt,
         false,
+        &mut scratch.q_row,
+        &mut scratch.fac_rk,
+        &mut scratch.merged,
+        &mut scratch.last_layout,
+        &mut scratch.buf_a,
     );
 
-    site_u.dims[slot_u] = d_new;
-    site_u.data = new_u_data;
-    site_v.dims[slot_v] = d_new;
-    site_v.data = new_v_data;
-
     // Warm-start diagonal HS-BP message from the kept singular weights.
+    let s_vals = &scratch.s_vals[..d_new];
     let mut hs_msg = vec![0.0; d_new * d_new];
     let mut hs_sqrt = vec![0.0; d_new * d_new];
     let mut hs_inv_sqrt = vec![0.0; d_new * d_new];
@@ -228,13 +264,17 @@ pub(super) fn evolve_edge_pair(
     }
 }
 
-fn gauge_external_legs(
+fn gauge_external_legs_into(
     site: &PepoSite,
     skip_slot: usize,
     msgs_hs_sqrt: &[[Vec<f64>; 2]],
-) -> Vec<f64> {
-    let mut cur = site.data.clone();
-    let mut next = vec![0.0; cur.len()];
+    cur: &mut Vec<f64>,
+    next: &mut Vec<f64>,
+) {
+    let len = site.data.len();
+    cur.resize(len, 0.0);
+    cur[..len].copy_from_slice(&site.data);
+    next.resize(len, 0.0);
     for (j, leg) in site.neighbors.iter().enumerate() {
         if j == skip_slot || site.dims[j] <= 1 {
             continue;
@@ -243,13 +283,20 @@ fn gauge_external_legs(
         let r = &msgs_hs_sqrt[leg.edge][1 - leg.side];
         let outer_bonds: usize = site.dims[..j].iter().product();
         let inner: usize = site.dims[j + 1..].iter().product();
-        apply_leg_matrix_f64(&mut next, &cur, 4 * outer_bonds, d_j, inner, r);
-        std::mem::swap(&mut cur, &mut next);
+        apply_leg_matrix_f64(
+            &mut next[..len],
+            &cur[..len],
+            4 * outer_bonds,
+            d_j,
+            inner,
+            r,
+        );
+        std::mem::swap(cur, next);
     }
-    cur
 }
 
-fn build_reduced_trace_vec(
+#[allow(clippy::too_many_arguments)]
+fn build_reduced_trace_vec_into(
     site: &PepoSite,
     skip_slot: usize,
     msgs_hs_inv_sqrt: &[[Vec<f64>; 2]],
@@ -257,65 +304,66 @@ fn build_reduced_trace_vec(
     q_col: &[f64],
     d_ext: usize,
     rank: usize,
-) -> Vec<f64> {
+    w_ext: &mut Vec<f64>,
+    w_ext_next: &mut Vec<f64>,
+    out_c: &mut Vec<f64>,
+) {
     // External trace weight vector w_ext = kron_{j != skip_slot} (R_inv_j * c_{nbr_j -> site}).
-    let mut ext_vecs: SmallVec<[Vec<f64>; 6]> = SmallVec::new();
+    w_ext.clear();
+    w_ext.push(1.0);
+    let mut leg_w: SmallVec<[f64; 32]> = SmallVec::new();
     for (j, leg) in site.neighbors.iter().enumerate() {
         if j == skip_slot {
             continue;
         }
         let d_j = site.dims[j];
         let c_in = &msgs_tr[leg.edge][1 - leg.side];
+        leg_w.clear();
         if d_j > 1 {
             let r_inv = &msgs_hs_inv_sqrt[leg.edge][1 - leg.side];
-            let mut w = vec![0.0; d_j];
             for r in 0..d_j {
                 let row = &r_inv[r * d_j..(r + 1) * d_j];
-                w[r] = dot_slice(row, c_in);
+                leg_w.push(dot_slice(row, c_in));
             }
-            ext_vecs.push(w);
         } else {
-            ext_vecs.push(c_in.clone());
+            leg_w.extend_from_slice(c_in);
         }
-    }
-
-    let mut w_ext = vec![1.0f64];
-    for v in &ext_vecs {
-        let mut next = Vec::with_capacity(w_ext.len() * v.len());
-        for &a in &w_ext {
-            for &b in v {
-                next.push(a * b);
+        w_ext_next.clear();
+        w_ext_next.reserve(w_ext.len() * leg_w.len());
+        for &a in w_ext.iter() {
+            for &b in &leg_w {
+                w_ext_next.push(a * b);
             }
         }
-        w_ext = next;
+        std::mem::swap(w_ext, w_ext_next);
     }
     debug_assert_eq!(w_ext.len(), d_ext);
 
-    let mut c = vec![0.0; rank * 4];
+    out_c.resize(rank * 4, 0.0);
+    out_c[..rank * 4].fill(0.0);
     for a in 0..rank {
         let q_a = &q_col[a * d_ext..(a + 1) * d_ext];
-        c[a * 4] = dot_slice(&w_ext, q_a);
+        out_c[a * 4] = dot_slice(w_ext, q_a);
     }
-    c
 }
 
-#[allow(clippy::too_many_arguments)]
 fn factorize_theta_wedderburn(
-    theta: &[f64],
     m: usize,
     n: usize,
-    c_u: &[f64],
-    c_v: &[f64],
     max_bond_dim: usize,
     svd_epsilon: f64,
-    svd_ws: &mut SvdWorkspace<f64>,
-) -> (Vec<f64>, Vec<f64>, usize, f64, Vec<f64>) {
+    scratch: &mut EdgeScratch,
+) -> (usize, f64) {
     // p_col = Theta * c_v (len m), p_row = c_u^T * Theta (len n), denom = c_u^T * p_col.
-    let mut p_col = vec![0.0; m];
+    let theta = &scratch.theta[..m * n];
+    let c_u = &scratch.c_u[..m];
+    let c_v = &scratch.c_v[..n];
+    let p_col = scratch_slice(&mut scratch.p_col, m);
     for (i, row) in theta.chunks_exact(n).enumerate() {
         p_col[i] = dot_slice(row, c_v);
     }
-    let mut p_row = vec![0.0; n];
+    let p_row = scratch_slice(&mut scratch.p_row, n);
+    p_row.fill(0.0);
     for (i, row) in theta.chunks_exact(n).enumerate() {
         let cu = c_u[i];
         if cu != 0.0 {
@@ -324,9 +372,9 @@ fn factorize_theta_wedderburn(
             }
         }
     }
-    let denom = dot_slice(c_u, &p_col);
-    let alpha = l2_norm_slice(&p_col);
-    let beta = l2_norm_slice(&p_row);
+    let denom = dot_slice(c_u, p_col);
+    let alpha = l2_norm_slice(p_col);
+    let beta = l2_norm_slice(p_row);
     let theta_frob = l2_norm_slice(theta);
 
     if !denom.is_finite()
@@ -334,12 +382,12 @@ fn factorize_theta_wedderburn(
         || alpha <= 1e-30
         || beta <= 1e-30
     {
-        return factorize_theta_svd(theta, m, n, max_bond_dim, svd_epsilon, svd_ws);
+        return factorize_theta_svd(m, n, max_bond_dim, svd_epsilon, scratch);
     }
 
     let s0 = (alpha * beta) / denom.abs();
     if !s0.is_finite() || (theta_frob > 0.0 && s0 > PIN_COND_LIMIT * theta_frob) {
-        return factorize_theta_svd(theta, m, n, max_bond_dim, svd_epsilon, svd_ws);
+        return factorize_theta_svd(m, n, max_bond_dim, svd_epsilon, scratch);
     }
 
     let inv_alpha = 1.0 / alpha;
@@ -348,8 +396,8 @@ fn factorize_theta_wedderburn(
     let sq0 = s0.sqrt();
 
     if max_bond_dim == 1 {
-        let mut l_fac = vec![0.0; m];
-        let mut r_fac = vec![0.0; n];
+        let l_fac = scratch_slice(&mut scratch.l_fac, m);
+        let r_fac = scratch_slice(&mut scratch.r_fac, n);
         for i in 0..m {
             l_fac[i] = p_col[i] * inv_alpha * sq0;
         }
@@ -372,12 +420,14 @@ fn factorize_theta_wedderburn(
         } else {
             0.0
         };
-        return (l_fac, r_fac, 1, discarded, vec![s0]);
+        scratch.s_vals.clear();
+        scratch.s_vals.push(s0);
+        return (1, discarded);
     }
 
     // Deflate rank-1 pinned trace component in column-major order for svd_with_workspace_seq.
     let inv_denom = 1.0 / denom;
-    let mut theta_rem_col = vec![0.0; m * n];
+    let theta_rem_col = scratch_slice(&mut scratch.theta_col, m * n);
     for i in 0..m {
         let src = &theta[i * n..(i + 1) * n];
         let pc = p_col[i] * inv_denom;
@@ -386,8 +436,8 @@ fn factorize_theta_wedderburn(
         }
     }
 
-    svd_with_workspace_seq(svd_ws, &theta_rem_col, m, n);
-    let svd = &svd_ws.result;
+    svd_with_workspace_seq(&mut scratch.svd, theta_rem_col, m, n);
+    let svd = &scratch.svd.result;
     let rem_cap = max_bond_dim - 1;
     let rem_total_sq: f64 = svd.s.iter().map(|s| s * s).sum();
     let keep_rem = if svd.s.is_empty() || svd.s[0] <= svd_epsilon * s0.max(1e-30) {
@@ -404,10 +454,10 @@ fn factorize_theta_wedderburn(
     };
 
     let d_new = 1 + keep_rem;
-    let mut l_fac = vec![0.0; m * d_new];
-    let mut r_fac = vec![0.0; d_new * n];
-    let mut s_vals = Vec::with_capacity(d_new);
-    s_vals.push(s0);
+    let l_fac = scratch_slice(&mut scratch.l_fac, m * d_new);
+    let r_fac = scratch_slice(&mut scratch.r_fac, d_new * n);
+    scratch.s_vals.clear();
+    scratch.s_vals.push(s0);
 
     for i in 0..m {
         l_fac[i * d_new] = p_col[i] * inv_alpha * sq0;
@@ -419,7 +469,7 @@ fn factorize_theta_wedderburn(
     for k in 0..keep_rem {
         let sk = svd.s[k];
         let sq = sk.sqrt();
-        s_vals.push(sk);
+        scratch.s_vals.push(sk);
         let u_col = &svd.u[k * m..(k + 1) * m];
         for i in 0..m {
             l_fac[i * d_new + (k + 1)] = u_col[i] * sq;
@@ -431,26 +481,26 @@ fn factorize_theta_wedderburn(
         }
     }
 
-    (l_fac, r_fac, d_new, discarded, s_vals)
+    (d_new, discarded)
 }
 
 fn factorize_theta_svd(
-    theta: &[f64],
     m: usize,
     n: usize,
     max_bond_dim: usize,
     svd_epsilon: f64,
-    svd_ws: &mut SvdWorkspace<f64>,
-) -> (Vec<f64>, Vec<f64>, usize, f64, Vec<f64>) {
-    let mut theta_col = vec![0.0; m * n];
+    scratch: &mut EdgeScratch,
+) -> (usize, f64) {
+    let theta = &scratch.theta[..m * n];
+    let theta_col = scratch_slice(&mut scratch.theta_col, m * n);
     for i in 0..m {
         let src = &theta[i * n..(i + 1) * n];
         for j in 0..n {
             theta_col[j * m + i] = src[j];
         }
     }
-    svd_with_workspace_seq(svd_ws, &theta_col, m, n);
-    let svd = &svd_ws.result;
+    svd_with_workspace_seq(&mut scratch.svd, theta_col, m, n);
+    let svd = &scratch.svd.result;
     let d_new = truncated_svd_rank(&svd.s, svd_epsilon, max_bond_dim).max(1);
     let total_sq: f64 = svd.s.iter().map(|s| s * s).sum();
     let drop_sq: f64 = svd.s[d_new.min(svd.s.len())..].iter().map(|s| s * s).sum();
@@ -460,14 +510,16 @@ fn factorize_theta_svd(
         0.0
     };
     let full_k = svd.s.len();
-    let mut l_fac = vec![0.0; m * d_new];
-    let mut r_fac = vec![0.0; d_new * n];
-    let mut s_vals = Vec::with_capacity(d_new);
+    let l_fac = scratch_slice(&mut scratch.l_fac, m * d_new);
+    let r_fac = scratch_slice(&mut scratch.r_fac, d_new * n);
+    l_fac.fill(0.0);
+    r_fac.fill(0.0);
+    scratch.s_vals.clear();
 
     for k in 0..d_new.min(full_k) {
         let sk = svd.s[k];
         let sq = sk.sqrt();
-        s_vals.push(sk);
+        scratch.s_vals.push(sk);
         let u_col = &svd.u[k * m..(k + 1) * m];
         for i in 0..m {
             l_fac[i * d_new + k] = u_col[i] * sq;
@@ -478,27 +530,32 @@ fn factorize_theta_svd(
             *dst = val * sq;
         }
     }
-    while s_vals.len() < d_new {
-        s_vals.push(0.0);
+    while scratch.s_vals.len() < d_new {
+        scratch.s_vals.push(0.0);
     }
 
-    (l_fac, r_fac, d_new, discarded, s_vals)
+    (d_new, discarded)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn rebuild_site_from_qr(
+fn rebuild_site_from_qr_into(
     q_col: &[f64],
     fac: &[f64],
     d_ext: usize,
     rank: usize,
     d_new: usize,
-    site: &PepoSite,
+    site: &mut PepoSite,
     slot: usize,
     msgs_hs_inv_sqrt: &[[Vec<f64>; 2]],
     is_left: bool,
-) -> Vec<f64> {
+    q_row_buf: &mut Vec<f64>,
+    fac_rk_buf: &mut Vec<f64>,
+    merged_buf: &mut Vec<f64>,
+    last_layout_buf: &mut Vec<f64>,
+    tmp_buf: &mut Vec<f64>,
+) {
     // Convert Q from column-major (d_ext x rank) to row-major (d_ext x rank).
-    let mut q_row = vec![0.0; d_ext * rank];
+    let q_row = scratch_slice(q_row_buf, d_ext * rank);
     for a in 0..rank {
         let col = &q_col[a * d_ext..(a + 1) * d_ext];
         for ext in 0..d_ext {
@@ -508,12 +565,12 @@ fn rebuild_site_from_qr(
 
     // Prepare factor as row-major [rank, 4 * d_new] with col = p * d_new + b.
     let cols = 4 * d_new;
-    let fac_rk = if is_left {
+    let fac_rk: &[f64] = if is_left {
         // fac is already [rank * 4, d_new] == [rank, 4 * d_new].
-        fac.to_vec()
+        fac
     } else {
         // fac is [d_new, rank * 4]; transpose to [rank, 4 * d_new].
-        let mut t = vec![0.0; rank * cols];
+        let t = scratch_slice(fac_rk_buf, rank * cols);
         let n = rank * 4;
         for b in 0..d_new {
             let row = &fac[b * n..(b + 1) * n];
@@ -527,11 +584,12 @@ fn rebuild_site_from_qr(
     };
 
     // merged[ext, p, b] = sum_a q_row[ext, a] * fac_rk[a, p * d_new + b].
-    let mut merged = vec![0.0; d_ext * cols];
-    gemm_nn_f64(&mut merged, &q_row, &fac_rk, d_ext, rank, cols);
+    let merged = scratch_slice(merged_buf, d_ext * cols);
+    gemm_nn_f64_seq(merged, q_row, fac_rk, d_ext, rank, cols);
 
     // Transpose [d_ext, 4, d_new] -> [4, d_ext, d_new].
-    let mut last_layout = vec![0.0; 4 * d_ext * d_new];
+    let new_len = 4 * d_ext * d_new;
+    let last_layout = scratch_slice(last_layout_buf, new_len);
     for ext in 0..d_ext {
         for p in 0..4 {
             let src = &merged[ext * cols + p * d_new..ext * cols + (p + 1) * d_new];
@@ -540,28 +598,33 @@ fn rebuild_site_from_qr(
         }
     }
 
-    let mut new_dims: SmallVec<[usize; 6]> = site.dims.iter().copied().collect();
-    new_dims[slot] = d_new;
+    site.dims[slot] = d_new;
+    site.data.resize(new_len, 0.0);
+    move_last_to_leg_4(&mut site.data, last_layout, &site.dims, slot);
 
-    let mut cur = vec![0.0; last_layout.len()];
-    move_last_to_leg_4(&mut cur, &last_layout, &new_dims, slot);
-
-    let mut next = Vec::new();
+    let mut has_ext = false;
     for (j, leg) in site.neighbors.iter().enumerate() {
-        if j == slot || new_dims[j] <= 1 {
+        if j == slot || site.dims[j] <= 1 {
             continue;
         }
-        if next.is_empty() {
-            next.resize(cur.len(), 0.0);
+        if !has_ext {
+            tmp_buf.resize(new_len, 0.0);
+            has_ext = true;
         }
-        let d_j = new_dims[j];
+        let d_j = site.dims[j];
         let r_inv = &msgs_hs_inv_sqrt[leg.edge][1 - leg.side];
-        let outer_bonds: usize = new_dims[..j].iter().product();
-        let inner: usize = new_dims[j + 1..].iter().product();
-        apply_leg_matrix_f64(&mut next, &cur, 4 * outer_bonds, d_j, inner, r_inv);
-        std::mem::swap(&mut cur, &mut next);
+        let outer_bonds: usize = site.dims[..j].iter().product();
+        let inner: usize = site.dims[j + 1..].iter().product();
+        apply_leg_matrix_f64(
+            &mut tmp_buf[..new_len],
+            &site.data,
+            4 * outer_bonds,
+            d_j,
+            inner,
+            r_inv,
+        );
+        site.data.copy_from_slice(&tmp_buf[..new_len]);
     }
-    cur
 }
 
 pub(super) fn compute_gram_hs_outgoing(
@@ -595,7 +658,7 @@ pub(super) fn compute_gram_hs_outgoing(
     move_leg_to_outermost_4(&mut perm, &cur, &site.dims, target_slot);
 
     let mut gram = vec![0.0; d_out * d_out];
-    gemm_nt_f64(&mut gram, &perm, &perm, d_out, cols, d_out);
+    gemm_nt_f64_seq(&mut gram, &perm, &perm, d_out, cols, d_out);
     symmetrize_and_normalize_trace_real(&mut gram, d_out);
     gram
 }
@@ -1001,13 +1064,13 @@ fn apply_leg_matrix_f64(
         return;
     }
     if inner == 1 {
-        gemm_nn_f64(dst, src, mat, outer, dim, dim);
+        gemm_nn_f64_seq(dst, src, mat, outer, dim, dim);
         return;
     }
     // mat is symmetric (R or R_inv), so mat^T * src_blk == mat * src_blk.
     let block = dim * inner;
     for (dst_blk, src_blk) in dst.chunks_exact_mut(block).zip(src.chunks_exact(block)) {
-        gemm_nn_f64(dst_blk, mat, src_blk, dim, dim, inner);
+        gemm_nn_f64_seq(dst_blk, mat, src_blk, dim, dim, inner);
     }
 }
 

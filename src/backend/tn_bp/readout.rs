@@ -15,7 +15,7 @@ use super::bp::{
 };
 use super::linalg::{ONE, ZERO, apply_leg_matrix, move_two_legs_to_last, pauli_matrix};
 use super::{BondEdge, SiteTensor, TensorNetworkBpBackend};
-use crate::backend::gemm::{gemm_nh, gemm_nn};
+use crate::backend::gemm::{gemm_nh_seq, gemm_nn_seq};
 use crate::backend::{BasisSamples, NORM_CLAMP_MIN, measurement_inv_norm};
 use crate::error::{PrismError, Result};
 use crate::hash::FxHashMap;
@@ -283,7 +283,7 @@ fn site_operator_message(
     move_leg_to_outermost(&mut t_perm, &site.data, &site.dims, exclude_slot);
 
     let mut out = vec![ZERO; chi * chi];
-    gemm_nh(&mut out, &w_perm, &t_perm, chi, cols, chi);
+    gemm_nh_seq(&mut out, &w_perm, &t_perm, chi, cols, chi);
     out
 }
 
@@ -415,7 +415,7 @@ fn build_plaquette_vertex_tensor(
         }
     }
     let mut gram = vec![ZERO; lr * lr];
-    gemm_nh(&mut gram, &w_lr, &t_lr, lr, ext, lr);
+    gemm_nh_seq(&mut gram, &w_lr, &t_lr, lr, ext, lr);
 
     let rows = chi_l * chi_l;
     let cols = chi_r * chi_r;
@@ -648,7 +648,7 @@ impl TensorNetworkBpBackend {
             let k = d_sq[i2];
             let n = d_sq[i3];
             let mut prod = vec![ZERO; m * n];
-            gemm_nn(&mut prod, &e_id[i2], &e_id[i3], m, k, n);
+            gemm_nn_seq(&mut prod, &e_id[i2], &e_id[i3], m, k, n);
             prod
         });
         let env_3: [Vec<Complex64>; 4] = std::array::from_fn(|pos| {
@@ -657,7 +657,7 @@ impl TensorNetworkBpBackend {
             let k = d_sq[i1];
             let n = d_sq[(pos + 3) % 4];
             let mut prod = vec![ZERO; m * n];
-            gemm_nn(&mut prod, &e_id[i1], &pair_23[pos], m, k, n);
+            gemm_nn_seq(&mut prod, &e_id[i1], &pair_23[pos], m, k, n);
             prod
         });
 
@@ -794,7 +794,7 @@ impl TensorNetworkBpBackend {
             );
 
             let mut e01_op = vec![ZERO; cp.d_sq[pos3] * cp.d_sq[pos1]];
-            gemm_nn(
+            gemm_nn_seq(
                 &mut e01_op,
                 &e0_op,
                 &e1_op,
@@ -1468,13 +1468,7 @@ impl TensorNetworkBpBackend {
             let mut shot_sites = sites_ref.to_vec();
             let mut shot_bp = BpState {
                 msgs: base_msgs.clone(),
-                dirty: false,
-                residual: 0.0,
-                iterations: 0,
-                scratch: BpScratch::default(),
-                color_edge_count: 0,
-                color_classes: Vec::new(),
-                plaquette_cache: PlaquetteCache::default(),
+                ..BpState::default()
             };
             let mut scratch = BpScratch::default();
             let mut cand = Vec::new();
@@ -1770,7 +1764,7 @@ fn contract_pair(
     let mat_b = permute_tensor(data_b, dims_b, &perm_b);
 
     let mut out_data = vec![ZERO; m * n];
-    gemm_nn(&mut out_data, &mat_a, &mat_b, m, k, n);
+    gemm_nn_seq(&mut out_data, &mat_a, &mat_b, m, k, n);
 
     let mut out_legs = Vec::with_capacity(free_a.len() + free_b.len());
     let mut out_dims = Vec::with_capacity(free_a.len() + free_b.len());

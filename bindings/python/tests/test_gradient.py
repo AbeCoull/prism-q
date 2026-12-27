@@ -4,7 +4,16 @@ import pickle
 import numpy as np
 import pytest
 
-from prism_q import CircuitBuilder, ExpectationGradient, Parameters, simulate
+from prism_q import (
+    CircuitBuilder,
+    CompiledPauliQuotient,
+    ExpectationGradient,
+    Parameters,
+    PauliObservable,
+    PreparedCircuit,
+    PrismError,
+    simulate,
+)
 
 
 def test_single_rx_gradient_matches_analytic():
@@ -497,3 +506,46 @@ def test_surrogate_and_spectral_dm_bindings():
         .expectation_gradient_shift(ham, params)
     )
     np.testing.assert_allclose(sdm_grad.gradient, shift.gradient, atol=1e-9)
+
+
+def test_compiled_pauli_quotient_matches_the_adjoint_gradient():
+    n = 6
+    builder = CircuitBuilder(n)
+    slot = 0
+    for _ in range(2):
+        for q in range(n):
+            builder.rx(0.3, q).param(slot)
+            slot += 1
+        for q in range(n - 1):
+            builder.rzz(0.2, q, q + 1).param(slot)
+            slot += 1
+    circuit, params = builder.build_parametric()
+    ham = PauliObservable([(1.0, "Z" * n), (0.5, "IZZIII")])
+    prepared = PreparedCircuit(circuit, params)
+    compiled = prepared.compile_pauli_quotient(ham, expected_evaluations=100)
+    assert isinstance(compiled, CompiledPauliQuotient)
+    assert compiled.num_params == slot
+
+    bindings = np.random.default_rng(42).uniform(-3, 3, (9, slot))
+    values, gradients = compiled.eval_and_grad_many(bindings)
+    np.testing.assert_allclose(compiled.eval_many(bindings), values, atol=1e-12)
+    for row, value, gradient in zip(bindings, values, gradients):
+        want = prepared.expectation_gradient(row, ham)
+        assert math.isclose(value, want.value, abs_tol=1e-10)
+        np.testing.assert_allclose(gradient, want.gradient, atol=1e-10)
+    assert math.isclose(compiled.eval(bindings[0]), values[0], abs_tol=1e-12)
+    np.testing.assert_allclose(compiled.eval_and_grad(bindings[1])[1], gradients[1])
+
+    report = compiled.report
+    assert report.width <= report.original_width
+    assert "exact" in str(report)
+    for ordering in ("original", "greedy", "wavefront", "beam"):
+        other = prepared.compile_pauli_quotient(ham, ordering=ordering)
+        assert math.isclose(other.eval(bindings[0]), values[0], abs_tol=1e-12)
+    with pytest.raises(PrismError) as err:
+        prepared.compile_pauli_quotient(ham, ordering="original", max_terms=1)
+    assert err.value.kind == "resource_limit"
+    with pytest.raises(PrismError):
+        prepared.compile_pauli_quotient(ham, ordering="fastest")
+    with pytest.raises(PrismError):
+        compiled.eval([0.0])

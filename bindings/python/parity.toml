@@ -26,6 +26,7 @@ types = [
   "ReducedDensityMatrix", "RunMetadata", "BondReport", "ExpectationGradient",
   "ExpectationVjp", "ExpectationJacobian",
   "SurrogateOptions", "SurrogateReport", "TrigonometricSurrogate",
+  "CompiledPauliQuotient", "PauliQuotientReport",
   "SpectralDmOptions", "SpectralDmReport", "SpectralDmGradient", "SpectralDmState",
   "PauliDagOptions", "PauliDagGradient", "PauliDagAd",
   # Classical shadows
@@ -350,7 +351,7 @@ exclude = [
 "Parameters::with_names" = "Parameters.with_names"
 "PreparedCircuit::bind" = "PreparedCircuit.bind"
 "PreparedCircuit::bind_fused" = { rust_only = "returns the fused circuit the engine replays" }
-"PreparedCircuit::compile_pauli_quotient" = { rust_only = "the compiled graph has no Python class yet" }
+"PreparedCircuit::compile_pauli_quotient" = "PreparedCircuit.compile_pauli_quotient"
 "PreparedCircuit::compile_surrogate" = "PreparedCircuit.compile_surrogate"
 "PreparedCircuit::expectation_gradient" = "PreparedCircuit.expectation_gradient"
 "PreparedCircuit::expectation_gradient_many" = "PreparedCircuit.expectation_gradient_many"
@@ -572,6 +573,36 @@ exclude = [
 "SpectralDmState::rank" = "SpectralDmState.rank"
 "SpectralDmState::report" = "SpectralDmState.report"
 "SpectralDmState::trace" = "SpectralDmState.trace"
+"CompiledPauliQuotient::compile" = "PreparedCircuit.compile_pauli_quotient"
+"CompiledPauliQuotient::eval" = "CompiledPauliQuotient.eval"
+"CompiledPauliQuotient::eval_and_grad" = "CompiledPauliQuotient.eval_and_grad"
+"CompiledPauliQuotient::eval_and_grad_into" = { rust_only = "in-place buffer write; Python eval_and_grad returns a fresh NumPy array" }
+"CompiledPauliQuotient::eval_and_grad_many" = "CompiledPauliQuotient.eval_and_grad_many"
+"CompiledPauliQuotient::eval_many" = "CompiledPauliQuotient.eval_many"
+"CompiledPauliQuotient::eval_with" = { rust_only = "reuses a caller-held workspace; Python eval holds none" }
+"CompiledPauliQuotient::num_params" = "CompiledPauliQuotient.num_params"
+"CompiledPauliQuotient::report" = "CompiledPauliQuotient.report"
+"PauliQuotientReport::num_qubits" = "PauliQuotientReport.num_qubits"
+"PauliQuotientReport::num_params" = "PauliQuotientReport.num_params"
+"PauliQuotientReport::observable_terms" = "PauliQuotientReport.observable_terms"
+"PauliQuotientReport::vanishing_terms" = "PauliQuotientReport.vanishing_terms"
+"PauliQuotientReport::reordered_terms" = "PauliQuotientReport.reordered_terms"
+"PauliQuotientReport::rotations" = "PauliQuotientReport.rotations"
+"PauliQuotientReport::flip_rank" = "PauliQuotientReport.flip_rank"
+"PauliQuotientReport::original_width" = "PauliQuotientReport.original_width"
+"PauliQuotientReport::width" = "PauliQuotientReport.width"
+"PauliQuotientReport::peak_terms" = "PauliQuotientReport.peak_terms"
+"PauliQuotientReport::built_nodes" = "PauliQuotientReport.built_nodes"
+"PauliQuotientReport::built_edges" = "PauliQuotientReport.built_edges"
+"PauliQuotientReport::nodes" = "PauliQuotientReport.nodes"
+"PauliQuotientReport::edges" = "PauliQuotientReport.edges"
+"PauliQuotientReport::live_values" = "PauliQuotientReport.live_values"
+"PauliQuotientReport::graph_bytes" = "PauliQuotientReport.graph_bytes"
+"PauliQuotientReport::value_workspace_bytes" = "PauliQuotientReport.value_workspace_bytes"
+"PauliQuotientReport::gradient_workspace_bytes" = "PauliQuotientReport.gradient_workspace_bytes"
+"PauliQuotientReport::ordering_time" = "PauliQuotientReport.ordering_time"
+"PauliQuotientReport::propagation_time" = "PauliQuotientReport.propagation_time"
+"PauliQuotientReport::compile_time" = "PauliQuotientReport.compile_time"
 "PauliDagOptions::max_terms" = "PauliDagOptions.max_terms"
 "PauliDagOptions::prune_threshold" = "PauliDagOptions.prune_threshold"
 "PauliDagOptions::new" = "PauliDagOptions"

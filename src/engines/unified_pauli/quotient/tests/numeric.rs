@@ -65,7 +65,7 @@ fn random_generators_match_dense_at_generic_and_clifford_angles() {
 }
 
 /// `m` pairs whose `ZZ` stays positive and a probe rotated once per pair.
-fn parity_fixture(m: usize) -> (crate::circuit::Circuit, f64) {
+pub(super) fn parity_fixture(m: usize) -> (crate::circuit::Circuit, f64) {
     use crate::PauliTerm;
     use crate::gates::Gate;
     let mut c = crate::circuit::Circuit::new(2 * m + 1, 0);

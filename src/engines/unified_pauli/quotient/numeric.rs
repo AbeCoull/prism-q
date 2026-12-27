@@ -6,6 +6,7 @@ use super::gf2::{dot, xor_into};
 use super::options::{PauliQuotientOptions, over_limit};
 use super::plan::{Stop, plan, race};
 use crate::circuit::Circuit;
+use crate::circuit::parameter::Parameters;
 use crate::engines::unified_pauli::snapped_sin_cos;
 use crate::engines::unified_pauli::sum::{
     InlinePauli, NoFilter, SpdKey, WeightedPauliSum, hermitian_pauli_rot_sign, with_spd_key,
@@ -35,6 +36,9 @@ pub struct PauliQuotientResult {
 
 /// `<0^n| U^dag H U |0^n>` at the angles `circuit` holds.
 ///
+/// Reads the ordering, `max_terms`, `search_work`, `beam_width`, `expected_evaluations` and
+/// `use_antiunitary` options; the others size a compiled graph.
+///
 /// # Errors
 /// Rejects circuits holding anything but gates and barriers, gates with no Pauli rotation
 /// form, invalid observables, and runs that need more than `max_terms` strings.
@@ -58,7 +62,7 @@ pub fn run_pauli_quotient(
 ) -> PrismResult<PauliQuotientResult> {
     options.validate()?;
     validate_weighted_observable(observable.terms(), circuit.num_qubits)?;
-    let frame = Frame::new(circuit)?;
+    let frame = Frame::new(circuit, &Parameters::new(0))?;
     let run =
         |(weight, factors): &(f64, Vec<PauliTerm>)| run_term(&frame, *weight, factors, options);
     #[cfg(feature = "parallel")]
@@ -90,7 +94,7 @@ fn run_term(
     factors: &[PauliTerm],
     options: &PauliQuotientOptions,
 ) -> PrismResult<PauliQuotientResult> {
-    let Some(planned) = plan(frame, &frame.observable(factors), options) else {
+    let Some(planned) = plan(frame, &frame.observable(factors), options, |_, _| false) else {
         return Ok(PauliQuotientResult {
             value: 0.0,
             peak_terms: 0,
@@ -170,7 +174,7 @@ fn propagate_typed<K: SpdKey>(
             break;
         }
         visits += sum.terms.len() as u64;
-        let (sin, cos) = snapped_sin_cos(step.angle);
+        let (sin, cos) = snapped_sin_cos(step.angle.template());
         match step.closes {
             Some(bit) => close(&mut sum, &mut index, step, bit, sin, cos),
             None => {
@@ -191,11 +195,8 @@ fn propagate_typed<K: SpdKey>(
     })
 }
 
-/// Apply the last rotation that flips coordinate `bit` and merge what it leaves alike.
-///
-/// Its generator flips that coordinate alone, so of the two strings a rotation makes from
-/// one, exactly one leaves the coordinate unflipped, and a commuting string that flips it
-/// is lost. The step therefore never adds a string.
+/// Apply the last rotation that flips coordinate `bit` and merge what it leaves alike; the
+/// numeric form of the closing step of the arena compiler.
 fn close<K: SpdKey>(
     sum: &mut WeightedPauliSum<K>,
     index: &mut FxHashMap<K, u32>,

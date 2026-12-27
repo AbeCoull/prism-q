@@ -1,6 +1,7 @@
 //! Checks against references that share no code with the engine: a dense simulator on raw
 //! X and Z masks, and the quotient worked out by listing every state the masks reach.
 
+mod compiled;
 mod linear;
 mod numeric;
 mod order;
@@ -13,7 +14,7 @@ use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
 use super::flag::Flagged;
-use super::frame::Frame;
+use super::frame::{Angle, Frame};
 use super::numeric::{Bounds, propagate};
 use super::plan::Stop;
 use crate::backend::camps::prefix::SignedPauli;
@@ -72,7 +73,11 @@ fn random_gens(rng: &mut ChaCha8Rng, n: usize, m: usize) -> Vec<Gen> {
 }
 
 fn constant_frame(n: usize, gens: &[Gen]) -> Frame {
-    Frame::from_rotations(n, gens.iter().map(|&(x, z, angle)| (pauli(x, z), angle)))
+    Frame::from_rotations(
+        n,
+        gens.iter()
+            .map(|&(x, z, angle)| (pauli(x, z), Angle::Constant(angle))),
+    )
 }
 
 /// Rotations of `frame`, last gate first.

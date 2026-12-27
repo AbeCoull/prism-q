@@ -1,8 +1,11 @@
 //! Circuit as signed Pauli rotations on `|0^n>` followed by one Clifford.
 
+use smallvec::SmallVec as SmallVecArray;
+
 use super::gf2::{Echelon, dot};
 use crate::backend::camps::prefix::{SignedCliffordPrefix, SignedPauli};
 use crate::circuit::clifford_t::eighth_turns;
+use crate::circuit::parameter::{ParamLink, Parameters, angle_of};
 use crate::circuit::{Circuit, Instruction, SmallVec};
 use crate::engines::unified_pauli::{is_spd_native, lower::lower_gate_for_pauli};
 use crate::error::{PrismError, Result};
@@ -14,13 +17,35 @@ const BACKEND: &str = "PauliQuotient";
 /// Words of an X or Z mask.
 pub(in crate::engines::unified_pauli) type WordVec = SmallVec<[u64; 2]>;
 
+/// Where a rotation reads its angle.
+#[derive(Clone, Debug)]
+pub(in crate::engines::unified_pauli) enum Angle {
+    Constant(f64),
+    Trainable {
+        links: SmallVecArray<[ParamLink; 1]>,
+        template: f64,
+    },
+}
+
+impl Angle {
+    /// The angle of the circuit the frame was built from.
+    pub(super) fn template(&self) -> f64 {
+        match self {
+            Angle::Constant(angle)
+            | Angle::Trainable {
+                template: angle, ..
+            } => *angle,
+        }
+    }
+}
+
 /// `exp(-i angle P / 2)` with `P` the Hermitian string `(x, z)`, negated when `negate`.
 #[derive(Clone, Debug)]
 pub(super) struct Rotation {
     pub(super) x: WordVec,
     pub(super) z: WordVec,
     pub(super) negate: bool,
-    pub(super) angle: f64,
+    pub(super) angle: Angle,
 }
 
 impl Rotation {
@@ -39,18 +64,35 @@ pub(super) struct Frame {
 }
 
 impl Frame {
-    /// Normalize a unitary circuit. A gate at a Clifford angle joins the Clifford.
+    /// Normalize a unitary circuit. A linked gate stays a rotation whatever its template
+    /// angle, while an unlinked one at a Clifford angle joins the Clifford.
     ///
     /// # Errors
     /// Rejects anything but gates and barriers, and gates with no Pauli rotation form.
-    pub(super) fn new(circuit: &Circuit) -> Result<Self> {
+    pub(super) fn new(circuit: &Circuit, params: &Parameters) -> Result<Self> {
+        let mut links_at: Vec<SmallVecArray<[ParamLink; 1]>> =
+            vec![SmallVecArray::new(); circuit.instructions.len()];
+        for &link in params.links() {
+            links_at[link.instruction].push(link);
+        }
         let mut frame = Self {
             num_qubits: circuit.num_qubits,
             rotations: Vec::new(),
             clifford: SignedCliffordPrefix::identity(circuit.num_qubits),
         };
-        for inst in &circuit.instructions {
+        for (inst, links) in circuit.instructions.iter().zip(links_at) {
             match inst {
+                Instruction::Gate { gate, targets } if !links.is_empty() => {
+                    let kind = gate
+                        .pauli_generator()
+                        .expect("a validated link names a gate with a generator");
+                    let angle = Angle::Trainable {
+                        links,
+                        template: angle_of(inst),
+                    };
+                    let pauli = frame.conjugate(kind, targets);
+                    frame.push(pauli, angle);
+                }
                 Instruction::Gate { gate, targets } => {
                     lower_gate_for_pauli(gate, targets, is_spd_native, &mut |gate, targets| {
                         frame.absorb(&gate, targets);
@@ -82,7 +124,7 @@ impl Frame {
     #[cfg(test)]
     pub(super) fn from_rotations(
         num_qubits: usize,
-        rotations: impl IntoIterator<Item = (SignedPauli, f64)>,
+        rotations: impl IntoIterator<Item = (SignedPauli, Angle)>,
     ) -> Self {
         let mut frame = Self {
             num_qubits,
@@ -146,12 +188,11 @@ impl Frame {
         }
         for i in (0..self.rotations.len()).rev() {
             let earlier = &self.rotations[i];
-            if earlier.x[..] == pauli.x[..] && earlier.z[..] == pauli.z[..] {
-                angle += if earlier.negate {
-                    -earlier.angle
-                } else {
-                    earlier.angle
-                };
+            if let Angle::Constant(other) = earlier.angle
+                && earlier.x[..] == pauli.x[..]
+                && earlier.z[..] == pauli.z[..]
+            {
+                angle += if earlier.negate { -other } else { other };
                 self.rotations.remove(i);
                 break;
             }
@@ -162,11 +203,11 @@ impl Frame {
         match eighth_turns(angle) {
             Some(0) => {}
             Some(k @ (2 | 4 | 6)) => self.clifford.fold_right_pauli_clifford(&pauli, k / 2),
-            _ => self.push(pauli, angle),
+            _ => self.push(pauli, Angle::Constant(angle)),
         }
     }
 
-    fn push(&mut self, pauli: SignedPauli, angle: f64) {
+    fn push(&mut self, pauli: SignedPauli, angle: Angle) {
         debug_assert_eq!(pauli.phase4 & 1, 0, "a generator is Hermitian");
         if pauli.is_identity() {
             return;

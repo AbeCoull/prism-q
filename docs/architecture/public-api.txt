@@ -2488,10 +2488,25 @@ pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Beam
 pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Greedy
 pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Original
 pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Wavefront
+pub struct prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient
+impl prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::engines::unified_pauli::quotient::PauliQuotientOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval(&self, &[f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval_and_grad(&self, &[f64]) -> prism_q::error::Result<(f64, alloc::vec::Vec<f64>)>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval_and_grad_into(&self, &[f64], &mut [f64], &mut prism_q::engines::unified_pauli::quotient::PauliQuotientWorkspace) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval_and_grad_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&self, &[V]) -> prism_q::error::Result<alloc::vec::Vec<(f64, alloc::vec::Vec<f64>)>>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&self, &[V]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval_with(&self, &[f64], &mut prism_q::engines::unified_pauli::quotient::PauliQuotientWorkspace) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::num_params(&self) -> usize
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::report(&self) -> &prism_q::engines::unified_pauli::quotient::PauliQuotientReport
 #[non_exhaustive] pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::beam_width: usize
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::expected_evaluations: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_compile_bytes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_edges: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_nodes: usize
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_workspace_bytes: usize
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::ordering: prism_q::engines::unified_pauli::quotient::QuotientOrdering
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::search_work: u64
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::use_antiunitary: bool
@@ -2499,16 +2514,45 @@ impl prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
 pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_antiunitary(self, bool) -> Self
 pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_beam_width(self, usize) -> Self
 pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_expected_evaluations(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_compile_bytes(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_edges(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_nodes(self, usize) -> Self
 pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_terms(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_workspace_bytes(self, usize) -> Self
 pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_ordering(self, prism_q::engines::unified_pauli::quotient::QuotientOrdering) -> Self
 pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_search_work(self, u64) -> Self
 impl core::default::Default for prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
 pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::default() -> Self
+#[non_exhaustive] pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientReport
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::built_edges: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::built_nodes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::compile_time: core::time::Duration
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::edges: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::flip_rank: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::gradient_workspace_bytes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::graph_bytes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::live_values: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::nodes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::num_params: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::num_qubits: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::observable_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::ordering_time: core::time::Duration
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::original_width: u32
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::peak_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::propagation_time: core::time::Duration
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::reordered_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::rotations: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::value_workspace_bytes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::vanishing_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::width: u32
+impl core::fmt::Display for prism_q::engines::unified_pauli::quotient::PauliQuotientReport
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientResult
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::original_width: u32
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::peak_terms: usize
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::value: f64
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::width: u32
+pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientWorkspace
 pub fn prism_q::engines::unified_pauli::quotient::run_pauli_quotient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::engines::unified_pauli::quotient::PauliQuotientOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::quotient::PauliQuotientResult>
 #[non_exhaustive] pub enum prism_q::engines::unified_pauli::MitmScheduleMode
 pub prism_q::engines::unified_pauli::MitmScheduleMode::FixedFraction(f64)
@@ -2699,8 +2743,11 @@ pub prism_q::error::PrismError::UnsupportedConstruct::line: usize
 #[non_exhaustive] pub enum prism_q::error::ResourceKind
 pub prism_q::error::ResourceKind::Amplitudes
 pub prism_q::error::ResourceKind::DeviceBytes
+pub prism_q::error::ResourceKind::Edges
 pub prism_q::error::ResourceKind::Elements
 pub prism_q::error::ResourceKind::Entries
+pub prism_q::error::ResourceKind::HostBytes
+pub prism_q::error::ResourceKind::Nodes
 pub prism_q::error::ResourceKind::Qubits
 pub prism_q::error::ResourceKind::Terms
 impl core::fmt::Display for prism_q::error::ResourceKind
@@ -5358,8 +5405,11 @@ pub prism_q::ResolvedBackend::TensorNetworkBp
 #[non_exhaustive] pub enum prism_q::ResourceKind
 pub prism_q::ResourceKind::Amplitudes
 pub prism_q::ResourceKind::DeviceBytes
+pub prism_q::ResourceKind::Edges
 pub prism_q::ResourceKind::Elements
 pub prism_q::ResourceKind::Entries
+pub prism_q::ResourceKind::HostBytes
+pub prism_q::ResourceKind::Nodes
 pub prism_q::ResourceKind::Qubits
 pub prism_q::ResourceKind::Terms
 impl core::fmt::Display for prism_q::error::ResourceKind

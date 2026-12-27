@@ -17,7 +17,6 @@ pub(super) fn compact_arena(
         return PauliDagAd {
             num_params,
             num_slots: 0,
-            num_rot_steps: 0,
             const_offset,
             readout: Vec::new(),
             steps: Vec::new(),
@@ -95,7 +94,6 @@ pub(super) fn compact_arena(
     let mut cos_edges = Vec::new();
     let mut sin_pos_edges = Vec::new();
     let mut sin_neg_edges = Vec::new();
-    let mut num_rot_steps = 0usize;
 
     for step in builder.steps {
         match step {
@@ -171,7 +169,6 @@ pub(super) fn compact_arena(
                         &builder.rot_links[link_start as usize..link_end as usize],
                     );
                     let le = rot_links.len() as u32;
-                    num_rot_steps += 1;
                     steps.push(DagStep::Rot {
                         link_start: ls,
                         link_end: le,
@@ -196,7 +193,6 @@ pub(super) fn compact_arena(
     PauliDagAd {
         num_params,
         num_slots: next_id as usize,
-        num_rot_steps,
         const_offset,
         readout,
         steps,

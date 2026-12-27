@@ -4,6 +4,7 @@ use super::flag::{FlagStep, Flagged, flips};
 use super::frame::Frame;
 use super::gf2::{dot, xor_into};
 use super::options::{PauliQuotientOptions, over_limit};
+use super::plan::{Stop, plan, race};
 use crate::circuit::Circuit;
 use crate::engines::unified_pauli::snapped_sin_cos;
 use crate::engines::unified_pauli::sum::{
@@ -14,6 +15,9 @@ use crate::hash::{FxBuildHasher, FxHashMap};
 use crate::observable::{PauliObservable, validate_weighted_observable};
 use crate::pauli::PauliTerm;
 
+/// Strings visited by the first round of competing orders.
+const FIRST_VISIT_CAP: u64 = 1 << 14;
+
 /// Outcome of [`run_pauli_quotient`].
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
@@ -22,6 +26,11 @@ pub struct PauliQuotientResult {
     pub value: f64,
     /// Most strings one observable term held.
     pub peak_terms: usize,
+    /// `log2` of the bound on strings held at once in the circuit's order, for the
+    /// observable term where it is largest.
+    pub original_width: u32,
+    /// The same bound in the order used.
+    pub width: u32,
 }
 
 /// `<0^n| U^dag H U |0^n>` at the angles `circuit` holds.
@@ -62,11 +71,15 @@ pub fn run_pauli_quotient(
     let mut total = PauliQuotientResult {
         value: 0.0,
         peak_terms: 0,
+        original_width: 0,
+        width: 0,
     };
     for term in terms {
         let term = term?;
         total.value += term.value;
         total.peak_terms = total.peak_terms.max(term.peak_terms);
+        total.original_width = total.original_width.max(term.original_width);
+        total.width = total.width.max(term.width);
     }
     Ok(total)
 }
@@ -77,24 +90,37 @@ fn run_term(
     factors: &[PauliTerm],
     options: &PauliQuotientOptions,
 ) -> PrismResult<PauliQuotientResult> {
-    let observable = frame.observable(factors);
-    let cone = frame.cone(&observable);
-    let Some(problem) = Flagged::new(frame, &observable, &cone) else {
+    let Some(planned) = plan(frame, &frame.observable(factors), options) else {
         return Ok(PauliQuotientResult {
             value: 0.0,
             peak_terms: 0,
+            original_width: 0,
+            width: 0,
         });
     };
-    let done =
-        propagate(&problem, options.max_terms, options.use_antiunitary).map_err(|terms| {
-            over_limit(
-                "propagating one observable term",
-                (ResourceKind::Terms, terms, options.max_terms),
-            )
-        })?;
+    let (winner, done) = race(
+        &planned.candidates,
+        FIRST_VISIT_CAP,
+        u64::MAX,
+        |candidate, max_visits| {
+            let bounds = Bounds {
+                max_terms: options.max_terms,
+                max_visits,
+            };
+            propagate(&candidate.problem, &bounds, options.use_antiunitary)
+        },
+    )
+    .map_err(|terms| {
+        over_limit(
+            "propagating one observable term",
+            (ResourceKind::Terms, terms, options.max_terms),
+        )
+    })?;
     Ok(PauliQuotientResult {
         value: weight * done.mean,
         peak_terms: done.peak_terms,
+        original_width: planned.original_width,
+        width: planned.candidates[winner].peak_width,
     })
 }
 
@@ -105,26 +131,35 @@ pub(super) struct Propagated {
     pub(super) peak_terms: usize,
 }
 
+/// Work and size a propagation stops at.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Bounds {
+    pub(super) max_terms: usize,
+    /// Strings summed over the steps.
+    pub(super) max_visits: u64,
+}
+
 /// `<P>` at the angles the steps carry. A run past `max_terms` stops with the number of
 /// strings it held.
 pub(super) fn propagate(
     problem: &Flagged,
-    max_terms: usize,
+    bounds: &Bounds,
     drop_odd: bool,
-) -> Result<Propagated, usize> {
-    with_spd_key!(problem.rank, K => propagate_typed::<K>(problem, max_terms, drop_odd))
+) -> Result<Propagated, Stop<usize>> {
+    with_spd_key!(problem.rank, K => propagate_typed::<K>(problem, bounds, drop_odd))
 }
 
 fn propagate_typed<K: SpdKey>(
     problem: &Flagged,
-    max_terms: usize,
+    bounds: &Bounds,
     drop_odd: bool,
-) -> Result<Propagated, usize> {
+) -> Result<Propagated, Stop<usize>> {
     let mut sum = WeightedPauliSum::<K>::new();
     let sign = if problem.negate { -1.0 } else { 1.0 };
     sum.insert(K::from_words(&problem.x, &problem.z), sign);
     let mut index = FxHashMap::with_hasher(FxBuildHasher);
     let mut peak_terms = 1;
+    let mut visits = 0u64;
     let odd_from = problem.real_after.filter(|_| drop_odd);
 
     for (t, step) in problem.steps.iter().enumerate() {
@@ -134,6 +169,7 @@ fn propagate_typed<K: SpdKey>(
         if sum.terms.is_empty() {
             break;
         }
+        visits += sum.terms.len() as u64;
         let (sin, cos) = snapped_sin_cos(step.angle);
         match step.closes {
             Some(bit) => close(&mut sum, &mut index, step, bit, sin, cos),
@@ -142,8 +178,11 @@ fn propagate_typed<K: SpdKey>(
             }
         }
         peak_terms = peak_terms.max(sum.terms.len());
-        if sum.terms.len() > max_terms {
-            return Err(sum.terms.len());
+        if sum.terms.len() > bounds.max_terms {
+            return Err(Stop::Limit(sum.terms.len()));
+        }
+        if visits > bounds.max_visits {
+            return Err(Stop::Cap);
         }
     }
     Ok(Propagated {

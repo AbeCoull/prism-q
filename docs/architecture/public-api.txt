@@ -2482,17 +2482,33 @@ pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_differentia
 pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_noisy_observable(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::PrimalDualResult>
 pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::PrimalDualResult>
 pub mod prism_q::engines::unified_pauli::quotient
+#[non_exhaustive] pub enum prism_q::engines::unified_pauli::quotient::QuotientOrdering
+pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Auto
+pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Beam
+pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Greedy
+pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Original
+pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Wavefront
 #[non_exhaustive] pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::beam_width: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::expected_evaluations: usize
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::ordering: prism_q::engines::unified_pauli::quotient::QuotientOrdering
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::search_work: u64
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::use_antiunitary: bool
 impl prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
 pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_antiunitary(self, bool) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_beam_width(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_expected_evaluations(self, usize) -> Self
 pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_terms(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_ordering(self, prism_q::engines::unified_pauli::quotient::QuotientOrdering) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_search_work(self, u64) -> Self
 impl core::default::Default for prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
 pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::default() -> Self
 #[non_exhaustive] pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientResult
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::original_width: u32
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::peak_terms: usize
 pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::value: f64
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::width: u32
 pub fn prism_q::engines::unified_pauli::quotient::run_pauli_quotient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::engines::unified_pauli::quotient::PauliQuotientOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::quotient::PauliQuotientResult>
 #[non_exhaustive] pub enum prism_q::engines::unified_pauli::MitmScheduleMode
 pub prism_q::engines::unified_pauli::MitmScheduleMode::FixedFraction(f64)

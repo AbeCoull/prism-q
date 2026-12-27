@@ -158,6 +158,32 @@ impl Flagged {
             real_mask,
         })
     }
+
+    /// Upper bound on `log2` of the distinct strings alive before each step and at the end.
+    ///
+    /// The labels reachable after some steps form a coset of the span of their generators,
+    /// restricted to the coordinates still open. Requiring the closed coordinates unflipped
+    /// costs one dimension each, since every one of them is flipped by a generator already
+    /// applied.
+    pub(super) fn widths(&self) -> Vec<u32> {
+        let words = self.x.len();
+        let mut labels = Echelon::new(128 * words);
+        let mut label = vec![0u64; 2 * words];
+        let mut closed = 0;
+        let mut widths = Vec::with_capacity(self.steps.len() + 1);
+        widths.push(0);
+        for step in &self.steps {
+            label[..words].copy_from_slice(&step.x);
+            label[words..].copy_from_slice(&step.z);
+            labels.insert(&label);
+            if let Some(bit) = step.closes {
+                labels.drop_column(64 * words + bit);
+                closed += 1;
+            }
+            widths.push((labels.rank() - closed) as u32);
+        }
+        widths
+    }
 }
 
 /// Exponent of `i`, 0 or 2, between a Hermitian string and the Hermitian string of its

@@ -3,6 +3,7 @@
 
 mod linear;
 mod numeric;
+mod order;
 mod rank;
 
 use std::collections::BTreeSet;
@@ -13,7 +14,8 @@ use rand_chacha::ChaCha8Rng;
 
 use super::flag::Flagged;
 use super::frame::Frame;
-use super::numeric::propagate;
+use super::numeric::{Bounds, propagate};
+use super::plan::Stop;
 use crate::backend::camps::prefix::SignedPauli;
 
 /// `(x, z, angle)` of `exp(-i angle P / 2)` with `P` the Hermitian string.
@@ -84,8 +86,14 @@ fn quotient(n: usize, gens: &[Gen], (x, z): (u64, u64), drop_odd: bool) -> (f64,
     let Some(problem) = Flagged::new(&frame, &pauli(x, z), &backward(&frame)) else {
         return (0.0, 0);
     };
-    let done = propagate(&problem, usize::MAX, drop_odd).expect("the run has no limit");
-    (done.mean, done.peak_terms)
+    let bounds = Bounds {
+        max_terms: usize::MAX,
+        max_visits: u64::MAX,
+    };
+    match propagate(&problem, &bounds, drop_odd) {
+        Ok(done) => (done.mean, done.peak_terms),
+        Err(Stop::Cap | Stop::Limit(_)) => unreachable!("the run has no bounds"),
+    }
 }
 
 /// Every state the X masks of `gens` reach from zero.

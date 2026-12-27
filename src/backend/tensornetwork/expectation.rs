@@ -17,8 +17,8 @@ use crate::pauli::{PauliAxis, PauliTerm};
 
 use super::LegId;
 use super::plan::{
-    ContractionPlan, TensorMeta, finish_network_treesa, greedy_plan, needs_refinement, plan_pairs,
-    refine_network, refine_network_deferred,
+    ContractionPlan, TensorMeta, finish_network_treesa, greedy_plan, is_better_refined_plan,
+    needs_refinement, plan_pairs, refine_network, refine_network_deferred, refine_plan_deferred,
 };
 use super::slice::{
     ContractionLimits, LAST_DISCARDED, LAST_SLICE_COUNT, SlicePlan, choose_slices, contract_slices,
@@ -540,7 +540,9 @@ fn plan_scalar(
 }
 
 /// Plan `network`, or the fused circuit's network from `fused` when its plan is
-/// lower by peak then total. `slots` travels with whichever network is kept.
+/// better by peak (breaking ties by multiply-add count above the HyperCut peak
+/// threshold and by total element count at or below it). `slots` travels with
+/// whichever network is kept.
 ///
 /// The two greedy plans are compared before either is refined: refinement costs
 /// more than contracting a plan under its thresholds, and one network often
@@ -564,7 +566,7 @@ pub(super) fn plan_against_fused<S>(
         let plan = refine_network(&mut network.tensors, greedy);
         return Ok((network, slots, plan));
     }
-    let Some((mut fused_network, fused_slots)) = fused()? else {
+    let Some((fused_network, fused_slots)) = fused()? else {
         let plan = refine_network(&mut network.tensors, greedy);
         return Ok((network, slots, plan));
     };
@@ -584,9 +586,11 @@ pub(super) fn plan_against_fused<S>(
     {
         let ((plan, pending), (fused_plan, fused_pending)) = rayon::join(
             || refine_network_deferred(&mut network.tensors, greedy),
-            || refine_network_deferred(&mut fused_network.tensors, fused_greedy),
+            || refine_plan_deferred(&fused_network.tensors, fused_greedy),
         );
-        if plan.total >= FUSED_PLAN_TOTAL && lower(&fused_plan, &plan) {
+        if plan.total >= FUSED_PLAN_TOTAL
+            && is_better_refined_plan(&fused_network.tensors, &fused_plan, &network.tensors, &plan)
+        {
             let fused_plan =
                 finish_network_treesa(&fused_network.tensors, fused_plan, fused_pending);
             return Ok((fused_network, fused_slots, fused_plan));
@@ -598,8 +602,8 @@ pub(super) fn plan_against_fused<S>(
     let (plan, pending) = refine_network_deferred(&mut network.tensors, greedy);
     if plan.total >= FUSED_PLAN_TOTAL {
         let (fused_plan, fused_pending) =
-            refine_network_deferred(&mut fused_network.tensors, fused_greedy);
-        if lower(&fused_plan, &plan) {
+            refine_plan_deferred(&fused_network.tensors, fused_greedy);
+        if is_better_refined_plan(&fused_network.tensors, &fused_plan, &network.tensors, &plan) {
             let fused_plan =
                 finish_network_treesa(&fused_network.tensors, fused_plan, fused_pending);
             return Ok((fused_network, fused_slots, fused_plan));

@@ -4,8 +4,10 @@ use num_complex::Complex64;
 
 use super::LegId;
 use super::plan::{
-    ContractionPlan, DIAG_ZERO_SQ_TOL, greedy_plan, is_diagonal_rank4, needs_refinement,
-    open_output_elements, plan_network, refine_network, refine_plan, split_diagonal_rank4,
+    ContractionPlan, DIAG_ZERO_SQ_TOL, greedy_plan, has_branching_2q_topology,
+    is_better_refined_plan, is_diagonal_rank4, needs_refinement, open_output_elements,
+    plan_network, plan_network_with_mode, refine_network, refine_network_with_mode, refine_plan,
+    split_rank4_with_mode,
 };
 use super::tensor::Tensor;
 
@@ -581,17 +583,20 @@ pub(super) fn double_ket_owned(ket: Vec<Tensor>, bra_legs: &[LegId]) -> Vec<Tens
 }
 
 /// Choose between a Stage B network whose greedy plan cleared refinement
-/// thresholds and diagonal splitting on `diag_net`, without triggering HyperCut
-/// when diagonal splitting still exceeds refinement thresholds.
+/// thresholds and low-rank splitting on `diag_net`, without triggering HyperCut
+/// when splitting still exceeds refinement thresholds.
 fn resolve_stage_b_fast_path(
     mut diag_net: Vec<Tensor>,
     diag_boundary_start: usize,
     diag_greedy_peak: usize,
+    allow_non_diag_rank2: bool,
     fused_net: Vec<Tensor>,
     fused_boundary_start: usize,
     fused_greedy: ContractionPlan,
 ) -> (Vec<Tensor>, usize, ContractionPlan) {
-    if open_output_elements(&diag_net) < diag_greedy_peak && split_diagonal_rank4(&mut diag_net) {
+    if open_output_elements(&diag_net) < diag_greedy_peak
+        && split_rank4_with_mode(&mut diag_net, allow_non_diag_rank2)
+    {
         let split_greedy = greedy_plan(&diag_net);
         if !needs_refinement(&split_greedy) {
             let split_plan = refine_plan(&diag_net, split_greedy);
@@ -611,8 +616,8 @@ fn resolve_stage_b_fast_path(
 ///
 /// When Stage B (`preserve_diagonal = false`) can compact further:
 /// - If Stage A's greedy plan triggers refinement, Stage B competes against
-///   diagonal splitting on Stage A, taking a fast path if Stage B stays under
-///   the refinement thresholds and beats any unrefined diagonal split.
+///   low-rank splitting on Stage A, taking a fast path if Stage B stays under
+///   the refinement thresholds and beats any unrefined split.
 /// - Otherwise, if `unrefined_stage_b_min_total` is met, Stage B runs and is
 ///   chosen whenever its plan has lower or equal `(peak, total)`.
 ///
@@ -624,12 +629,13 @@ pub(super) fn plan_compacted_doubled(
     unrefined_stage_b_min_total: Option<usize>,
 ) -> (Vec<Tensor>, usize, ContractionPlan) {
     let stage_a = compact_tensors(&mut diag_ket, true);
+    let allow_non_diag_rank2 = has_branching_2q_topology(&diag_ket);
     let mut diag_net = double_ket_owned(diag_ket, bra_legs);
     let diag_boundary_start = diag_net.len();
     append_boundary(&mut diag_net);
 
     if !stage_a.has_stage_b_work {
-        let plan = plan_network(&mut diag_net);
+        let plan = plan_network_with_mode(&mut diag_net, allow_non_diag_rank2);
         return (diag_net, diag_boundary_start, plan);
     }
 
@@ -680,6 +686,7 @@ pub(super) fn plan_compacted_doubled(
             diag_net,
             diag_boundary_start,
             greedy.peak,
+            allow_non_diag_rank2,
             fused_net,
             fused_boundary_start,
             fused_greedy,
@@ -689,22 +696,22 @@ pub(super) fn plan_compacted_doubled(
     #[cfg(feature = "parallel")]
     let (diag_plan, fused_plan) = if !crate::backend::serial_kernels() {
         rayon::join(
-            || refine_network(&mut diag_net, greedy),
-            || refine_network(&mut fused_net, fused_greedy),
+            || refine_network_with_mode(&mut diag_net, greedy, allow_non_diag_rank2),
+            || refine_plan(&fused_net, fused_greedy),
         )
     } else {
         (
-            refine_network(&mut diag_net, greedy),
-            refine_network(&mut fused_net, fused_greedy),
+            refine_network_with_mode(&mut diag_net, greedy, allow_non_diag_rank2),
+            refine_plan(&fused_net, fused_greedy),
         )
     };
     #[cfg(not(feature = "parallel"))]
     let (diag_plan, fused_plan) = (
-        refine_network(&mut diag_net, greedy),
-        refine_network(&mut fused_net, fused_greedy),
+        refine_network_with_mode(&mut diag_net, greedy, allow_non_diag_rank2),
+        refine_plan(&fused_net, fused_greedy),
     );
 
-    if (fused_plan.peak, fused_plan.total) <= (diag_plan.peak, diag_plan.total) {
+    if !is_better_refined_plan(&diag_net, &diag_plan, &fused_net, &fused_plan) {
         (fused_net, fused_boundary_start, fused_plan)
     } else {
         (diag_net, diag_boundary_start, diag_plan)
@@ -713,7 +720,7 @@ pub(super) fn plan_compacted_doubled(
 
 /// Compact a full statevector network with Stage A (`preserve_diagonal = true`),
 /// advancing to Stage B when Stage A stays under the refinement thresholds or
-/// competing Stage A (with diagonal splitting) against Stage B when refinement
+/// competing Stage A (with low-rank splitting) against Stage B when refinement
 /// triggers.
 pub(super) fn plan_compacted_statevector(mut diag: Vec<Tensor>) -> (Vec<Tensor>, ContractionPlan) {
     let stage_a = compact_tensors(&mut diag, true);
@@ -736,8 +743,16 @@ pub(super) fn plan_compacted_statevector(mut diag: Vec<Tensor>) -> (Vec<Tensor>,
     if (fused_greedy.peak, fused_greedy.total) < (greedy.peak, greedy.total)
         && !needs_refinement(&fused_greedy)
     {
-        let (net, _, plan) =
-            resolve_stage_b_fast_path(diag, 0, greedy.peak, fused, 0, fused_greedy);
+        let allow_non_diag_rank2 = has_branching_2q_topology(&diag);
+        let (net, _, plan) = resolve_stage_b_fast_path(
+            diag,
+            0,
+            greedy.peak,
+            allow_non_diag_rank2,
+            fused,
+            0,
+            fused_greedy,
+        );
         return (net, plan);
     }
 
@@ -759,7 +774,7 @@ pub(super) fn plan_compacted_statevector(mut diag: Vec<Tensor>) -> (Vec<Tensor>,
         refine_plan(&fused, fused_greedy),
     );
 
-    if (fused_plan.peak, fused_plan.total) <= (diag_plan.peak, diag_plan.total) {
+    if !is_better_refined_plan(&diag, &diag_plan, &fused, &fused_plan) {
         (fused, fused_plan)
     } else {
         (diag, diag_plan)

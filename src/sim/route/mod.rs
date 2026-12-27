@@ -226,7 +226,11 @@ pub(super) fn select_auto_waterfall(
             return Ok(AutoWaterfallOutcome::DecomposedFallback);
         }
         if let Some(sparse_cap) = try_scaled_sparse
-            && let Some(probe) = dispatch::sparse_support_probe(circuit, sparse_cap, limits)
+            && let Some(probe) = dispatch::sparse_support_probe(
+                circuit,
+                dispatch::sparse_cap_before_mps(circuit, fp.log2_support_bound, sparse_cap, limits),
+                limits,
+            )
         {
             return Ok(AutoWaterfallOutcome::Plan(
                 BackendPlan::Sparse,

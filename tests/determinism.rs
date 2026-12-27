@@ -509,13 +509,13 @@ fn shift_gradient_bitwise_equal_across_thread_counts() {
     .unwrap();
     let gradient = |threads: usize| {
         in_pool(threads, || {
-            prism_q::sim::gradient::run_expectation_gradient_shift(
-                &circuit,
-                &hamiltonian,
-                &params,
-                SEED,
-            )
-            .expect("shift gradient")
+            [BackendKind::Statevector, BackendKind::Auto].map(|kind| {
+                simulate(&circuit)
+                    .backend(kind)
+                    .seed(SEED)
+                    .expectation_gradient_shift(&hamiltonian, &params)
+                    .expect("shift gradient")
+            })
         })
     };
     let base = gradient(1);

@@ -313,40 +313,112 @@ fn bench_gradient_shift_small(c: &mut Criterion) {
     group.finish();
 }
 
-/// Parameter shift past the statevector cap, one parameter per gate and one ZZ term per
-/// edge: rows price how many terms each shifted evaluation contracts.
+/// QAOA on a ring with antipodal chords, one ZZ term per edge.
+fn qaoa_3reg(n: usize, layers: usize) -> (Circuit, PauliObservable) {
+    let edges: Vec<(usize, usize)> = (0..n)
+        .map(|q| (q, (q + 1) % n))
+        .chain((0..n / 2).map(|q| (q, q + n / 2)))
+        .collect();
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    for layer in 0..layers {
+        for (k, &(a, b)) in edges.iter().enumerate() {
+            let gamma = 0.3 + 0.1 * layer as f64 + 0.002 * k as f64;
+            circuit.add_gate(Gate::Rzz(gamma), &[a, b]);
+        }
+        for q in 0..n {
+            circuit.add_gate(Gate::Rx(0.7 - 0.1 * layer as f64 + 0.003 * q as f64), &[q]);
+        }
+    }
+    let ham = PauliObservable::from_terms(
+        edges
+            .iter()
+            .map(|&(a, b)| (1.0, vec![PauliTerm::z(a), PauliTerm::z(b)])),
+    )
+    .unwrap();
+    (circuit, ham)
+}
+
+/// First-order Trotter steps of the transverse-field Ising chain.
+fn tfim_trotter(n: usize, steps: usize) -> Circuit {
+    let mut circuit = Circuit::new(n, 0);
+    for step in 0..steps {
+        for q in 0..n - 1 {
+            circuit.add_gate(Gate::Rzz(0.21 + 0.01 * step as f64), &[q, q + 1]);
+        }
+        for q in 0..n {
+            circuit.add_gate(Gate::Rx(0.33 + 0.001 * q as f64), &[q]);
+        }
+    }
+    circuit
+}
+
+/// Parameter shift past the statevector cap, one parameter per gate. `qaoa` and `tfim`
+/// rows compile to Pauli DAGs; `hea_l2` spreads too far and runs the shifted
+/// evaluations, so it prices the abandoned compile.
 fn bench_gradient_shift_wide(c: &mut Criterion) {
     let mut group = c.benchmark_group("gradient/shift_wide");
     configure_group(&mut group);
 
+    let mut cases = Vec::new();
     for (n, layers) in [(40, 1), (40, 2), (100, 1)] {
-        let edges: Vec<(usize, usize)> = (0..n)
-            .map(|q| (q, (q + 1) % n))
-            .chain((0..n / 2).map(|q| (q, q + n / 2)))
-            .collect();
-        let mut circuit = Circuit::new(n, 0);
-        for q in 0..n {
-            circuit.add_gate(Gate::H, &[q]);
-        }
-        for layer in 0..layers {
-            for (k, &(a, b)) in edges.iter().enumerate() {
-                let gamma = 0.3 + 0.1 * layer as f64 + 0.002 * k as f64;
-                circuit.add_gate(Gate::Rzz(gamma), &[a, b]);
-            }
-            for q in 0..n {
-                circuit.add_gate(Gate::Rx(0.7 - 0.1 * layer as f64 + 0.003 * q as f64), &[q]);
-            }
-        }
+        let (circuit, ham) = qaoa_3reg(n, layers);
+        cases.push((format!("qaoa_3reg_{n}q_p{layers}"), circuit, ham));
+    }
+    cases.push((
+        "tfim_40q_s5".to_string(),
+        tfim_trotter(40, 5),
+        ising_hamiltonian(40),
+    ));
+    cases.push((
+        "hea_l2_40q".to_string(),
+        circuits::hardware_efficient_ansatz(40, 2, SEED),
+        ising_hamiltonian(40),
+    ));
+    for (name, circuit, ham) in cases {
         let params = Parameters::all_rotations(&circuit);
-        let ham = PauliObservable::from_terms(
-            edges
-                .iter()
-                .map(|&(a, b)| (1.0, vec![PauliTerm::z(a), PauliTerm::z(b)])),
-        )
-        .unwrap();
-        let id = BenchmarkId::from_parameter(format!("qaoa_3reg_{n}q_p{layers}"));
-        group.bench_with_input(id, &circuit, |b, circ| {
+        group.bench_with_input(BenchmarkId::from_parameter(name), &circuit, |b, circ| {
             b.iter(|| black_box(run_expectation_gradient_shift(circ, &ham, &params, 42).unwrap()));
+        });
+    }
+
+    group.finish();
+}
+
+/// Ten optimizer steps on one `PreparedCircuit`, built inside the timed region. `hea_l4`
+/// declines to compile and holds that verdict across the steps.
+fn bench_gradient_shift_steps(c: &mut Criterion) {
+    let mut group = c.benchmark_group("gradient/shift_steps");
+    configure_group(&mut group);
+
+    let mut cases = Vec::new();
+    for (n, layers) in [(12, 1), (20, 2)] {
+        let (circuit, ham) = qaoa_3reg(n, layers);
+        cases.push((format!("qaoa_3reg_{n}q_p{layers}"), circuit, ham));
+    }
+    for (n, layers) in [(12, 2), (12, 4)] {
+        let circuit = circuits::hardware_efficient_ansatz(n, layers, SEED);
+        cases.push((format!("hea_l{layers}_{n}q"), circuit, ising_hamiltonian(n)));
+    }
+    for (name, circuit, ham) in cases {
+        let params = Parameters::all_rotations(&circuit);
+        let start = params.values(&circuit).unwrap();
+        group.bench_with_input(BenchmarkId::from_parameter(name), &circuit, |b, circ| {
+            b.iter(|| {
+                let mut prepared = PreparedCircuit::new(circ.clone(), params.clone()).unwrap();
+                let mut values = start.clone();
+                for _ in 0..10 {
+                    let g = prepared
+                        .expectation_gradient_shift(&values, &ham, SEED)
+                        .unwrap();
+                    for (value, d) in values.iter_mut().zip(&g.gradient) {
+                        *value -= 0.05 * d;
+                    }
+                }
+                black_box(values)
+            });
         });
     }
 
@@ -1259,6 +1331,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_gradient_prefix(c);
     bench_gradient_shift_small(c);
     bench_gradient_shift_wide(c);
+    bench_gradient_shift_steps(c);
     bench_gradient_jw(c);
     bench_batch_sweep(c);
     bench_prepared_energy(c);

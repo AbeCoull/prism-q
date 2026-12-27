@@ -33,6 +33,7 @@ mod spd;
 mod spp;
 mod sum;
 
+pub(crate) use dag_ad::CompiledPauliGradient;
 pub use dag_ad::{PauliDagAd, PauliDagGradient, PauliDagOptions, run_noisy_expectation_gradient};
 #[cfg(feature = "gpu")]
 pub use gpu::{

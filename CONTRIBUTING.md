@@ -171,6 +171,12 @@ gate runs the same A/B through `scripts/bench_ci.sh`.
 
 ## PR guidelines
 
+- Comment on the linked issue or open a
+  [discussion](https://github.com/AbeCoull/prism-q/discussions) before starting
+  non-trivial changes so scope and design are aligned up front.
+- AI-assisted pull requests are welcome when the author has run the required checks
+  locally and can answer questions about the diff. Unverified changes, or edits to hot
+  paths without benchmark numbers, may be closed without review.
 - Include before/after benchmark numbers for performance-sensitive changes.
 - Tests, clippy, fmt and the doc build all pass.
 - Fixed seeds: `42` for tests, `0xDEAD_BEEF` for benchmark circuits.
@@ -336,6 +342,10 @@ match its comment density and voice.
 5. Update `docs/architecture/engine.md` with the backend's position in the dispatch tree,
    and `docs/architecture/backends.md` with its description.
 
-## Questions
+## Community and ideas
 
-Open an issue or start a discussion on the repo.
+Open an [issue](https://github.com/AbeCoull/prism-q/issues) for bugs or start a thread in
+[discussions](https://github.com/AbeCoull/prism-q/discussions) for questions, benchmarks,
+and feature ideas. Ideas and workflow requests are welcome even without an implementation
+plan or pull request. If PRISM-Q is useful for your work, starring the repository or
+sharing what you are simulating in discussions helps others find it.

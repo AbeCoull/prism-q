@@ -302,9 +302,12 @@ changes; see [Compatibility](https://abecoull.github.io/prism-q/guides/compatibi
 ## Contributing
 
 [`CONTRIBUTING.md`](https://github.com/AbeCoull/prism-q/blob/main/CONTRIBUTING.md) has
-the build, test and benchmark workflow. Bug reports and questions go to
-[issues](https://github.com/AbeCoull/prism-q/issues) and
-[discussions](https://github.com/AbeCoull/prism-q/discussions).
+the build, test and benchmark workflow. Bug reports go to
+[issues](https://github.com/AbeCoull/prism-q/issues); questions, circuit workloads, and
+feature ideas go to [discussions](https://github.com/AbeCoull/prism-q/discussions). Feel
+free to post an idea or workflow request even without knowing how to implement it. If
+PRISM-Q is useful in your work, starring the repository or sharing what you are
+simulating in discussions helps others find it.
 
 ## Citation
 

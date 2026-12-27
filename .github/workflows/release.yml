@@ -119,15 +119,17 @@ jobs:
             exit 1
           fi
 
-          py_states="$(gh api "repos/$REPO/actions/workflows/python.yml/runs?head_sha=$SHA" \
+          # Only a dispatched run builds every platform's wheel. A push run builds
+          # Linux x86_64 alone, and the crate cannot be unpublished if another fails.
+          py_states="$(gh api "repos/$REPO/actions/workflows/python.yml/runs?head_sha=$SHA&event=workflow_dispatch" \
             --jq '.workflow_runs[] | "\(.status):\(.conclusion)"')"
           if ! printf '%s\n' "$py_states" | grep -qx 'completed:success'; then
-            echo "Error: required workflow 'Python Wheels' is not green on $SHA (found: ${py_states:-none})." >&2
-            echo "If Python Wheels was path-filtered on this commit, dispatch it on main first." >&2
+            echo "Error: no green dispatched run of 'Python Wheels' on $SHA (found: ${py_states:-none})." >&2
+            echo "Dispatch it on main, wait for every wheel to pass, then rerun this workflow." >&2
             exit 1
           fi
 
-          echo "Verified green 'CI result' and 'Python Wheels' on $SHA."
+          echo "Verified green 'CI result' and all 'Python Wheels' platforms on $SHA."
 
       - name: Configure git
         if: (!inputs.dry_run) && steps.bump.outputs.level != 'none'

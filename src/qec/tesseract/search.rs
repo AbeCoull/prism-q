@@ -837,6 +837,18 @@ impl TesseractDecoder {
             }
 
             if hit_pqlimit {
+                // A complete solution can still be queued behind cheaper lower bounds.
+                // `HeapEntry` orders as a min-heap, so `max` is the lightest one.
+                let queued = s.pq.iter().filter(|e| e.lit_len == 0).max().copied();
+                if let Some(goal) = queued {
+                    s.child_lit.clear();
+                    s.child_lit.push(goal.node_idx);
+                    return OrderOutcome::Solved {
+                        weight: s.nodes[goal.node_idx as usize].g,
+                        pruned,
+                        expansions,
+                    };
+                }
                 break;
             }
         }

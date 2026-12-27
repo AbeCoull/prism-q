@@ -551,6 +551,84 @@ fn assert_rates_close(got: &[f64], want: &[f64], tol: f64) {
     }
 }
 
+/// Four hopping layers with an interaction on nearly every bond, past the exact rank.
+fn interacting_chain(n: usize, layers: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    for q in (0..n).step_by(2) {
+        c.add_gate(Gate::X, &[q]);
+    }
+    for layer in 0..layers {
+        for q in (layer % 2..n - 1).step_by(2) {
+            add_givens(&mut c, q, 0.35 + 0.05 * ((q + layer) % 7) as f64);
+            if layer > 0 && layer + 1 < layers {
+                c.add_gate(Gate::Rzz(0.45), &[q, q + 1]);
+            }
+        }
+    }
+    c
+}
+
+#[test]
+fn auto_prefers_an_exact_mps_to_a_compressed_superposition() {
+    let n = 22;
+    let c = interacting_chain(n, 4);
+    let quartic = probe_circuit(&c).unwrap().num_quartic_ops;
+    assert!((6..=64).contains(&quartic), "{quartic}");
+    let limits = Limits::new().max_statevector_qubits(16);
+
+    let observables = vec![(0..n).step_by(2).map(PauliTerm::z).collect::<Vec<_>>()];
+    let auto = simulate(&c)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .expectation_values_reported(&observables)
+        .unwrap();
+    let want = simulate(&c)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .expectation_values(&observables)
+        .unwrap();
+    assert_eq!(auto.metadata.backend, ResolvedBackend::Mps);
+    assert!(auto.metadata.is_exact());
+    assert!((auto.values[0] - want[0]).abs() < TOL);
+
+    let mut measured = c.clone();
+    measured.measure_all();
+    let shots = simulate(&measured)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .shots(4000)
+        .unwrap();
+    assert_eq!(shots.metadata.backend, ResolvedBackend::Mps);
+    assert!(shots.metadata.is_exact());
+    let want = simulate(&measured)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .shots(4000)
+        .unwrap();
+    assert_rates_close(&one_rates(&shots.shots), &one_rates(&want.shots), 0.05);
+
+    // A bond bound past the cap keeps the fermionic engine, as does an exact rank.
+    let backend = |circuit: &Circuit, limits: Limits| {
+        let mut measured = circuit.clone();
+        measured.measure_all();
+        let plan = simulate(&measured).limits(limits).plan(Query::Shots(64));
+        plan.unwrap().backend
+    };
+    assert_eq!(backend(&c, limits), ResolvedBackend::Mps);
+    for (circuit, limits) in [
+        (interacting_chain(n, 8), limits),
+        (c.clone(), limits.auto_mps_bond_dim(8)),
+        (build_free_fermion_circuit(n, 3), limits),
+    ] {
+        assert_eq!(
+            backend(&circuit, limits),
+            ResolvedBackend::FermionicGaussian
+        );
+    }
+}
+
 #[test]
 fn auto_noisy_shots_over_the_cap_run_on_mps() {
     let (mut c, limits) = chain_over_the_cap();

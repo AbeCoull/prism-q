@@ -58,6 +58,7 @@ mod parameter_binding;
 mod pauli_dag_ad;
 mod pauli_joint_observable;
 mod pauli_path_correctness;
+mod pauli_quotient;
 mod pauli_rot_correctness;
 mod plan_api;
 mod prepass_compaction;

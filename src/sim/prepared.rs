@@ -14,6 +14,7 @@ use crate::engines::surrogate::{
     SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate,
 };
 use crate::engines::unified_pauli::CompiledPauliGradient;
+use crate::engines::unified_pauli::quotient::{CompiledPauliQuotient, PauliQuotientOptions};
 use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::{
@@ -39,6 +40,15 @@ struct CachedAdjoint {
 struct CachedShift {
     terms: Vec<(f64, Vec<PauliTerm>)>,
     compiled: Option<Arc<CompiledPauliGradient>>,
+}
+
+/// One observable's quotient compile, or the limit it ran into. Both follow from the
+/// template, the observable and the options alone.
+#[derive(Clone)]
+struct CachedQuotient {
+    terms: Vec<(f64, Vec<PauliTerm>)>,
+    options: PauliQuotientOptions,
+    outcome: Result<Arc<CompiledPauliQuotient>>,
 }
 
 /// A parameter template plus the fusion and dispatch work its structure
@@ -75,6 +85,8 @@ pub struct PreparedCircuit {
     cached_adjoint: Option<CachedAdjoint>,
     /// Same for repeated `expectation_gradient_shift` calls.
     cached_shift: Option<CachedShift>,
+    /// Same for repeated `compile_pauli_quotient` calls.
+    cached_quotient: Option<CachedQuotient>,
     /// Persistent worker copies reused across parallel batch calls.
     #[cfg(feature = "parallel")]
     workers: Vec<PreparedCircuit>,
@@ -101,6 +113,7 @@ impl Clone for PreparedCircuit {
             fused_off_plan: self.fused_off_plan,
             cached_adjoint: None,
             cached_shift: self.cached_shift.clone(),
+            cached_quotient: self.cached_quotient.clone(),
             #[cfg(feature = "parallel")]
             workers: Vec::new(),
         }
@@ -246,6 +259,7 @@ impl PreparedCircuit {
             fused_off_plan: false,
             cached_adjoint: None,
             cached_shift: None,
+            cached_quotient: None,
             #[cfg(feature = "parallel")]
             workers: Vec::new(),
         }
@@ -880,6 +894,73 @@ impl PreparedCircuit {
                 Ok(results.into_iter().map(|r| r.mean).collect())
             },
         )
+    }
+
+    /// Compile `observable` to a graph over the parameters by Pauli quotient propagation.
+    ///
+    /// The graph answers any binding exactly and without this circuit. The latest one is
+    /// held, so asking again for the same observable and options costs no compile, and a
+    /// compile that ran into a limit reports it again without repeating the work. The
+    /// backend this circuit was prepared for plays no part.
+    ///
+    /// # Errors
+    /// The errors of [`CompiledPauliQuotient::compile`], and
+    /// [`PrismError::IncompatibleBackend`] under a noise model or a start state.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use prism_q::engines::unified_pauli::quotient::PauliQuotientOptions;
+    /// use prism_q::{CircuitBuilder, PauliObservable, PauliTerm, PreparedCircuit};
+    ///
+    /// let mut b = CircuitBuilder::new(2);
+    /// b.ry(0.0, 0).param(0).cx(0, 1);
+    /// let (template, params) = b.build_parametric();
+    /// let h = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(1)])])?;
+    ///
+    /// let mut prepared = PreparedCircuit::new(template, params)?;
+    /// let compiled = prepared.compile_pauli_quotient(&h, &PauliQuotientOptions::default())?;
+    /// let (value, gradient) = compiled.eval_and_grad(&[0.3])?;
+    /// assert!((value - 0.3_f64.cos()).abs() < 1e-12);
+    /// assert!((gradient[0] + 0.3_f64.sin()).abs() < 1e-12);
+    /// # Ok::<(), prism_q::PrismError>(())
+    /// ```
+    pub fn compile_pauli_quotient(
+        &mut self,
+        observable: &PauliObservable,
+        options: &PauliQuotientOptions,
+    ) -> Result<Arc<CompiledPauliQuotient>> {
+        let start = match (&self.noise, &self.initial_state) {
+            (Some(_), _) => Some("a noise model"),
+            (None, Some(_)) => Some("a start state"),
+            (None, None) => None,
+        };
+        if let Some(start) = start {
+            return Err(PrismError::IncompatibleBackend {
+                backend: "PauliQuotient".into(),
+                reason: format!(
+                    "Pauli quotient propagation reads the circuit from |0...0> without noise, \
+                     but this one carries {start}"
+                ),
+            });
+        }
+        if let Some(cached) = &self.cached_quotient
+            && cached.terms.as_slice() == observable.terms()
+            && cached.options == *options
+        {
+            return cached.outcome.clone();
+        }
+        let outcome =
+            CompiledPauliQuotient::compile(&self.template, observable, &self.params, options)
+                .map(Arc::new);
+        if matches!(outcome, Ok(_) | Err(PrismError::ResourceLimit(_))) {
+            self.cached_quotient = Some(CachedQuotient {
+                terms: observable.terms().to_vec(),
+                options: options.clone(),
+                outcome: outcome.clone(),
+            });
+        }
+        outcome
     }
 
     /// [`expectation_gradient`](Self::expectation_gradient) on each binding in order,

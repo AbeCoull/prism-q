@@ -2300,7 +2300,7 @@ fn split_diagonal_rank4_preserves_slot_indices_and_contraction_value() {
     let orig_val = replay_plan(&mut orig_work, &orig_plan).data[0];
 
     let mut split = orig.tensors.clone();
-    assert!(split_diagonal_rank4(&mut split));
+    assert!(split_diagonal_rank4(&mut split) > 0);
     assert!(split.len() > orig_len);
     // Pauli tensors sit at the tail of the original network; replacing the left
     // factor in place and pushing the right keeps their original slot indices.
@@ -2399,7 +2399,7 @@ fn diagonal_split_reduces_qaoa_amplitude_peak_and_matches_dense() {
     let dense_net = ScalarExpectationNetwork::for_observable(&grid, &all_z).unwrap();
     let dense_peak = plan_with_restarts(&dense_net.tensors).peak;
     let mut split_tensors = dense_net.tensors.clone();
-    assert!(split_diagonal_rank4(&mut split_tensors));
+    assert!(split_diagonal_rank4(&mut split_tensors) > 0);
     let split_peak = plan_with_restarts(&split_tensors).peak;
     assert!(
         split_peak * 4 <= dense_peak,

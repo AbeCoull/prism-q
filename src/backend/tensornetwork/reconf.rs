@@ -99,9 +99,7 @@ fn make_internal_node(
 ) -> TreeNode {
     let mut legs: SmallVec<[usize; 8]> = SmallVec::new();
     let mut elems = 1u128;
-    let mut log_elems = 0.0f64;
     let mut shared_f64 = 1.0f64;
-    let mut shared_log = 0.0f64;
 
     let (mut ia, mut ib) = (0usize, 0usize);
     while ia < a.legs.len() && ib < b.legs.len() {
@@ -110,20 +108,17 @@ fn make_internal_node(
         if la == lb {
             let dim = leg_dim[la];
             shared_f64 *= dim as f64;
-            shared_log += (dim.max(1) as f64).log2();
             ia += 1;
             ib += 1;
         } else if la < lb {
             let dim = leg_dim[la];
             legs.push(la);
             elems = elems.saturating_mul(dim as u128);
-            log_elems += (dim.max(1) as f64).log2();
             ia += 1;
         } else {
             let dim = leg_dim[lb];
             legs.push(lb);
             elems = elems.saturating_mul(dim as u128);
-            log_elems += (dim.max(1) as f64).log2();
             ib += 1;
         }
     }
@@ -131,19 +126,26 @@ fn make_internal_node(
         let dim = leg_dim[la];
         legs.push(la);
         elems = elems.saturating_mul(dim as u128);
-        log_elems += (dim.max(1) as f64).log2();
     }
     for &lb in &b.legs[ib..] {
         let dim = leg_dim[lb];
         legs.push(lb);
         elems = elems.saturating_mul(dim as u128);
-        log_elems += (dim.max(1) as f64).log2();
     }
 
-    let flops = if elems < u128::MAX && shared_log < 900.0 {
+    let flops = if elems < u128::MAX && shared_f64.is_finite() && shared_f64 < 1e270 {
         (elems as f64) * shared_f64
     } else {
-        (log_elems + shared_log).exp2()
+        let mut total_log = 0.0f64;
+        for &la in &a.legs {
+            total_log += (leg_dim[la].max(1) as f64).log2();
+        }
+        for &lb in &b.legs {
+            if !a.legs.contains(&lb) {
+                total_log += (leg_dim[lb].max(1) as f64).log2();
+            }
+        }
+        total_log.exp2()
     };
 
     TreeNode {
@@ -179,11 +181,55 @@ pub(super) fn is_better_cost(
     a_total < b_total
 }
 
-struct ExactDpResult {
+/// Reusable DP workspace shared across `solve_exact_dp` calls in a trial or
+/// reconfiguration pass.
+pub(super) struct DpScratch {
+    tagged: Vec<(usize, u8)>,
+    adj_union: [u8; 256],
+    out_bits: [u32; 256],
+    out_elems: [u128; 256],
+    out_log: [f64; 256],
+    out_f64: [f64; 256],
+    dp_peak_bits: [u32; 256],
+    dp_peak: [u128; 256],
+    dp_flops: [f64; 256],
+    dp_total_u64: [u64; 256],
+    dp_total: [u128; 256],
+    pub(super) dp_split: [u8; 256],
+}
+
+impl Default for DpScratch {
+    fn default() -> Self {
+        Self {
+            tagged: Vec::new(),
+            adj_union: [0; 256],
+            out_bits: [0; 256],
+            out_elems: [1; 256],
+            out_log: [0.0; 256],
+            out_f64: [1.0; 256],
+            dp_peak_bits: [u32::MAX; 256],
+            dp_peak: [u128::MAX; 256],
+            dp_flops: [f64::INFINITY; 256],
+            dp_total_u64: [u64::MAX; 256],
+            dp_total: [u128::MAX; 256],
+            dp_split: [0; 256],
+        }
+    }
+}
+
+#[inline(always)]
+fn pow2_f64(exp: u32) -> f64 {
+    if exp <= 1023 {
+        f64::from_bits(((exp as u64) + 1023) << 52)
+    } else {
+        f64::INFINITY
+    }
+}
+
+struct ExactDpCost {
     peak: u128,
     flops: f64,
     total: u128,
-    split: [u8; 256],
 }
 
 fn solve_exact_dp(
@@ -191,9 +237,14 @@ fn solve_exact_dp(
     leaves: &[usize],
     leg_dim: &[usize],
     slice_weight: f64,
-) -> Option<ExactDpResult> {
+    peak_limit: u128,
+    scratch: &mut DpScratch,
+) -> Option<ExactDpCost> {
     let k = leaves.len();
     debug_assert!((2..=8).contains(&k));
+    if peak_limit == 0 {
+        return None;
+    }
 
     let mut dep_mask = 0u8;
     if slice_weight > 1.0 {
@@ -204,14 +255,253 @@ fn solve_exact_dp(
         }
     }
 
-    let mut tagged: SmallVec<[(usize, u8); 64]> = SmallVec::new();
+    scratch.tagged.clear();
     for (idx, &node_id) in leaves.iter().enumerate() {
         for &leg in &tree.nodes[node_id].legs {
-            tagged.push((leg, idx as u8));
+            scratch.tagged.push((leg, idx as u8));
         }
     }
-    tagged.sort_unstable_by_key(|&(leg, _)| leg);
+    scratch.tagged.sort_unstable_by_key(|&(leg, _)| leg);
 
+    let all_pow2 = scratch.tagged.iter().all(|&(leg, _)| {
+        let d = leg_dim[leg];
+        d > 0 && d.is_power_of_two()
+    });
+    if all_pow2 {
+        return solve_exact_dp_pow2(scratch, k, dep_mask, leg_dim, slice_weight, peak_limit);
+    }
+
+    solve_exact_dp_general(scratch, k, dep_mask, leg_dim, slice_weight, peak_limit)
+}
+
+fn solve_exact_dp_pow2(
+    scratch: &mut DpScratch,
+    k: usize,
+    dep_mask: u8,
+    leg_dim: &[usize],
+    slice_weight: f64,
+    peak_limit: u128,
+) -> Option<ExactDpCost> {
+    let mut ext_bits = [0u32; 8];
+    let mut pair_bits = [[0u32; 8]; 8];
+    let mut adj_mask = [0u8; 8];
+    let mut max_possible_bits = 0u32;
+
+    let mut p = 0usize;
+    let tagged_len = scratch.tagged.len();
+    while p < tagged_len {
+        let (leg, i) = scratch.tagged[p];
+        let bits = leg_dim[leg].trailing_zeros();
+        max_possible_bits = max_possible_bits.saturating_add(bits);
+        if p + 1 < tagged_len && scratch.tagged[p + 1].0 == leg {
+            let j = scratch.tagged[p + 1].1 as usize;
+            let iu = i as usize;
+            pair_bits[iu][j] += bits;
+            pair_bits[j][iu] = pair_bits[iu][j];
+            adj_mask[iu] |= 1u8 << j;
+            adj_mask[j] |= 1u8 << iu;
+            p += 2;
+        } else {
+            ext_bits[i as usize] += bits;
+            p += 1;
+        }
+    }
+
+    let n_masks = 1usize << k;
+    scratch.adj_union[0] = 0;
+    scratch.out_bits[0] = 0;
+
+    for mask in 1..n_masks {
+        let lsb = mask & mask.wrapping_neg();
+        let bit = lsb.trailing_zeros() as usize;
+        let prev = mask ^ lsb;
+        scratch.adj_union[mask] = scratch.adj_union[prev] | adj_mask[bit];
+
+        let mut bits = scratch.out_bits[prev] + ext_bits[bit];
+        let adj = adj_mask[bit] as usize;
+        let mut added = adj & !mask;
+        while added != 0 {
+            let j = added.trailing_zeros() as usize;
+            added &= added - 1;
+            bits += pair_bits[bit][j];
+        }
+        let mut removed = adj & prev;
+        while removed != 0 {
+            let j = removed.trailing_zeros() as usize;
+            removed &= removed - 1;
+            bits -= pair_bits[bit][j];
+        }
+        scratch.out_bits[mask] = bits;
+    }
+
+    let peak_limit_bits = 127 - peak_limit.leading_zeros();
+    let full = n_masks - 1;
+
+    if peak_limit_bits < 60 || max_possible_bits < 60 {
+        for i in 0..k {
+            let m = 1usize << i;
+            scratch.dp_peak_bits[m] = 0;
+            scratch.dp_flops[m] = 0.0;
+            scratch.dp_total_u64[m] = 0;
+        }
+        for mask in 1..n_masks {
+            if mask.count_ones() < 2 {
+                continue;
+            }
+            let mask_bits = scratch.out_bits[mask];
+            if mask_bits > peak_limit_bits {
+                scratch.dp_peak_bits[mask] = u32::MAX;
+                continue;
+            }
+            let mask_elems = 1u64 << mask_bits;
+            let mask_dep = dep_mask != 0 && (dep_mask & (mask as u8)) != 0;
+            let mut best_peak = peak_limit_bits;
+            let mut best_flops = f64::INFINITY;
+            let mut best_total = u64::MAX;
+            let mut best_sub = 0u8;
+            let mut found = false;
+            let rest = mask ^ (1usize << (usize::BITS - 1 - mask.leading_zeros()));
+            let mut sub = rest;
+            while sub > 0 {
+                let sub_peak = scratch.dp_peak_bits[sub];
+                if sub_peak <= best_peak {
+                    let other = mask ^ sub;
+                    let other_peak = scratch.dp_peak_bits[other];
+                    if other_peak <= best_peak && (scratch.adj_union[sub] & (other as u8)) != 0 {
+                        let cand_peak = sub_peak.max(other_peak).max(mask_bits);
+                        let half_bits =
+                            (scratch.out_bits[sub] + scratch.out_bits[other] + mask_bits) >> 1;
+                        let raw_flops = pow2_f64(half_bits);
+                        let step_flops = if mask_dep {
+                            raw_flops * slice_weight
+                        } else {
+                            raw_flops
+                        };
+                        let cand_flops =
+                            scratch.dp_flops[sub] + scratch.dp_flops[other] + step_flops;
+                        let cand_total =
+                            scratch.dp_total_u64[sub] + scratch.dp_total_u64[other] + mask_elems;
+                        let better = if !found || cand_peak != best_peak {
+                            !found || cand_peak < best_peak
+                        } else if cand_flops < best_flops * (1.0 - 1e-12) {
+                            true
+                        } else if best_flops < cand_flops * (1.0 - 1e-12) {
+                            false
+                        } else {
+                            cand_total < best_total
+                        };
+                        if better {
+                            found = true;
+                            best_peak = cand_peak;
+                            best_flops = cand_flops;
+                            best_total = cand_total;
+                            best_sub = sub as u8;
+                        }
+                    }
+                }
+                sub = (sub - 1) & rest;
+            }
+            scratch.dp_peak_bits[mask] = if found { best_peak } else { u32::MAX };
+            scratch.dp_flops[mask] = best_flops;
+            scratch.dp_total_u64[mask] = best_total;
+            scratch.dp_split[mask] = best_sub;
+        }
+        if scratch.dp_peak_bits[full] == u32::MAX {
+            return None;
+        }
+        return Some(ExactDpCost {
+            peak: 1u128 << scratch.dp_peak_bits[full],
+            flops: scratch.dp_flops[full],
+            total: scratch.dp_total_u64[full] as u128,
+        });
+    }
+
+    for i in 0..k {
+        let m = 1usize << i;
+        scratch.dp_peak_bits[m] = 0;
+        scratch.dp_flops[m] = 0.0;
+        scratch.dp_total[m] = 0;
+    }
+    for mask in 1..n_masks {
+        if mask.count_ones() < 2 {
+            continue;
+        }
+        let mask_bits = scratch.out_bits[mask];
+        if mask_bits > peak_limit_bits {
+            scratch.dp_peak_bits[mask] = u32::MAX;
+            continue;
+        }
+        let mask_elems = 1u128 << mask_bits;
+        let mask_dep = dep_mask != 0 && (dep_mask & (mask as u8)) != 0;
+        let mut best_peak = peak_limit_bits;
+        let mut best_flops = f64::INFINITY;
+        let mut best_total = u128::MAX;
+        let mut best_sub = 0u8;
+        let mut found = false;
+        let rest = mask ^ (1usize << (usize::BITS - 1 - mask.leading_zeros()));
+        let mut sub = rest;
+        while sub > 0 {
+            let sub_peak = scratch.dp_peak_bits[sub];
+            if sub_peak <= best_peak {
+                let other = mask ^ sub;
+                let other_peak = scratch.dp_peak_bits[other];
+                if other_peak <= best_peak && (scratch.adj_union[sub] & (other as u8)) != 0 {
+                    let cand_peak = sub_peak.max(other_peak).max(mask_bits);
+                    let half_bits =
+                        (scratch.out_bits[sub] + scratch.out_bits[other] + mask_bits) >> 1;
+                    let raw_flops = pow2_f64(half_bits);
+                    let step_flops = if mask_dep {
+                        raw_flops * slice_weight
+                    } else {
+                        raw_flops
+                    };
+                    let cand_flops = scratch.dp_flops[sub] + scratch.dp_flops[other] + step_flops;
+                    let cand_total = scratch.dp_total[sub]
+                        .saturating_add(scratch.dp_total[other])
+                        .saturating_add(mask_elems);
+                    let better = if !found || cand_peak != best_peak {
+                        !found || cand_peak < best_peak
+                    } else if cand_flops < best_flops * (1.0 - 1e-12) {
+                        true
+                    } else if best_flops < cand_flops * (1.0 - 1e-12) {
+                        false
+                    } else {
+                        cand_total < best_total
+                    };
+                    if better {
+                        found = true;
+                        best_peak = cand_peak;
+                        best_flops = cand_flops;
+                        best_total = cand_total;
+                        best_sub = sub as u8;
+                    }
+                }
+            }
+            sub = (sub - 1) & rest;
+        }
+        scratch.dp_peak_bits[mask] = if found { best_peak } else { u32::MAX };
+        scratch.dp_flops[mask] = best_flops;
+        scratch.dp_total[mask] = best_total;
+        scratch.dp_split[mask] = best_sub;
+    }
+    if scratch.dp_peak_bits[full] == u32::MAX {
+        return None;
+    }
+    Some(ExactDpCost {
+        peak: 1u128 << scratch.dp_peak_bits[full],
+        flops: scratch.dp_flops[full],
+        total: scratch.dp_total[full],
+    })
+}
+
+fn solve_exact_dp_general(
+    scratch: &mut DpScratch,
+    k: usize,
+    dep_mask: u8,
+    leg_dim: &[usize],
+    slice_weight: f64,
+    peak_limit: u128,
+) -> Option<ExactDpCost> {
     let mut ext_prod = [1u128; 8];
     let mut ext_log = [0.0f64; 8];
     let mut pair_shared = [[1u128; 8]; 8];
@@ -219,12 +509,13 @@ fn solve_exact_dp(
     let mut adj_mask = [0u8; 8];
 
     let mut p = 0usize;
-    while p < tagged.len() {
-        let (leg, i) = tagged[p];
+    let tagged_len = scratch.tagged.len();
+    while p < tagged_len {
+        let (leg, i) = scratch.tagged[p];
         let dim = leg_dim[leg];
         let lg = (dim.max(1) as f64).log2();
-        if p + 1 < tagged.len() && tagged[p + 1].0 == leg {
-            let j = tagged[p + 1].1 as usize;
+        if p + 1 < tagged_len && scratch.tagged[p + 1].0 == leg {
+            let j = scratch.tagged[p + 1].1 as usize;
             let iu = i as usize;
             pair_shared[iu][j] = pair_shared[iu][j].saturating_mul(dim as u128);
             pair_shared[j][iu] = pair_shared[iu][j];
@@ -242,77 +533,99 @@ fn solve_exact_dp(
     }
 
     let n_masks = 1usize << k;
-    let mut adj_union = [0u8; 256];
-    let mut ext_m = [1u128; 256];
-    let mut ext_log_m = [0.0f64; 256];
-    let mut out_elems = [1u128; 256];
-    let mut out_log = [0.0f64; 256];
-    let mut out_f64 = [1.0f64; 256];
+    scratch.adj_union[0] = 0;
+    scratch.out_elems[0] = 1;
+    scratch.out_log[0] = 0.0;
 
     for mask in 1..n_masks {
         let lsb = mask & mask.wrapping_neg();
         let bit = lsb.trailing_zeros() as usize;
         let prev = mask ^ lsb;
-        adj_union[mask] = adj_union[prev] | adj_mask[bit];
-        ext_m[mask] = ext_m[prev].saturating_mul(ext_prod[bit]);
-        ext_log_m[mask] = ext_log_m[prev] + ext_log[bit];
+        scratch.adj_union[mask] = scratch.adj_union[prev] | adj_mask[bit];
 
-        let mut elems = ext_m[mask];
-        let mut lg = ext_log_m[mask];
-        let mut rem = mask;
-        while rem != 0 {
-            let i = rem.trailing_zeros() as usize;
-            rem &= rem - 1;
-            let mut cross = (adj_mask[i] as usize) & !mask;
-            while cross != 0 {
-                let j = cross.trailing_zeros() as usize;
-                cross &= cross - 1;
-                elems = elems.saturating_mul(pair_shared[i][j]);
-                lg += pair_log[i][j];
+        let mut lg = scratch.out_log[prev] + ext_log[bit];
+        let adj = adj_mask[bit] as usize;
+        let prev_elems = scratch.out_elems[prev];
+        let elems = if prev_elems > 0 && prev_elems < u128::MAX {
+            let mut e = prev_elems;
+            let mut removed = adj & prev;
+            while removed != 0 {
+                let j = removed.trailing_zeros() as usize;
+                removed &= removed - 1;
+                e /= pair_shared[bit][j].max(1);
+                lg -= pair_log[bit][j];
             }
-        }
-        out_elems[mask] = elems;
-        out_log[mask] = lg;
-        out_f64[mask] = if elems < u128::MAX {
+            e = e.saturating_mul(ext_prod[bit]);
+            let mut added = adj & !mask;
+            while added != 0 {
+                let j = added.trailing_zeros() as usize;
+                added &= added - 1;
+                e = e.saturating_mul(pair_shared[bit][j]);
+                lg += pair_log[bit][j];
+            }
+            e
+        } else {
+            let mut e = 1u128;
+            lg = 0.0;
+            let mut rem = mask;
+            while rem != 0 {
+                let i = rem.trailing_zeros() as usize;
+                rem &= rem - 1;
+                e = e.saturating_mul(ext_prod[i]);
+                lg += ext_log[i];
+                let mut cross = (adj_mask[i] as usize) & !mask;
+                while cross != 0 {
+                    let j = cross.trailing_zeros() as usize;
+                    cross &= cross - 1;
+                    e = e.saturating_mul(pair_shared[i][j]);
+                    lg += pair_log[i][j];
+                }
+            }
+            e
+        };
+        scratch.out_elems[mask] = elems;
+        scratch.out_log[mask] = lg;
+        scratch.out_f64[mask] = if elems < u128::MAX {
             elems as f64
         } else {
             lg.exp2()
         };
     }
 
-    let (mut dp_peak, mut dp_flops, mut dp_total, mut dp_split) = (
-        [u128::MAX; 256],
-        [f64::INFINITY; 256],
-        [u128::MAX; 256],
-        [0u8; 256],
-    );
     for i in 0..k {
         let m = 1usize << i;
-        (dp_peak[m], dp_flops[m], dp_total[m]) = (0, 0.0, 0);
+        scratch.dp_peak[m] = 0;
+        scratch.dp_flops[m] = 0.0;
+        scratch.dp_total[m] = 0;
     }
 
+    let capped_limit = peak_limit.min(u128::MAX - 1);
     for mask in 1..n_masks {
         if mask.count_ones() < 2 {
             continue;
         }
+        let mask_elems = scratch.out_elems[mask];
+        if mask_elems > capped_limit {
+            scratch.dp_peak[mask] = u128::MAX;
+            continue;
+        }
         let (mut best_peak, mut best_flops, mut best_total, mut best_sub) =
-            (u128::MAX, f64::INFINITY, u128::MAX, 0u8);
-        let (mask_elems, mask_log, mask_f64) = (out_elems[mask], out_log[mask], out_f64[mask]);
+            (capped_limit, f64::INFINITY, u128::MAX, 0u8);
+        let mut found = false;
+        let (mask_log, mask_f64) = (scratch.out_log[mask], scratch.out_f64[mask]);
         let mask_dep = dep_mask != 0 && (dep_mask & (mask as u8)) != 0;
         let rest = mask ^ (1usize << (usize::BITS - 1 - mask.leading_zeros()));
         let mut sub = rest;
         while sub > 0 {
-            let other = mask ^ sub;
-            let (sub_peak, other_peak) = (dp_peak[sub], dp_peak[other]);
-            if sub_peak != u128::MAX
-                && other_peak != u128::MAX
-                && (adj_union[sub] & (other as u8)) != 0
-            {
-                let cand_peak = sub_peak.max(other_peak).max(mask_elems);
-                if cand_peak <= best_peak {
-                    let log_sum = out_log[sub] + out_log[other] + mask_log;
+            let sub_peak = scratch.dp_peak[sub];
+            if sub_peak <= best_peak {
+                let other = mask ^ sub;
+                let other_peak = scratch.dp_peak[other];
+                if other_peak <= best_peak && (scratch.adj_union[sub] & (other as u8)) != 0 {
+                    let cand_peak = sub_peak.max(other_peak).max(mask_elems);
+                    let log_sum = scratch.out_log[sub] + scratch.out_log[other] + mask_log;
                     let raw_flops = if log_sum < 900.0 {
-                        (out_f64[sub] * out_f64[other] * mask_f64).sqrt()
+                        (scratch.out_f64[sub] * scratch.out_f64[other] * mask_f64).sqrt()
                     } else {
                         (0.5 * log_sum).exp2()
                     };
@@ -321,13 +634,16 @@ fn solve_exact_dp(
                     } else {
                         raw_flops
                     };
-                    let cand_flops = dp_flops[sub] + dp_flops[other] + step_flops;
-                    let cand_total = dp_total[sub]
-                        .saturating_add(dp_total[other])
+                    let cand_flops = scratch.dp_flops[sub] + scratch.dp_flops[other] + step_flops;
+                    let cand_total = scratch.dp_total[sub]
+                        .saturating_add(scratch.dp_total[other])
                         .saturating_add(mask_elems);
-                    if is_better_cost(
-                        cand_peak, cand_flops, cand_total, best_peak, best_flops, best_total,
-                    ) {
+                    if !found
+                        || is_better_cost(
+                            cand_peak, cand_flops, cand_total, best_peak, best_flops, best_total,
+                        )
+                    {
+                        found = true;
                         (best_peak, best_flops, best_total, best_sub) =
                             (cand_peak, cand_flops, cand_total, sub as u8);
                     }
@@ -335,23 +651,20 @@ fn solve_exact_dp(
             }
             sub = (sub - 1) & rest;
         }
-        (
-            dp_peak[mask],
-            dp_flops[mask],
-            dp_total[mask],
-            dp_split[mask],
-        ) = (best_peak, best_flops, best_total, best_sub);
+        scratch.dp_peak[mask] = if found { best_peak } else { u128::MAX };
+        scratch.dp_flops[mask] = best_flops;
+        scratch.dp_total[mask] = best_total;
+        scratch.dp_split[mask] = best_sub;
     }
 
     let full = n_masks - 1;
-    if dp_peak[full] == u128::MAX {
+    if scratch.dp_peak[full] == u128::MAX {
         return None;
     }
-    Some(ExactDpResult {
-        peak: dp_peak[full],
-        flops: dp_flops[full],
-        total: dp_total[full],
-        split: dp_split,
+    Some(ExactDpCost {
+        peak: scratch.dp_peak[full],
+        flops: scratch.dp_flops[full],
+        total: scratch.dp_total[full],
     })
 }
 
@@ -377,6 +690,16 @@ pub(super) fn contract_subset_exact_or_greedy(
     roots: &[usize],
     leg_dim: &[usize],
 ) -> usize {
+    let mut scratch = Box::new(DpScratch::default());
+    contract_subset_exact_or_greedy_with_scratch(tree, roots, leg_dim, &mut scratch)
+}
+
+pub(super) fn contract_subset_exact_or_greedy_with_scratch(
+    tree: &mut CoreTree,
+    roots: &[usize],
+    leg_dim: &[usize],
+    scratch: &mut DpScratch,
+) -> usize {
     if roots.len() == 1 {
         return roots[0];
     }
@@ -384,10 +707,10 @@ pub(super) fn contract_subset_exact_or_greedy(
         return tree.push_internal(roots[0], roots[1], leg_dim);
     }
     if roots.len() <= LEAF_EXACT_LIMIT
-        && let Some(dp) = solve_exact_dp(tree, roots, leg_dim, 1.0)
+        && solve_exact_dp(tree, roots, leg_dim, 1.0, u128::MAX, scratch).is_some()
     {
         let full = (1usize << roots.len()) - 1;
-        return build_from_dp_new(tree, roots, &dp.split, full, leg_dim);
+        return build_from_dp_new(tree, roots, &scratch.dp_split, full, leg_dim);
     }
     merge_roots_greedy(tree, roots, leg_dim)
 }
@@ -473,6 +796,11 @@ pub(super) fn reconfigure_tree_with_params(
     visit_cold: bool,
 ) -> bool {
     let mut order: Vec<(u128, f64, usize)> = Vec::new();
+    let mut dp_scratch = Box::new(DpScratch::default());
+    let mut node_ver = vec![0u32; tree.nodes.len()];
+    let mut opt_ver = vec![0u32; tree.nodes.len()];
+    let mut opt_k = vec![0u8; tree.nodes.len()];
+    let mut epoch = 1u32;
     let mut changed = false;
     for sweep in 0..sweeps {
         order.clear();
@@ -505,7 +833,18 @@ pub(super) fn reconfigure_tree_with_params(
             } else {
                 break;
             };
-            improved_any |= reconfigure_subtree_at(tree, root, max_k, leg_dim, slice_weight);
+            improved_any |= reconfigure_subtree_at(
+                tree,
+                root,
+                max_k,
+                leg_dim,
+                slice_weight,
+                &mut dp_scratch,
+                &mut node_ver,
+                &mut opt_ver,
+                &mut opt_k,
+                &mut epoch,
+            );
         }
         changed |= improved_any;
         if !improved_any {
@@ -515,12 +854,18 @@ pub(super) fn reconfigure_tree_with_params(
     changed
 }
 
+#[allow(clippy::too_many_arguments)]
 fn reconfigure_subtree_at(
     tree: &mut CoreTree,
     root: usize,
     max_k: usize,
     leg_dim: &[usize],
     slice_weight: f64,
+    dp_scratch: &mut DpScratch,
+    node_ver: &mut [u32],
+    opt_ver: &mut [u32],
+    opt_k: &mut [u8],
+    epoch: &mut u32,
 ) -> bool {
     if tree.nodes[root].children.is_none() || tree.nodes[root].leaf_count < 3 {
         return false;
@@ -567,6 +912,14 @@ fn reconfigure_subtree_at(
         return false;
     }
 
+    let mut sub_ver = 0u32;
+    for &id in internals.iter().chain(frontier.iter()) {
+        sub_ver = sub_ver.max(node_ver[id]);
+    }
+    if opt_ver[root] > sub_ver && usize::from(opt_k[root]) >= max_k {
+        return false;
+    }
+
     let mut orig_peak = 0u128;
     let mut orig_flops = 0.0f64;
     let mut orig_total = 0u128;
@@ -581,12 +934,23 @@ fn reconfigure_subtree_at(
         orig_total = orig_total.saturating_add(node.elems);
     }
 
-    let Some(dp) = solve_exact_dp(tree, &frontier, leg_dim, slice_weight) else {
+    let Some(dp) = solve_exact_dp(
+        tree,
+        &frontier,
+        leg_dim,
+        slice_weight,
+        orig_peak,
+        dp_scratch,
+    ) else {
+        opt_ver[root] = *epoch;
+        opt_k[root] = max_k as u8;
         return false;
     };
     if !is_better_cost(
         dp.peak, dp.flops, dp.total, orig_peak, orig_flops, orig_total,
     ) {
+        opt_ver[root] = *epoch;
+        opt_k[root] = max_k as u8;
         return false;
     }
 
@@ -601,7 +965,7 @@ fn reconfigure_subtree_at(
         &frontier,
         &internals,
         &mut recycle_cursor,
-        &dp.split,
+        &dp_scratch.dp_split,
         full,
         true,
         leg_dim,
@@ -609,6 +973,18 @@ fn reconfigure_subtree_at(
     debug_assert_eq!(rebuilt, root);
     debug_assert_eq!(recycle_cursor, internals.len());
     tree.nodes[root].parent = root_parent;
+    *epoch = epoch.wrapping_add(1);
+    let write_ver = *epoch;
+    for &id in &internals {
+        node_ver[id] = write_ver;
+    }
+    *epoch = epoch.wrapping_add(1);
+    if tree.nodes[root].leaf_count <= max_k {
+        opt_ver[root] = *epoch;
+        opt_k[root] = max_k as u8;
+    } else {
+        opt_ver[root] = 0;
+    }
     true
 }
 

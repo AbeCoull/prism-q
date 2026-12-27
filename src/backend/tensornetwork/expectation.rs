@@ -17,8 +17,8 @@ use crate::pauli::{PauliAxis, PauliTerm};
 
 use super::LegId;
 use super::plan::{
-    ContractionPlan, TensorMeta, finish_network_treesa, greedy_plan, is_better_refined_plan,
-    needs_refinement, plan_pairs, refine_network, refine_network_deferred, refine_plan_deferred,
+    CompetingWinner, ContractionPlan, TensorMeta, greedy_plan, needs_refinement, plan_pairs,
+    refine_competing_networks, refine_network,
 };
 use super::slice::{
     ContractionLimits, LAST_DISCARDED, LAST_SLICE_COUNT, SlicePlan, choose_slices, contract_slices,
@@ -566,7 +566,7 @@ pub(super) fn plan_against_fused<S>(
         let plan = refine_network(&mut network.tensors, greedy);
         return Ok((network, slots, plan));
     }
-    let Some((fused_network, fused_slots)) = fused()? else {
+    let Some((mut fused_network, fused_slots)) = fused()? else {
         let plan = refine_network(&mut network.tensors, greedy);
         return Ok((network, slots, plan));
     };
@@ -579,38 +579,19 @@ pub(super) fn plan_against_fused<S>(
         return Ok((network, slots, greedy));
     }
 
-    #[cfg(feature = "parallel")]
-    if !crate::backend::serial_kernels()
-        && needs_refinement(&greedy)
-        && needs_refinement(&fused_greedy)
-    {
-        let ((plan, pending), (fused_plan, fused_pending)) = rayon::join(
-            || refine_network_deferred(&mut network.tensors, greedy),
-            || refine_plan_deferred(&fused_network.tensors, fused_greedy),
-        );
-        if plan.total >= FUSED_PLAN_TOTAL
-            && is_better_refined_plan(&fused_network.tensors, &fused_plan, &network.tensors, &plan)
-        {
-            let fused_plan =
-                finish_network_treesa(&fused_network.tensors, fused_plan, fused_pending);
-            return Ok((fused_network, fused_slots, fused_plan));
-        }
-        let plan = finish_network_treesa(&network.tensors, plan, pending);
-        return Ok((network, slots, plan));
+    match refine_competing_networks(
+        &mut network.tensors,
+        greedy,
+        None,
+        &mut fused_network.tensors,
+        fused_greedy,
+        false,
+        Some(FUSED_PLAN_TOTAL),
+        false,
+    ) {
+        CompetingWinner::First(plan) => Ok((network, slots, plan)),
+        CompetingWinner::Second(fused_plan) => Ok((fused_network, fused_slots, fused_plan)),
     }
-
-    let (plan, pending) = refine_network_deferred(&mut network.tensors, greedy);
-    if plan.total >= FUSED_PLAN_TOTAL {
-        let (fused_plan, fused_pending) =
-            refine_plan_deferred(&fused_network.tensors, fused_greedy);
-        if is_better_refined_plan(&fused_network.tensors, &fused_plan, &network.tensors, &plan) {
-            let fused_plan =
-                finish_network_treesa(&fused_network.tensors, fused_plan, fused_pending);
-            return Ok((fused_network, fused_slots, fused_plan));
-        }
-    }
-    let plan = finish_network_treesa(&network.tensors, plan, pending);
-    Ok((network, slots, plan))
 }
 
 /// Largest greedy-tree intermediate, in elements, under which the `Auto`

@@ -940,7 +940,7 @@ fn test_low_rank4_split_reduces_peak_on_2d_cx_and_rxx_qaoa() {
             .unwrap()
             .tensors;
     let orig_len = hea_net.len();
-    assert!(!super::plan::split_for_refinement(&mut hea_net));
+    assert_eq!(super::plan::split_for_refinement(&mut hea_net), 0);
     assert_eq!(hea_net.len(), orig_len);
 }
 
@@ -1032,7 +1032,7 @@ fn test_low_rank4_edge_cases_norms_non_hermitian_and_non_finite() {
     single_col[11] = Complex64::new(0.7, -0.6);
     let orig_sc = make_tensor(single_col);
     let mut sc_net = vec![orig_sc.clone()];
-    assert!(split_rank4_with_mode(&mut sc_net, false));
+    assert!(split_rank4_with_mode(&mut sc_net, false) > 0);
     assert_eq!(sc_net.len(), 2);
     assert_eq!(sc_net[0].shape.as_slice(), &[2, 2]);
     assert_eq!(sc_net[1].shape.as_slice(), &[2, 2]);
@@ -1045,7 +1045,7 @@ fn test_low_rank4_edge_cases_norms_non_hermitian_and_non_finite() {
     let sep = kron_2x2(Gate::Rx(0.9).matrix_2x2(), Gate::Ry(1.3).matrix_2x2());
     let orig_sep = make_tensor(sep.as_flattened().to_vec());
     let mut sep_net = vec![orig_sep.clone()];
-    assert!(split_rank4_with_mode(&mut sep_net, false));
+    assert!(split_rank4_with_mode(&mut sep_net, false) > 0);
     assert_eq!(sep_net.len(), 2);
     assert_eq!(sep_net[0].shape.as_slice(), &[2, 2]);
     assert_eq!(sep_net[1].shape.as_slice(), &[2, 2]);
@@ -1209,4 +1209,128 @@ fn test_rank1_disconnection_matches_unsliced_through_contract_slices() {
         "sliced disconnected amplitude {} vs statevector {want}",
         sliced.data[0]
     );
+}
+
+#[test]
+fn test_hypercut_dedup_determinism_and_non_pow2_dp() {
+    use super::plan::{HYPERCUT_CALLS, TensorMeta};
+    use super::reconf::{CoreTree, contract_subset_exact_or_greedy};
+
+    // 1. Structurally identical simplified networks run HyperCut only once.
+    let hea40 = crate::circuits::hardware_efficient_ansatz(40, 6, 42);
+    let terms = [PauliTerm::z(0), PauliTerm::z(20)];
+    let plain = ScalarExpectationNetwork::for_observable(&hea40, &terms).unwrap();
+    let plain_dup = ScalarExpectationNetwork::for_observable(&hea40, &terms).unwrap();
+    let plain_greedy = super::plan::greedy_plan(&plain.tensors);
+    assert!(super::plan::needs_refinement(&plain_greedy));
+
+    HYPERCUT_CALLS.with(|c| c.set(0));
+    let (_, _, par_plan) =
+        super::expectation::plan_against_fused(plain, (), || Ok(Some((plain_dup, ())))).unwrap();
+    assert_eq!(
+        HYPERCUT_CALLS.with(std::cell::Cell::get),
+        1,
+        "identical simplified graphs must run HyperCut once, not twice"
+    );
+
+    // 2. Parallel and serial execution produce identical plans.
+    #[cfg(feature = "parallel")]
+    {
+        let run_par_vs_ser = || {
+            let p1 = ScalarExpectationNetwork::for_observable(&hea40, &terms).unwrap();
+            let p2 = ScalarExpectationNetwork::for_observable(&hea40, &terms).unwrap();
+            super::expectation::plan_against_fused(p1, (), || Ok(Some((p2, ()))))
+                .unwrap()
+                .2
+        };
+        let ser_plan = crate::backend::with_serial_kernels(run_par_vs_ser);
+        assert_eq!(par_plan, ser_plan);
+    }
+    let _ = par_plan;
+
+    // 3. Split diagonal dominance skips fused HyperCut when plain already finishes
+    // under FUSED_PLAN_TOTAL and keeps exact parity between parallel and serial.
+    let mut grid20 = Circuit::new(20, 0);
+    let mut rng = ChaCha8Rng::seed_from_u64(0xDEAD_BEEF);
+    let half_pi = std::f64::consts::FRAC_PI_2;
+    for cycle in 0..8 {
+        for q in 0..20 {
+            let g = match rng.random_range(0..3) {
+                0 => Gate::Rx(half_pi),
+                1 => Gate::Ry(half_pi),
+                _ => Gate::T,
+            };
+            grid20.add_gate(g, &[q]);
+        }
+        let kind = cycle % 4;
+        for r in 0..4 {
+            for c in 0..5 {
+                let q = r * 5 + c;
+                if kind < 2 && c % 2 == kind && c + 1 < 5 {
+                    grid20.add_gate(Gate::Cz, &[q, q + 1]);
+                }
+                if kind >= 2 && r % 2 == kind - 2 && r + 1 < 4 {
+                    grid20.add_gate(Gate::Cz, &[q, q + 5]);
+                }
+            }
+        }
+    }
+    let all_z: Vec<PauliTerm> = (0..20).map(PauliTerm::z).collect();
+    let run_grid20 =
+        || {
+            let p = ScalarExpectationNetwork::for_observable(&grid20, &all_z).unwrap();
+            super::expectation::plan_against_fused(p, (), || {
+                match crate::circuit::fusion::fuse_circuit(&grid20, true) {
+                    std::borrow::Cow::Owned(f) => {
+                        let net = ScalarExpectationNetwork::for_observable(&f, &all_z)?;
+                        Ok(Some((net, ())))
+                    }
+                    std::borrow::Cow::Borrowed(_) => Ok(None),
+                }
+            })
+            .unwrap()
+            .2
+        };
+    HYPERCUT_CALLS.with(|c| c.set(0));
+    let g20_par = run_grid20();
+    assert_eq!(
+        HYPERCUT_CALLS.with(std::cell::Cell::get),
+        1,
+        "split diagonal plain network must skip fused HyperCut on 4x5 grid all-Z"
+    );
+    assert!(g20_par.peak <= 8192, "got peak {}", g20_par.peak);
+    #[cfg(feature = "parallel")]
+    {
+        let g20_ser = crate::backend::with_serial_kernels(run_grid20);
+        assert_eq!(g20_par, g20_ser);
+    }
+
+    // 4. Exercise general (qutrit dim = 3) incremental DP path.
+    let leg_dim = vec![3usize; 6];
+    let core_legs = vec![
+        smallvec::smallvec![0, 1],
+        smallvec::smallvec![1, 2],
+        smallvec::smallvec![2, 3],
+        smallvec::smallvec![3, 4],
+        smallvec::smallvec![4, 5],
+        smallvec::smallvec![0, 5],
+    ];
+    let core_elems = vec![9u128; 6];
+    let comp: Vec<usize> = (0..6).collect();
+    let mut tree = CoreTree::from_leaves(&comp, &core_elems, &core_legs);
+    tree.root = contract_subset_exact_or_greedy(&mut tree, &comp, &leg_dim);
+    tree.recompute_stats();
+    assert_eq!(tree.peak, 9);
+    assert_eq!(tree.nodes[tree.root].elems, 1);
+
+    let metas: Vec<TensorMeta> = core_legs
+        .iter()
+        .map(|legs| TensorMeta {
+            shape: smallvec::smallvec![3, 3],
+            legs: legs.iter().copied().collect(),
+        })
+        .collect();
+    let greedy = super::plan::plan_pairs(metas.clone(), None, usize::MAX, usize::MAX).unwrap();
+    let hc = plan_hypercut_reconf(&metas, &greedy).unwrap();
+    assert_eq!(hc.peak, 9);
 }

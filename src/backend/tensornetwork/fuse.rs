@@ -4,10 +4,9 @@ use num_complex::Complex64;
 
 use super::LegId;
 use super::plan::{
-    ContractionPlan, DIAG_ZERO_SQ_TOL, greedy_plan, has_branching_2q_topology,
-    is_better_refined_plan, is_diagonal_rank4, needs_refinement, open_output_elements,
-    plan_network, plan_network_with_mode, refine_network, refine_network_with_mode, refine_plan,
-    split_rank4_with_mode,
+    CompetingWinner, ContractionPlan, DIAG_ZERO_SQ_TOL, greedy_plan, has_branching_2q_topology,
+    is_diagonal_rank4, needs_refinement, open_output_elements, plan_network,
+    plan_network_with_mode, refine_competing_networks, refine_plan, split_rank4_with_mode,
 };
 use super::tensor::Tensor;
 
@@ -595,7 +594,7 @@ fn resolve_stage_b_fast_path(
     fused_greedy: ContractionPlan,
 ) -> (Vec<Tensor>, usize, ContractionPlan) {
     if open_output_elements(&diag_net) < diag_greedy_peak
-        && split_rank4_with_mode(&mut diag_net, allow_non_diag_rank2)
+        && split_rank4_with_mode(&mut diag_net, allow_non_diag_rank2) > 0
     {
         let split_greedy = greedy_plan(&diag_net);
         if !needs_refinement(&split_greedy) {
@@ -693,28 +692,18 @@ pub(super) fn plan_compacted_doubled(
         );
     }
 
-    #[cfg(feature = "parallel")]
-    let (diag_plan, fused_plan) = if !crate::backend::serial_kernels() {
-        rayon::join(
-            || refine_network_with_mode(&mut diag_net, greedy, allow_non_diag_rank2),
-            || refine_plan(&fused_net, fused_greedy),
-        )
-    } else {
-        (
-            refine_network_with_mode(&mut diag_net, greedy, allow_non_diag_rank2),
-            refine_plan(&fused_net, fused_greedy),
-        )
-    };
-    #[cfg(not(feature = "parallel"))]
-    let (diag_plan, fused_plan) = (
-        refine_network_with_mode(&mut diag_net, greedy, allow_non_diag_rank2),
-        refine_plan(&fused_net, fused_greedy),
-    );
-
-    if !is_better_refined_plan(&diag_net, &diag_plan, &fused_net, &fused_plan) {
-        (fused_net, fused_boundary_start, fused_plan)
-    } else {
-        (diag_net, diag_boundary_start, diag_plan)
+    match refine_competing_networks(
+        &mut diag_net,
+        greedy,
+        Some(allow_non_diag_rank2),
+        &mut fused_net,
+        fused_greedy,
+        false,
+        None,
+        true,
+    ) {
+        CompetingWinner::First(diag_plan) => (diag_net, diag_boundary_start, diag_plan),
+        CompetingWinner::Second(fused_plan) => (fused_net, fused_boundary_start, fused_plan),
     }
 }
 
@@ -756,27 +745,17 @@ pub(super) fn plan_compacted_statevector(mut diag: Vec<Tensor>) -> (Vec<Tensor>,
         return (net, plan);
     }
 
-    #[cfg(feature = "parallel")]
-    let (diag_plan, fused_plan) = if !crate::backend::serial_kernels() {
-        rayon::join(
-            || refine_network(&mut diag, greedy),
-            || refine_plan(&fused, fused_greedy),
-        )
-    } else {
-        (
-            refine_network(&mut diag, greedy),
-            refine_plan(&fused, fused_greedy),
-        )
-    };
-    #[cfg(not(feature = "parallel"))]
-    let (diag_plan, fused_plan) = (
-        refine_network(&mut diag, greedy),
-        refine_plan(&fused, fused_greedy),
-    );
-
-    if !is_better_refined_plan(&diag, &diag_plan, &fused, &fused_plan) {
-        (fused, fused_plan)
-    } else {
-        (diag, diag_plan)
+    match refine_competing_networks(
+        &mut diag,
+        greedy,
+        None,
+        &mut fused,
+        fused_greedy,
+        false,
+        None,
+        true,
+    ) {
+        CompetingWinner::First(diag_plan) => (diag, diag_plan),
+        CompetingWinner::Second(fused_plan) => (fused, fused_plan),
     }
 }

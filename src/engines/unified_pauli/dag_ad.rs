@@ -30,12 +30,11 @@ mod eval;
 mod flagged;
 
 use arena::compact_arena;
-use compiled::CompileBudget;
-pub(crate) use compiled::CompiledPauliGradient;
+pub(crate) use compiled::{CompiledPauliGradient, gates_reaching};
 #[cfg(feature = "parallel")]
 pub(super) use eval::splits_evaluations;
 pub(super) use eval::{DagScratch, LANES, Lanes, TrigTable, ValueProgram};
-pub(super) use flagged::{ArenaLimits, Built, compile_flagged};
+pub(super) use flagged::{ArenaLimits, Built, SharedEdges, compile_flagged};
 
 const CONST_SLOT: u32 = 0;
 const MAX_INLINE_FANIN: usize = 8;
@@ -194,15 +193,13 @@ impl PauliDagAd {
 
         let ops = build_dag_ops(circuit, params, noise)?;
         let n = circuit.num_qubits;
-        let compiled = with_spd_key!(n, K => compile_typed::<K>(
+        with_spd_key!(n, K => compile_typed::<K>(
             n,
             hamiltonian.terms(),
             params.num_slots(),
             ops.iter().rev(),
             options,
-            None,
-        ))?;
-        Ok(compiled.expect("a compile without a budget runs to the end"))
+        ))
     }
 
     /// Evaluate `<H>` and its gradient at `values`.
@@ -822,15 +819,14 @@ impl<K: SpdKey> CompileScratch<K> {
     }
 }
 
-/// Compile against `ops`, last gate first. Returns `None` once `budget` runs out.
+/// Compile against `ops`, last gate first.
 fn compile_typed<'a, K: SpdKey>(
     num_qubits: usize,
     hamiltonian: &[(f64, Vec<PauliTerm>)],
     num_params: usize,
-    ops: impl ExactSizeIterator<Item = &'a DagOp>,
+    ops: impl Iterator<Item = &'a DagOp>,
     options: &PauliDagOptions,
-    budget: Option<&CompileBudget>,
-) -> Result<Option<PauliDagAd>> {
+) -> Result<PauliDagAd> {
     let num_words = num_qubits.div_ceil(64).max(1);
     let zeros: SmallVec<[u64; 2]> = smallvec![0u64; num_words];
 
@@ -880,9 +876,7 @@ fn compile_typed<'a, K: SpdKey>(
     let mut builder = ArenaBuilder::new();
     let mut scratch = CompileScratch::<K>::new(num_words);
 
-    let total = ops.len();
-    let mut edges = 0;
-    for (done, op) in ops.enumerate() {
+    for op in ops {
         if terms.is_empty() {
             break;
         }
@@ -947,18 +941,6 @@ fn compile_typed<'a, K: SpdKey>(
             &mut any_pruned,
         )?;
         peak_terms = peak_terms.max(terms.len());
-        let written = builder.num_edges();
-        if budget.is_some_and(|b| {
-            !b.charge(
-                terms.len(),
-                (written - edges) as u64,
-                total - done - 1,
-                total,
-            )
-        }) {
-            return Ok(None);
-        }
-        edges = written;
     }
 
     let mut const_offset = 0.0_f64;
@@ -979,7 +961,7 @@ fn compile_typed<'a, K: SpdKey>(
         readout_map.into_iter().filter(|&(_, w)| w != 0.0).collect();
     raw_readout.sort_unstable_by_key(|&(slot, _)| slot);
 
-    Ok(Some(compact_arena(
+    Ok(compact_arena(
         num_params,
         const_offset,
         raw_readout,
@@ -988,7 +970,7 @@ fn compile_typed<'a, K: SpdKey>(
         discard.total_discarded,
         discard.l2_discarded(),
         !any_pruned,
-    )))
+    ))
 }
 
 fn enforce_pruning<K>(

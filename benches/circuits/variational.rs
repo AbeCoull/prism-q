@@ -359,8 +359,8 @@ fn tfim_trotter(n: usize, steps: usize) -> Circuit {
 }
 
 /// Parameter shift past the statevector cap, one parameter per gate. `qaoa` and `tfim`
-/// rows compile to Pauli DAGs; `hea_l2` spreads too far and runs the shifted
-/// evaluations, so it prices the abandoned compile.
+/// rows compile to Pauli DAGs; `hea_l2` spreads too far for those and compiles to the
+/// quotient, so it also prices the abandoned first compile.
 fn bench_gradient_shift_wide(c: &mut Criterion) {
     let mut group = c.benchmark_group("gradient/shift_wide");
     configure_group(&mut group);
@@ -391,7 +391,8 @@ fn bench_gradient_shift_wide(c: &mut Criterion) {
 }
 
 /// Ten optimizer steps on one `PreparedCircuit`, built inside the timed region. `hea_l4`
-/// declines to compile and holds that verdict across the steps.
+/// compiles to the quotient; `hea_l6` declines both compiles and holds that verdict
+/// across the steps.
 fn bench_gradient_shift_steps(c: &mut Criterion) {
     let mut group = c.benchmark_group("gradient/shift_steps");
     configure_group(&mut group);
@@ -401,7 +402,7 @@ fn bench_gradient_shift_steps(c: &mut Criterion) {
         let (circuit, ham) = qaoa_3reg(n, layers);
         cases.push((format!("qaoa_3reg_{n}q_p{layers}"), circuit, ham));
     }
-    for (n, layers) in [(12, 2), (12, 4)] {
+    for (n, layers) in [(12, 2), (12, 4), (12, 6)] {
         let circuit = circuits::hardware_efficient_ansatz(n, layers, SEED);
         cases.push((format!("hea_l{layers}_{n}q"), circuit, ising_hamiltonian(n)));
     }
@@ -425,6 +426,29 @@ fn bench_gradient_shift_steps(c: &mut Criterion) {
         });
     }
 
+    group.finish();
+}
+
+fn bench_gradient_shift_many(c: &mut Criterion) {
+    let mut group = c.benchmark_group("gradient/shift_many");
+    configure_group(&mut group);
+    let circuit = circuits::hardware_efficient_ansatz(12, 4, SEED);
+    let ham = ising_hamiltonian(12);
+    let params = Parameters::all_rotations(&circuit);
+    let start = params.values(&circuit).unwrap();
+    let points: Vec<Vec<f64>> = (0..256)
+        .map(|b| start.iter().map(|v| v + 0.01 * b as f64).collect())
+        .collect();
+    let mut prepared = PreparedCircuit::new(circuit, params).unwrap();
+    group.bench_function("hea_l4_12q_x256", |b| {
+        b.iter(|| {
+            black_box(
+                prepared
+                    .expectation_gradient_shift_many(&points, &ham, SEED)
+                    .unwrap(),
+            )
+        });
+    });
     group.finish();
 }
 
@@ -1408,6 +1432,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_gradient_shift_small(c);
     bench_gradient_shift_wide(c);
     bench_gradient_shift_steps(c);
+    bench_gradient_shift_many(c);
     bench_pauli_quotient(c);
     bench_gradient_jw(c);
     bench_batch_sweep(c);

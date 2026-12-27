@@ -33,7 +33,7 @@ struct CachedAdjoint {
     adjoint: PreparedAdjoint,
 }
 
-/// The shift gradient of one Hamiltonian as Pauli DAGs, or the verdict that running the
+/// The compiled shift gradient of one Hamiltonian, or the verdict that running the
 /// shifted evaluations is cheaper.
 #[derive(Clone)]
 struct CachedShift {
@@ -919,10 +919,14 @@ impl PreparedCircuit {
         if !bindings.is_empty()
             && let Some(compiled) = self.compiled_shift(observable)?
         {
-            return bindings
-                .iter()
-                .map(|values| self.evaluate_compiled_shift(&compiled, values.as_ref()))
-                .collect();
+            for values in bindings {
+                self.params.check_values(values.as_ref())?;
+            }
+            let rows = compiled.evaluate_many(bindings);
+            return Ok(rows
+                .into_iter()
+                .map(|(value, gradient)| ExpectationGradient { value, gradient })
+                .collect());
         }
         let rows = self.splits_gradient_rows() && bindings.len() > 1;
         let links = !rows && self.splits_runs();

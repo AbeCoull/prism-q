@@ -183,6 +183,10 @@ gate runs the same A/B through `scripts/bench_ci.sh`.
 commits since the last tag, resolves a bump level, and hands that level to
 `cargo release --no-confirm --execute`, which publishes to crates.io.
 
+Before a release, dispatch the `Python Wheels` workflow on `main` and wait for it to pass.
+Runs on pushes to `main` build only the Linux x86_64 wheel, so the release refuses a
+commit without a green dispatched run. A dry run skips this check.
+
 The level comes from `scripts/release_bump_level.sh` in two stages:
 
 | Commits since the last tag | Conventional level | Level used while the crate is 0.x |

@@ -34,7 +34,7 @@ const MAX_DENSE_NBR_DETECTORS: usize = 4096;
 /// pair hash table to direct incident-error scanning in dual ascent.
 const MAX_PAIR_ENTRIES: usize = 2_000_000;
 
-/// Fallback policy invoked when a shot exhausts `pqlimit` or empties the beam.
+/// Fallback policy for a shot whose search ends without reaching a solution.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub enum TesseractFallback {
     /// Leave unresolved components as zero observable flip and flag the shot
@@ -54,8 +54,8 @@ pub struct TesseractOptions {
     /// Maximum allowed lit-detector excess above the best seen so far; `None`
     /// disables beam pruning.
     pub det_beam: Option<usize>,
-    /// Maximum search nodes allocated per component before marking the shot
-    /// low-confidence or invoking `fallback`; `None` sets no cap.
+    /// Maximum search nodes allocated per component; `None` sets no cap. At the
+    /// cap, the search returns the lightest solution found, if there is one.
     pub pqlimit: Option<usize>,
     /// Skip expanding any residual detector syndrome already expanded during
     /// the current component search.

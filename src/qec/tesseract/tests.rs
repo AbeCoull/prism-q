@@ -361,6 +361,57 @@ fn pqlimit_triggers_low_confidence_and_bposd_bplsd_fallbacks() {
 }
 
 #[test]
+fn pqlimit_returns_the_lightest_solution_already_queued() {
+    // From {D0, D1}, L0 solves alone at weight 6.9 and L1 with L2 at 3.9. The
+    // cheap errors on D1, D2 and D3 keep other nodes ahead of both in the queue.
+    let model = DetectorErrorModel::from_text(
+        "error(0.001) D0 D1 L0\n\
+         error(0.4) D0 D2 L1\n\
+         error(0.03) D1 D2 L2\n\
+         error(0.4) D2 D3 L3\n\
+         error(0.4) D1 D4 L4\n\
+         error(0.4) D3 D5 L5\n\
+         error(0.001) D4 D5 L6\n",
+    )
+    .unwrap();
+    let shots = PackedShots::from_shot_major(vec![0b11], 1, model.num_detectors());
+    let decode = |options: TesseractOptions| {
+        let decoder = TesseractDecoder::with_options(&model, options).unwrap();
+        let report = decoder.decode_batch_detailed(&shots).unwrap();
+        let flips: Vec<usize> = (0..model.num_observables())
+            .filter(|&o| report.predictions.get_bit(0, o))
+            .collect();
+        (flips, report.low_confidence_count, report.fallback_count)
+    };
+    assert_eq!(decode(TesseractOptions::exact()), (vec![1, 2], 0, 0));
+
+    for fallback in [
+        TesseractFallback::None,
+        TesseractFallback::BpOsd(BpOsdOptions::default()),
+    ] {
+        let limited = |limit| {
+            decode(
+                TesseractOptions::default()
+                    .with_pqlimit(Some(limit))
+                    .with_fallback(fallback),
+            )
+        };
+        // Three nodes hold the root and its children, so only L0 is queued.
+        assert_eq!(limited(3), (vec![0], 0, 0));
+        // Five also hold the next expansion, which queues L1 with L2.
+        assert_eq!(limited(5), (vec![1, 2], 0, 0));
+        // Two stop before either solution is queued.
+        let (_, low_confidence, fell_back) = limited(2);
+        let expected = if fallback == TesseractFallback::None {
+            (1, 0)
+        } else {
+            (0, 1)
+        };
+        assert_eq!((low_confidence, fell_back), expected);
+    }
+}
+
+#[test]
 fn parallel_batch_matches_serial_decode_shot_deterministically() {
     let mut program =
         QecProgram::color_memory(3, 3, QecBasis::Z, &QecCircuitNoise::uniform(0.01)).unwrap();

@@ -193,8 +193,8 @@ Each decoder fits a different regime:
   flooding pass to escape trapping sets on surface and qLDPC codes.
 - `TesseractDecoder` runs A* shortest-path search over the hypergraph directly, preserving
   correlated Y hyperedges. `fallback="bposd"` or `fallback="bplsd"` hands shots that hit
-  `pqlimit` to belief propagation instead of returning a low confidence result, and
-  `decode_detailed` reports the fallback and node expansion counts.
+  `pqlimit` without a solution to belief propagation instead of returning a low confidence
+  result, and `decode_detailed` reports the fallback and node expansion counts.
 
 The [QEC guide](../guides/qec.md) covers the text program format, heralded erasure
 decoding, Bravyi-Vargo multilevel splitting for rare logical error rates, postselection,

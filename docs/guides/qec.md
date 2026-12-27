@@ -373,7 +373,8 @@ codes, bivariate bicycle qLDPC codes, and correlated surface codes, and is faste
 sub-threshold error rates. `TesseractOptions` configures the detector beam (`det_beam`),
 node limit (`pqlimit`), visited-syndrome pruning (`no_revisit_dets`), detector orderings
 (`num_det_orders`), and an optional `TesseractFallback::BpOsd` or
-`TesseractFallback::BpLsd` fallback when a shot exhausts its node budget.
+`TesseractFallback::BpLsd` fallback when a shot exhausts its node budget without reaching
+a solution.
 `decode_batch_detailed` returns a `TesseractDecodeReport` carrying predictions alongside
 low-confidence, fallback, and node-expansion counts.
 

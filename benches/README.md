@@ -512,7 +512,7 @@ the mean. A round whose two invocations of one variant disagree by more than the
 threshold on the median row is dropped as disturbed and replaced, up to half as many
 rounds again. That test never compares A with B, so it cannot bias the change.
 
-A row reports the median over the undisturbed rounds, 12 at most, with a 95% interval
+A row reports the median over the undisturbed rounds, 8 at most, with a 95% interval
 from the order statistics. From the sixth undisturbed round on, verdicts are computed
 after every round, and the run stops once each filter interval lies wholly on one side
 of the threshold, each control median sits inside half the threshold, and no control

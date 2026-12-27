@@ -53,6 +53,9 @@ Before opening a pull request, run `scripts/pre_pr.sh`. It runs the gate at `par
 then whichever CI checks the branch's diff against `origin/main` reaches: the doc build,
 the public API snapshot, semver, the Python parity manifest, `--no-default-features` and
 cross-target clippy. `--plan` lists what it would run and why.
+It runs each test binary in one process, several times faster on Windows than nextest's
+process per test. `--isolated` uses nextest, as CI does; try it when a test fails only
+in the shared process.
 
 `--all-features` adds `distributed-mpi`, which needs a system MPI installation and
 libclang for its bindgen step. Run it when a change touches the MPI surface or the
@@ -71,8 +74,8 @@ Integration tests are modules of one binary, `tests/integration/main.rs`: add a 
 there, declare it with `mod`, and select it with a filter such as
 `cargo nextest run --features parallel -E 'test(/^backend_matrix::/)'`. A file that sets
 an environment variable, builds the global Rayon pool, or calls `set_default_limits`
-stays its own `tests/<name>.rs` binary, since `cargo test` runs a binary's tests in one
-process.
+stays its own `tests/<name>.rs` binary, since `cargo test` and `scripts/pre_pr.sh` run a
+binary's tests in one process.
 
 The GPU golden tests (`--test golden_gpu --test golden_gpu_density_matrix` under
 `--features "parallel gpu"`) fail without a CUDA device. On a host without a card, set

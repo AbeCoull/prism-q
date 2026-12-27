@@ -1,0 +1,21 @@
+//! Pauli propagation that merges strings the rest of the circuit cannot tell apart.
+//!
+//! `<0^n| U^dag O U |0^n>` is propagated backward through a unitary circuit of Clifford
+//! gates and Pauli rotations. Before each step the state lies in the span of the basis
+//! states that the X masks of the remaining rotations reach from `|0^n>`. A Pauli string
+//! that leaves that span contributes nothing, and strings with one X mask whose Z masks
+//! agree on the span act as one, so each is dropped or merged exactly. No coefficient is
+//! ever truncated: a run that outgrows its limits returns an error.
+//!
+//! [`run_pauli_quotient`] evaluates at the circuit's own angles.
+
+mod flag;
+mod frame;
+mod gf2;
+mod numeric;
+mod options;
+#[cfg(test)]
+mod tests;
+
+pub use numeric::{PauliQuotientResult, run_pauli_quotient};
+pub use options::PauliQuotientOptions;

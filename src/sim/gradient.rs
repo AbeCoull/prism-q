@@ -17,12 +17,15 @@
 use std::borrow::Cow;
 
 use crate::circuit::Circuit;
+use crate::circuit::fusion::MIN_QUBITS_FOR_FUSION;
 use crate::circuit::parameter::{ParamLink, Parameters, angle_mut, angle_of};
 use crate::circuit::prepass::cone::ObservableCone;
+use crate::engines::unified_pauli::CompiledPauliGradient;
 use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::PauliObservable;
 use crate::sim::prepared::PreparedCircuit;
+use crate::sim::thresholds::SHIFT_DAG_MAX_TERMS;
 
 #[cfg(feature = "distributed")]
 pub(crate) use crate::engines::adjoint_gradient::expectation_gradient_distributed;
@@ -314,6 +317,52 @@ pub(super) fn shift_gradient_with_decision(
     Ok(ExpectationGradient { value, gradient })
 }
 
+/// How often a compiled shift gradient is expected to run, which sets how much its
+/// compile may cost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShiftReuse {
+    Once,
+    /// A [`PreparedCircuit`] keeps it across bindings.
+    Held,
+}
+
+/// The gradient of `hamiltonian` compiled to one Pauli DAG per term, or `None` where the
+/// shifted evaluations are the cheaper way to it.
+///
+/// `Auto` only, since any other kind asks for one engine's evaluations. The verdict
+/// reads the circuit's structure and the Hamiltonian, never an angle a parameter drives,
+/// a clock or the thread count, so every binding of one template gets the same answer.
+pub(super) fn compile_shift(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    hamiltonian: &[(f64, Vec<PauliTerm>)],
+    params: &Parameters,
+    reuse: ShiftReuse,
+) -> Option<CompiledPauliGradient> {
+    let n = circuit.num_qubits;
+    if !matches!(kind, BackendKind::Auto) || params.is_empty() || n < MIN_QUBITS_FOR_FUSION {
+        return None;
+    }
+    let (max_terms, dense_edges, wide_edges) = match reuse {
+        ShiftReuse::Once => (SHIFT_DAG_MAX_TERMS, 2, 16),
+        ShiftReuse::Held => (4 * SHIFT_DAG_MAX_TERMS, 16, 64),
+    };
+    // A dense run costs its gates times 2^n and answers every term at once. A wide one
+    // pays per term for the gates that reach it. One edge costs 50 to 80 ns to compile.
+    // Terms compile in parallel, so few of them get less of the dense run's price, whose
+    // shifts run in parallel however many terms there are.
+    let site_gates = (params.links().len() * circuit.instructions.len()) as u64;
+    let dense = site_gates.saturating_mul(dense_edges << (n.min(40) - MIN_QUBITS_FOR_FUSION));
+    let dense = dense / 8 * hamiltonian.len().min(8) as u64;
+    CompiledPauliGradient::compile_within(circuit, hamiltonian, params, max_terms, |reach| {
+        let wide: u64 = reach
+            .iter()
+            .map(|&(links, gates)| (links * gates) as u64)
+            .sum();
+        dense.min(wide_edges * wide)
+    })
+}
+
 /// [`shift_gradient`] with neither noise nor a start state: every evaluation binds
 /// one [`PreparedCircuit`], so the route is settled and the fusion plan captured
 /// once rather than per shifted circuit.
@@ -345,6 +394,10 @@ fn prepared_shift_gradient(
     );
 
     crate::sim::validate_weighted_observable(hamiltonian, circuit.num_qubits)?;
+    if let Some(compiled) = compile_shift(kind, circuit, hamiltonian, params, ShiftReuse::Once) {
+        let (value, gradient) = compiled.evaluate(None);
+        return Ok(ExpectationGradient { value, gradient });
+    }
     let mut prepared = PreparedCircuit::with_limits_opt(
         circuit.clone(),
         site_params,

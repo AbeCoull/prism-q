@@ -3,7 +3,7 @@
 use super::caps::*;
 use super::inspect::*;
 use crate::sim::batch::evaluates_terms_apart;
-use crate::sim::gradient::{ShiftTerms, shift_terms};
+use crate::sim::gradient::{ShiftReuse, ShiftTerms, compile_shift, shift_terms};
 use crate::sim::*;
 
 /// Project any terminal [`RouteDecision`] onto its dry-run [`Plan`].
@@ -749,6 +749,23 @@ pub(in crate::sim) fn project_shift(
     parameters: &crate::circuit::Parameters,
     req: RouteRequest<'_>,
 ) -> Result<Plan> {
+    if matches!(decision, ShiftGradientDecision::Prepared)
+        && compile_shift(
+            req.kind,
+            req.circuit,
+            hamiltonian,
+            parameters,
+            ShiftReuse::Once,
+        )
+        .is_some()
+    {
+        let mut plan = Plan::new(
+            ResolvedBackend::DeterministicPauli,
+            RouteRule::ParameterShift,
+        );
+        plan.evaluations.push(plan.clone());
+        return Ok(plan);
+    }
     let observables: Vec<_> = hamiltonian.iter().map(|(_, terms)| terms.clone()).collect();
     let prepared = if matches!(decision, ShiftGradientDecision::Prepared) {
         prepared_route_with_params(req.kind, req.circuit, Some(parameters), req.raw_limits)

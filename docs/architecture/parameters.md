@@ -171,6 +171,17 @@ flight would multiply peak state memory by the parameter count, the resource thi
 exists to stay under. With a noise model, only the density matrix kinds and `PauliPath`
 accept the pair ([noise across the terminals](./engine.md#noise-across-the-terminals)).
 
+Under `Auto`, with no noise and no start state, circuits from 10 qubits first try to
+compile the gradient instead of shifting. Each Hamiltonian term is propagated backward
+through the gates that reach it into the arena [`PauliDagAd`](#noisy-reverse-mode-gradients)
+uses, exactly, and one forward and one backward pass then give the value and every
+derivative. The compile stops, and the shifted evaluations run, when a term spreads to
+too many Pauli strings or the arena outgrows a budget set by what those evaluations
+would cost. Shallow QAOA, Trotter steps and local observables compile; a second
+hardware-efficient layer usually does not past 12 qubits. `PreparedCircuit` allows the
+compile a larger budget, because it holds the arena, or the verdict that there is none,
+until another observable asks. An explicit backend always runs the shifted evaluations.
+
 ## Noisy reverse-mode gradients
 
 Two standalone engines avoid the `1 + 2 * links` forward evaluations of parameter shift

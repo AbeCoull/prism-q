@@ -78,6 +78,19 @@ fn shared_parameter_accumulates() {
     assert!((g.gradient[0] - (-2.0 * theta.sin())).abs() < 1e-9);
 }
 
+/// The shift gradient from shifted statevector runs, which only `Auto` may replace.
+fn shift_by_runs(
+    circuit: &Circuit,
+    ham: &PauliObservable,
+    params: &Parameters,
+) -> ExpectationGradient {
+    crate::sim::simulate(circuit)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .expectation_gradient_shift(ham, params)
+        .unwrap()
+}
+
 fn hea_with_shared_slots(n: usize) -> (Circuit, Parameters) {
     let circuit = crate::circuits::hardware_efficient_ansatz(n, 2, 7);
     let mut params = Parameters::new(3);
@@ -157,7 +170,7 @@ fn shift_gradient_matches_a_sequential_sum_bit_for_bit() {
         expected[link.slot] += 0.5 * (plus - minus);
     }
 
-    let g = run_expectation_gradient_shift(&circuit, &ham, &params, 42).unwrap();
+    let g = shift_by_runs(&circuit, &ham, &params);
     assert_eq!(g.gradient, expected);
 }
 
@@ -683,12 +696,25 @@ fn prepared_shift_caches_tensor_vs_sv_verdict_once_per_call() {
 
     let mut auto_prep = PreparedCircuit::new(template.clone(), params.clone()).unwrap();
     let mut sv_prep =
-        PreparedCircuit::with_backend(template, params, BackendKind::Statevector).unwrap();
+        PreparedCircuit::with_backend(template, params.clone(), BackendKind::Statevector).unwrap();
+    // The shifted runs themselves, which `Auto` skips where the gradient compiles.
+    let mut auto_shift = |obs: &PauliObservable| {
+        let (links, slots) = (params.links(), params.num_slots());
+        prepared_shift(
+            &mut auto_prep,
+            &values,
+            links,
+            slots,
+            obs.terms(),
+            42,
+            false,
+            false,
+        )
+        .unwrap()
+    };
 
     super::super::batch::TENSOR_EXPECTATION_DECISIONS.with(|c| c.set(0));
-    let dense_auto = auto_prep
-        .expectation_gradient_shift(&values, &dense_obs, 42)
-        .unwrap();
+    let dense_auto = auto_shift(&dense_obs);
     let decisions = super::super::batch::TENSOR_EXPECTATION_DECISIONS.with(|c| c.get());
     assert_eq!(
         decisions, 1,
@@ -701,9 +727,7 @@ fn prepared_shift_caches_tensor_vs_sv_verdict_once_per_call() {
 
     // The next call on the same PreparedCircuit with a shallow observable must not be stuck on UseHeld.
     super::super::batch::TENSOR_EXPECTATION_DECISIONS.with(|c| c.set(0));
-    let shallow_auto = auto_prep
-        .expectation_gradient_shift(&values, &shallow_obs, 42)
-        .unwrap();
+    let shallow_auto = auto_shift(&shallow_obs);
     let tn_decisions = super::super::batch::TENSOR_EXPECTATION_DECISIONS.with(|c| c.get());
     assert!(
         tn_decisions > 1,
@@ -878,5 +902,169 @@ fn a_shift_reads_only_the_terms_its_gate_can_move() {
     let last = [ParamLink::new(trailing.instructions.len() - 1, 0)];
     for per_term in [true, false] {
         assert!(shift_terms(&trailing, &last, &observables, per_term)[0].is_empty());
+    }
+}
+
+fn shift_compiles(
+    circuit: &Circuit,
+    ham: &PauliObservable,
+    params: &Parameters,
+    reuse: ShiftReuse,
+) -> bool {
+    compile_shift(&BackendKind::Auto, circuit, ham.terms(), params, reuse).is_some()
+}
+
+/// Rotations and Paulis on every axis, a constant, and a zero coefficient.
+fn every_axis_observable(n: usize) -> PauliObservable {
+    PauliObservable::from_terms([
+        (0.75, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+        (-0.4, vec![PauliTerm::x(n - 1)]),
+        (0.3, vec![PauliTerm::y(1), PauliTerm::z(n - 2)]),
+        (0.0, vec![PauliTerm::x(2)]),
+        (0.15, vec![]),
+    ])
+    .unwrap()
+}
+
+#[test]
+fn compiled_shift_matches_the_shifted_runs() {
+    let n = 10;
+    let ham = every_axis_observable(n);
+    let mut checked = 0;
+    for circuit in [
+        crate::circuits::qaoa_circuit(n, 1, 7),
+        crate::circuits::hardware_efficient_ansatz(n, 1, 7),
+        mixed_rotation_circuit(n, 3),
+        mixed_rotation_circuit(n, 11),
+    ] {
+        let params = Parameters::all_rotations(&circuit);
+        let Some(compiled) = compile_shift(
+            &BackendKind::Auto,
+            &circuit,
+            ham.terms(),
+            &params,
+            ShiftReuse::Held,
+        ) else {
+            continue;
+        };
+        checked += 1;
+        let (value, gradient) = compiled.evaluate(None);
+        let got = ExpectationGradient { value, gradient };
+        assert_gradients_close("template", &got, &shift_by_runs(&circuit, &ham, &params));
+
+        let mut values = params.values(&circuit).unwrap();
+        for (k, value) in values.iter_mut().enumerate() {
+            *value = 0.9 * *value - 0.17 * (k % 5) as f64;
+        }
+        let mut bound = circuit.clone();
+        params.bind_into(&circuit, &values, &mut bound).unwrap();
+        let (value, gradient) = compiled.evaluate(Some(&values));
+        let got = ExpectationGradient { value, gradient };
+        assert_gradients_close("rebound", &got, &shift_by_runs(&bound, &ham, &params));
+    }
+    assert!(checked >= 3, "only {checked} circuits compiled");
+}
+
+// Slots drive several gates at their own scale and offset, one gate has two links, and
+// the prepared circuit must follow every binding rather than the template's angles.
+#[test]
+fn prepared_compiled_shift_follows_each_binding() {
+    let n = 10;
+    let template = crate::circuits::qaoa_circuit(n, 1, 7);
+    let all = Parameters::all_rotations(&template);
+    let mut links: Vec<ParamLink> = all
+        .links()
+        .iter()
+        .enumerate()
+        .map(|(k, link)| ParamLink {
+            instruction: link.instruction,
+            slot: k % 3,
+            scale: 1.0 - 0.4 * (k % 4) as f64,
+            offset: 0.05 * k as f64,
+        })
+        .collect();
+    links.push(ParamLink {
+        slot: 3,
+        ..links[0]
+    });
+    let params = Parameters::from_links(links, 4);
+    let ham = every_axis_observable(n);
+    assert!(shift_compiles(&template, &ham, &params, ShiftReuse::Held));
+
+    let mut auto = PreparedCircuit::new(template.clone(), params.clone()).unwrap();
+    let mut runs =
+        PreparedCircuit::with_backend(template, params, BackendKind::Statevector).unwrap();
+    let points = [
+        [0.3, -0.8, 1.1, 0.2],
+        [0.0, 0.0, 0.0, 0.0],
+        [1.9, 0.4, -0.6, -1.3],
+    ];
+    let batch = auto
+        .expectation_gradient_shift_many(&points, &ham, 42)
+        .unwrap();
+    for (values, row) in points.iter().zip(&batch) {
+        let got = auto.expectation_gradient_shift(values, &ham, 42).unwrap();
+        let want = runs.expectation_gradient_shift(values, &ham, 42).unwrap();
+        assert_gradients_close("binding", &got, &want);
+        assert_eq!(&got, row);
+    }
+
+    let other = z_obs(4);
+    let got = auto
+        .expectation_gradient_shift(&points[0], &other, 42)
+        .unwrap();
+    let want = runs
+        .expectation_gradient_shift(&points[0], &other, 42)
+        .unwrap();
+    assert_gradients_close("another observable", &got, &want);
+    assert!(
+        auto.expectation_gradient_shift(&points[0][..2], &other, 42)
+            .is_err()
+    );
+    assert!(
+        auto.expectation_gradient_shift(&[f64::NAN; 4], &other, 42)
+            .is_err()
+    );
+    assert!(
+        auto.expectation_gradient_shift(&points[0], &z_obs(n), 42)
+            .is_err()
+    );
+}
+
+#[test]
+fn a_shift_that_spreads_too_far_runs_the_shifted_evaluations() {
+    let n = 12;
+    let circuit = crate::circuits::hardware_efficient_ansatz(n, 4, 7);
+    let params = Parameters::all_rotations(&circuit);
+    let ham = every_axis_observable(n);
+    for reuse in [ShiftReuse::Once, ShiftReuse::Held] {
+        assert!(!shift_compiles(&circuit, &ham, &params, reuse));
+    }
+    let want = shift_by_runs(&circuit, &ham, &params);
+    let got = run_expectation_gradient_shift(&circuit, &ham, &params, 42).unwrap();
+    assert_gradients_close("declined", &got, &want);
+    let mut prepared = PreparedCircuit::new(circuit.clone(), params.clone()).unwrap();
+    let values = params.values(&circuit).unwrap();
+    for _ in 0..2 {
+        let got = prepared
+            .expectation_gradient_shift(&values, &ham, 42)
+            .unwrap();
+        assert_gradients_close("declined, held", &got, &want);
+    }
+}
+
+#[test]
+fn only_auto_compiles_a_shift() {
+    let circuit = crate::circuits::qaoa_circuit(12, 1, 7);
+    let params = Parameters::all_rotations(&circuit);
+    let ham = z_obs(0);
+    assert!(shift_compiles(&circuit, &ham, &params, ShiftReuse::Once));
+    for kind in [
+        BackendKind::Statevector,
+        BackendKind::Sparse,
+        BackendKind::Mps { max_bond_dim: 8 },
+    ] {
+        let compiled = compile_shift(&kind, &circuit, ham.terms(), &params, ShiftReuse::Held);
+        assert!(compiled.is_none());
     }
 }

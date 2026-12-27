@@ -1,6 +1,8 @@
 //! A circuit held across many parameter bindings, reusing the fusion plan its
 //! structure implies.
 
+use std::sync::Arc;
+
 use num_complex::Complex64;
 
 use crate::circuit::Circuit;
@@ -11,6 +13,7 @@ use crate::circuit::replay::FusionPlan;
 use crate::engines::surrogate::{
     SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate,
 };
+use crate::engines::unified_pauli::CompiledPauliGradient;
 use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::{
@@ -18,7 +21,7 @@ use crate::observable::{
 };
 use crate::pauli::PauliTerm;
 use crate::sim::gradient::{
-    self, ExpectationGradient, ExpectationJacobian, ExpectationVjp, PreparedAdjoint,
+    self, ExpectationGradient, ExpectationJacobian, ExpectationVjp, PreparedAdjoint, ShiftReuse,
 };
 use crate::sim::{
     BackendKind, CountsResult, ExpectationResult, PreparedRoute, PreparedTerminalShots, RunOutcome,
@@ -28,6 +31,14 @@ use crate::sim::{
 struct CachedAdjoint {
     terms: Vec<(f64, Vec<PauliTerm>)>,
     adjoint: PreparedAdjoint,
+}
+
+/// The shift gradient of one Hamiltonian as Pauli DAGs, or the verdict that running the
+/// shifted evaluations is cheaper.
+#[derive(Clone)]
+struct CachedShift {
+    terms: Vec<(f64, Vec<PauliTerm>)>,
+    compiled: Option<Arc<CompiledPauliGradient>>,
 }
 
 /// A parameter template plus the fusion and dispatch work its structure
@@ -62,6 +73,8 @@ pub struct PreparedCircuit {
     /// Cached adjoint handle reused across repeated `expectation_gradient` calls with the
     /// same Hamiltonian.
     cached_adjoint: Option<CachedAdjoint>,
+    /// Same for repeated `expectation_gradient_shift` calls.
+    cached_shift: Option<CachedShift>,
     /// Persistent worker copies reused across parallel batch calls.
     #[cfg(feature = "parallel")]
     workers: Vec<PreparedCircuit>,
@@ -87,6 +100,7 @@ impl Clone for PreparedCircuit {
             fused: self.fused.clone(),
             fused_off_plan: self.fused_off_plan,
             cached_adjoint: None,
+            cached_shift: self.cached_shift.clone(),
             #[cfg(feature = "parallel")]
             workers: Vec::new(),
         }
@@ -231,6 +245,7 @@ impl PreparedCircuit {
             fused,
             fused_off_plan: false,
             cached_adjoint: None,
+            cached_shift: None,
             #[cfg(feature = "parallel")]
             workers: Vec::new(),
         }
@@ -778,7 +793,8 @@ impl PreparedCircuit {
     /// Bind `values` and compute `⟨H⟩` and its gradient by the parameter-shift rule, as
     /// [`Simulate::expectation_gradient_shift`](crate::sim::Simulate::expectation_gradient_shift)
     /// does on the bound circuit with the held parameters. Every shifted evaluation
-    /// reuses the held route and fusion plan.
+    /// reuses the held route and fusion plan. Where `Auto` compiles the gradient instead,
+    /// later calls with the same observable reuse the compiled form.
     ///
     /// # Errors
     /// Same arity and finiteness conditions as [`Parameters::bind`], plus whatever that
@@ -789,6 +805,9 @@ impl PreparedCircuit {
         observable: &PauliObservable,
         seed: u64,
     ) -> Result<ExpectationGradient> {
+        if let Some(compiled) = self.compiled_shift(observable)? {
+            return self.evaluate_compiled_shift(&compiled, values);
+        }
         let split = self.splits_runs();
         self.shift_gradient(values, observable, seed, split)
     }
@@ -897,11 +916,61 @@ impl PreparedCircuit {
         observable: &PauliObservable,
         seed: u64,
     ) -> Result<Vec<ExpectationGradient>> {
+        if !bindings.is_empty()
+            && let Some(compiled) = self.compiled_shift(observable)?
+        {
+            return bindings
+                .iter()
+                .map(|values| self.evaluate_compiled_shift(&compiled, values.as_ref()))
+                .collect();
+        }
         let rows = self.splits_gradient_rows() && bindings.len() > 1;
         let links = !rows && self.splits_runs();
         self.map_split_if(rows, bindings, |prepared, values| {
             prepared.shift_gradient(values.as_ref(), observable, seed, links)
         })
+    }
+
+    /// The compiled shift gradient of `observable`, settled on its first use and held
+    /// until another observable asks. `None` where the shifted evaluations run instead.
+    fn compiled_shift(
+        &mut self,
+        observable: &PauliObservable,
+    ) -> Result<Option<Arc<CompiledPauliGradient>>> {
+        if self.noise.is_some() || self.initial_state.is_some() {
+            return Ok(None);
+        }
+        let hit = self
+            .cached_shift
+            .as_ref()
+            .filter(|cached| cached.terms.as_slice() == observable.terms());
+        if let Some(cached) = hit {
+            return Ok(cached.compiled.clone());
+        }
+        validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
+        let compiled = gradient::compile_shift(
+            &self.kind,
+            &self.template,
+            observable.terms(),
+            &self.params,
+            ShiftReuse::Held,
+        )
+        .map(Arc::new);
+        self.cached_shift = Some(CachedShift {
+            terms: observable.terms().to_vec(),
+            compiled: compiled.clone(),
+        });
+        Ok(compiled)
+    }
+
+    fn evaluate_compiled_shift(
+        &self,
+        compiled: &CompiledPauliGradient,
+        values: &[f64],
+    ) -> Result<ExpectationGradient> {
+        self.params.check_values(values)?;
+        let (value, gradient) = compiled.evaluate(Some(values));
+        Ok(ExpectationGradient { value, gradient })
     }
 
     fn shift_gradient(

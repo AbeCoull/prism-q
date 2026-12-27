@@ -31,6 +31,7 @@ pub(crate) struct RouteThresholds {
     pub(crate) auto_pauli_path_min_damping_per_qubit: f64,
     pub(crate) auto_pauli_path_max_terms: usize,
     pub(crate) auto_pauli_path_analytic_l1_tol: f64,
+    pub(crate) shift_dag_max_terms: usize,
     pub(crate) min_decomposition_qubits: usize,
     #[cfg(feature = "parallel")]
     pub(crate) min_qubits_for_parallel_splits: usize,
@@ -105,6 +106,7 @@ impl RouteThresholds {
         auto_pauli_path_min_damping_per_qubit: 0.4,
         auto_pauli_path_max_terms: 4_096,
         auto_pauli_path_analytic_l1_tol: 1e-3,
+        shift_dag_max_terms: 8_192,
         min_decomposition_qubits: 8,
         #[cfg(feature = "parallel")]
         min_qubits_for_parallel_splits: 10,
@@ -247,6 +249,11 @@ pub(crate) const AUTO_SPARSE_HIGH_MPS_COST: f64 = DEFAULT.auto_sparse_high_mps_c
 
 /// Upper bound on the sparse support probe cap scaled by MPS cost.
 pub(crate) const AUTO_SPARSE_MAX_SCALED_SUPPORT: usize = DEFAULT.auto_sparse_max_scaled_support;
+
+/// Pauli strings one Hamiltonian term may spread to before a single shift gradient
+/// stops compiling its DAG and runs the shifted evaluations.
+/// Bracketed by `gradient/shift_wide` (`qaoa_3reg_40q_p2` against `hea_l2_40q`).
+pub(crate) const SHIFT_DAG_MAX_TERMS: usize = DEFAULT.shift_dag_max_terms;
 
 /// Minimum qubit count for below-cap automatic routing to the sparse backend.
 pub(crate) const MIN_BELOW_CAP_SPARSE_QUBITS: usize = DEFAULT.min_below_cap_sparse_qubits;

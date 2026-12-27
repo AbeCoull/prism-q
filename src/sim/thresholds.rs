@@ -20,6 +20,8 @@ pub(crate) struct RouteThresholds {
     pub(crate) auto_sparse_max_support: usize,
     pub(crate) auto_sparse_high_mps_cost: f64,
     pub(crate) auto_sparse_max_scaled_support: usize,
+    pub(crate) auto_sparse_max_probed_support: usize,
+    pub(crate) auto_sparse_probe_mps_share: f64,
     pub(crate) min_below_cap_sparse_qubits: usize,
     pub(crate) small_sparse_support_cap: usize,
     pub(crate) small_sparse_log2_bound: usize,
@@ -95,6 +97,8 @@ impl RouteThresholds {
         auto_sparse_max_support: 128,
         auto_sparse_high_mps_cost: 5e4,
         auto_sparse_max_scaled_support: 16_384,
+        auto_sparse_max_probed_support: 1 << 20,
+        auto_sparse_probe_mps_share: 0.01,
         min_below_cap_sparse_qubits: 16,
         small_sparse_support_cap: 256,
         small_sparse_log2_bound: 8,
@@ -249,6 +253,15 @@ pub(crate) const AUTO_SPARSE_HIGH_MPS_COST: f64 = DEFAULT.auto_sparse_high_mps_c
 
 /// Upper bound on the sparse support probe cap scaled by MPS cost.
 pub(crate) const AUTO_SPARSE_MAX_SCALED_SUPPORT: usize = DEFAULT.auto_sparse_max_scaled_support;
+
+/// Upper bound on the sparse support the last probe before the MPS may reach.
+pub(crate) const AUTO_SPARSE_MAX_PROBED_SUPPORT: usize = DEFAULT.auto_sparse_max_probed_support;
+
+/// Most sparse entry updates that probe may need past the scaled cap, per unit of
+/// estimated MPS work. An update costs about 10 ns and a unit about 15 ns, but the
+/// estimate can run 40 times high, so the share leaves room for that.
+/// Bracketed by `auto/sparse_support_shots` (`multiplier_8x8` against `qaoa_3reg_40`).
+pub(crate) const AUTO_SPARSE_PROBE_MPS_SHARE: f64 = DEFAULT.auto_sparse_probe_mps_share;
 
 /// Pauli strings one Hamiltonian term may spread to before a single shift gradient
 /// stops compiling its DAG and runs the shifted evaluations.

@@ -48,7 +48,7 @@ stabilizer workloads on CUDA with soft host fallback.
 | `PauliPath` | Damped noisy expectations from 10q (`<= 64` obs) when L1 bound holds | `expectation_values`, `expectation_values_sampled`, `observable_expectation` | Approximate with L1 bound; `require_exact()` rejects |
 | `ProductState` | No entangling gates | All terminals | `O(n)` memory; rejects 2+ qubit entanglers |
 | `Stabilizer` | All Clifford (`StabilizerGpu` from 1,000q under `AutoGpu` when batched) | All terminals | `O(n^2)` tableau; Clifford gates and Pauli noise only |
-| `Sparse` | `n <= 128`: sparse-friendly or small/scaled support probe fits (from 16q below cap; any `<= 128` above) | All terminals | `n <= 128` (`u64`/`u128`); `PRISM_MAX_SPARSE_QUBITS` |
+| `Sparse` | `n <= 128`: sparse-friendly or small/scaled support probe fits (from 16q below cap; any `<= 128` above, up to `2^20` entries when its gates guarantee that size and it is far cheaper than the MPS) | All terminals | `n <= 128` (`u64`/`u128`); `PRISM_MAX_SPARSE_QUBITS` |
 | `TensorNetwork` (scalar) | Unitary expectations/marginals (`>= 18`q below cap at `<= 2^12` peak; above cap when cheaper than MPS) | `expectation_values`, `marginals` | Exact; `PRISM_MAX_TN_PEAK_QUBITS` |
 | `Factored` | Below cap with partial subsystem independence | All terminals | `PRISM_MAX_FACTORED_MERGE_QUBITS` |
 | `RealStatevector` | `AutoGpu` from 18q (real, VRAM fits); CPU at `cap + 1`, and from 20q below cap for dense real circuits | `run`, `shots`, `sample_counts`, `expectation_values`, `marginals`, `state_vector` | Real `f64` (half memory); excludes `observable_expectation`, noisy trajectories, dynamic programs, RDM/entropy |

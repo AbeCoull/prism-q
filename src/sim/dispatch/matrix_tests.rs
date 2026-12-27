@@ -567,6 +567,69 @@ fn sparse_support_cap_scales_for_high_mps_cost_and_holds_low_cost_at_mps() {
     assert!(probe.is_none());
 }
 
+/// Sixteen inputs in superposition, each driving Toffolis on sites far from it: the
+/// support stays at 2^16 while every gate crosses most of the chain.
+fn wide_reversible_circuit() -> Circuit {
+    let mut circuit = Circuit::new(40, 40);
+    for q in 0..16 {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    for step in 0..96 {
+        let (a, b) = (step % 16, (5 * step + 3) % 16);
+        let b = if a == b { (b + 1) % 16 } else { b };
+        circuit.add_gate(
+            Gate::mcu(Gate::X.matrix_2x2(), 2),
+            &[a, b, 16 + (7 * step) % 24],
+        );
+        circuit.add_gate(Gate::Cx, &[16 + (7 * step) % 24, 16 + (7 * step + 11) % 24]);
+    }
+    circuit
+}
+
+#[test]
+fn wide_bounded_support_runs_sparse_past_the_scaled_cap() {
+    let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(24)));
+    let mut circuit = wide_reversible_circuit();
+    circuit.measure_all();
+    let cap = auto_sparse_support_cap(&circuit, &limits);
+    assert_eq!(cap, AUTO_SPARSE_MAX_SCALED_SUPPORT);
+    assert!(sparse_support_probe(&circuit, cap, &limits).is_none());
+
+    let (family, probe) = select_auto_backend_choice_with_probe(&circuit, false, &limits);
+    assert_eq!(family, Family::Sparse);
+    assert_eq!(probe.expect("the probe is reused").entry_count(), 1 << 16);
+
+    let small = crate::Limits::new()
+        .max_statevector_qubits(24)
+        .max_sparse_qubits(12);
+    let small = ResolvedLimits::resolve(Some(&small));
+    let (family, _) = select_auto_backend_choice_with_probe(&circuit, false, &small);
+    assert_eq!(family, Family::Mps);
+}
+
+#[test]
+fn a_spreading_circuit_keeps_the_scaled_sparse_cap() {
+    let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(24)));
+    let mut circuit = Circuit::new(40, 40);
+    for layer in 0..6 {
+        for q in 0..40 {
+            circuit.add_gate(Gate::Ry(0.3 + 0.01 * (q + layer) as f64), &[q]);
+        }
+        for q in 0..20 {
+            circuit.add_gate(Gate::Cx, &[q, 39 - (q + layer) % 20]);
+        }
+    }
+    circuit.measure_all();
+    let cap = auto_sparse_support_cap(&circuit, &limits);
+    assert_eq!(cap, AUTO_SPARSE_MAX_SCALED_SUPPORT);
+    assert_eq!(sparse_cap_before_mps(&circuit, 240, cap, &limits), cap);
+    assert_eq!(sparse_cap_before_mps(&circuit, 21, cap, &limits), cap);
+    assert_eq!(sparse_cap_before_mps(&circuit, 15, cap, &limits), 1 << 15);
+
+    let (family, _) = select_auto_backend_choice_with_probe(&circuit, false, &limits);
+    assert_eq!(family, Family::Mps);
+}
+
 #[test]
 fn small_angle_rzz_trotter_and_rcs_take_tensor_network() {
     let limits = ResolvedLimits::resolve(Some(&crate::Limits::new().max_statevector_qubits(24)));

@@ -214,7 +214,9 @@ pub(super) fn select_auto_waterfall(
             // A chain proven to fit the bond cap loses nothing, where a compressed
             // superposition can lose nearly all of the state.
             let cap = limits.auto_mps_bond_dim.value;
-            if fermionic::planned_exactness(circuit, max_rank) != PlannedExactness::Exact
+            let compresses =
+                fermionic::planned_exactness(circuit, max_rank) != PlannedExactness::Exact;
+            if compresses
                 && let Some(bound) =
                     fingerprint::CircuitFingerprint::analyze(circuit, cap).exact_1d_mps_bond
             {
@@ -226,7 +228,9 @@ pub(super) fn select_auto_waterfall(
                     None,
                 ));
             }
-            return Ok(AutoWaterfallOutcome::FermionicGaussian { max_rank });
+            if !(compresses && fermionic::auto_prefers_mps(circuit, max_rank, cap)) {
+                return Ok(AutoWaterfallOutcome::FermionicGaussian { max_rank });
+            }
         }
         if let Some(observables) = opts.tensor_observables
             && let Some(planned) =

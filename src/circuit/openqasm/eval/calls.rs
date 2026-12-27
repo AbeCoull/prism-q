@@ -91,7 +91,7 @@ impl<'a> Parser<'a> {
                     format!("modifier on `{name}` reading an `input`"),
                 ));
             }
-            out.extend(Self::modify_expansion(instrs, &modifiers, name, line)?);
+            out.extend(self.modify_expansion(instrs, &modifiers, name, line)?);
             return Ok(());
         }
 
@@ -123,6 +123,8 @@ impl<'a> Parser<'a> {
         let width = self.broadcast_length(&resolved, name, line)?;
         let controls = modifiers.iter().filter(|m| m.control().is_some()).count();
 
+        let base = out.len();
+        let left = self.expansion_left.get();
         for at in 0..width {
             let qubits: SmallVec<[usize; 4]> = resolved
                 .iter()
@@ -138,6 +140,11 @@ impl<'a> Parser<'a> {
             self.resolve_gate_application_once(
                 name, &values, &modifiers, &qubits, has_input, line, out,
             )?;
+            // The statement is charged once it ends, too late to stop a wide
+            // register from multiplying a long repetition.
+            if out.len() - base > left {
+                return Err(Self::expansion_exhausted(line));
+            }
         }
         Ok(())
     }

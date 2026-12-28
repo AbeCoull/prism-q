@@ -7,6 +7,7 @@
 mod assignment;
 mod certify;
 mod eigen;
+mod maxcut;
 mod search;
 mod spectral;
 #[cfg(test)]
@@ -15,6 +16,9 @@ mod tests;
 pub use assignment::{CutAssignment, verify_cut};
 pub use certify::{CutBound, SpectralCertificate, bipartition, cubic_cut_bound};
 pub use eigen::{EigenPairs, largest_eigenpairs};
+pub use maxcut::{
+    ClassicalStart, MaxCut, MaxCutOptions, MaxCutSolution, MaxCutSolver, MaxCutTimings,
+};
 pub use search::{
     CandidateHistory, LocalSearch, SearchResult, SearchRng, SearchSchedule, StageTimings,
     Termination, improve_cuts,

@@ -43,6 +43,7 @@ mod guarded_regions;
 mod initial_state;
 mod layer_dag;
 mod leakage_and_drift;
+mod maxcut;
 mod measurement_matrix;
 mod mid_circuit_saves;
 mod mps_1d_reorder;

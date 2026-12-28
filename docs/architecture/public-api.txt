@@ -2994,6 +2994,9 @@ pub fn prism_q::graphs::Graph::random_regular(usize, usize, u64) -> prism_q::err
 pub fn prism_q::graphs::Graph::weights(&self) -> core::option::Option<&[f64]>
 pub fn prism_q::graphs::Graph::with_weights(self, alloc::vec::Vec<f64>) -> prism_q::error::Result<Self>
 pub mod prism_q::optimization
+#[non_exhaustive] pub enum prism_q::optimization::ClassicalStart
+pub prism_q::optimization::ClassicalStart::Random
+pub prism_q::optimization::ClassicalStart::Spectral
 pub enum prism_q::optimization::CutBound
 pub prism_q::optimization::CutBound::Certified(prism_q::optimization::SpectralCertificate)
 pub prism_q::optimization::CutBound::NotAvailable(alloc::string::String)
@@ -3036,6 +3039,54 @@ pub fn prism_q::optimization::LocalSearch<'g>::new(&'g prism_q::graphs::Graph) -
 pub fn prism_q::optimization::LocalSearch<'g>::perturb(&self, &mut prism_q::optimization::CutAssignment, &mut prism_q::optimization::SearchRng, usize, usize)
 pub fn prism_q::optimization::LocalSearch<'g>::polish(&self, &mut prism_q::optimization::CutAssignment)
 pub fn prism_q::optimization::LocalSearch<'g>::reset_forest_order(&mut self)
+pub struct prism_q::optimization::MaxCut
+impl prism_q::optimization::MaxCut
+pub fn prism_q::optimization::MaxCut::compile(self, usize, &prism_q::engines::chronos::ChronosOptions) -> prism_q::error::Result<prism_q::optimization::MaxCutSolver>
+pub fn prism_q::optimization::MaxCut::graph(&self) -> &prism_q::graphs::Graph
+pub fn prism_q::optimization::MaxCut::new(prism_q::graphs::Graph) -> prism_q::error::Result<Self>
+pub fn prism_q::optimization::MaxCut::solve_classical(&self, prism_q::optimization::ClassicalStart, &prism_q::optimization::MaxCutOptions) -> prism_q::error::Result<prism_q::optimization::MaxCutSolution>
+#[non_exhaustive] pub struct prism_q::optimization::MaxCutOptions
+pub prism_q::optimization::MaxCutOptions::bound_degree: core::option::Option<u32>
+pub prism_q::optimization::MaxCutOptions::candidates: usize
+pub prism_q::optimization::MaxCutOptions::schedule: prism_q::optimization::SearchSchedule
+pub prism_q::optimization::MaxCutOptions::start_seed: u64
+impl prism_q::optimization::MaxCutOptions
+pub fn prism_q::optimization::MaxCutOptions::with_candidates(self, usize) -> Self
+pub fn prism_q::optimization::MaxCutOptions::with_schedule(self, prism_q::optimization::SearchSchedule) -> Self
+pub fn prism_q::optimization::MaxCutOptions::with_seed(self, u64) -> Self
+pub fn prism_q::optimization::MaxCutOptions::with_upper_bound(self) -> Self
+impl core::default::Default for prism_q::optimization::MaxCutOptions
+pub fn prism_q::optimization::MaxCutOptions::default() -> Self
+#[non_exhaustive] pub struct prism_q::optimization::MaxCutSolution
+pub prism_q::optimization::MaxCutSolution::assignment: prism_q::optimization::CutAssignment
+pub prism_q::optimization::MaxCutSolution::bipartite: bool
+pub prism_q::optimization::MaxCutSolution::bound: core::option::Option<prism_q::optimization::CutBound>
+pub prism_q::optimization::MaxCutSolution::correlations: core::option::Option<prism_q::engines::chronos::ChronosCorrelations>
+pub prism_q::optimization::MaxCutSolution::cut_size: u64
+pub prism_q::optimization::MaxCutSolution::eigenvectors_converged: core::option::Option<bool>
+pub prism_q::optimization::MaxCutSolution::expected_cut: core::option::Option<f64>
+pub prism_q::optimization::MaxCutSolution::num_edges: u64
+pub prism_q::optimization::MaxCutSolution::search: prism_q::optimization::SearchResult
+pub prism_q::optimization::MaxCutSolution::timings: prism_q::optimization::MaxCutTimings
+impl prism_q::optimization::MaxCutSolution
+pub fn prism_q::optimization::MaxCutSolution::guaranteed_ratio(&self) -> f64
+pub fn prism_q::optimization::MaxCutSolution::is_proven_optimal(&self) -> bool
+pub fn prism_q::optimization::MaxCutSolution::termination(&self) -> prism_q::optimization::Termination
+pub fn prism_q::optimization::MaxCutSolution::upper_bound(&self) -> u64
+pub struct prism_q::optimization::MaxCutSolver
+impl prism_q::optimization::MaxCutSolver
+pub fn prism_q::optimization::MaxCutSolver::compiled(&self) -> &prism_q::engines::chronos::CompiledChronos
+pub fn prism_q::optimization::MaxCutSolver::correlations(&mut self, &[f64], &[f64]) -> prism_q::error::Result<prism_q::engines::chronos::ChronosCorrelations>
+pub fn prism_q::optimization::MaxCutSolver::graph(&self) -> &prism_q::graphs::Graph
+pub fn prism_q::optimization::MaxCutSolver::problem(&self) -> &prism_q::optimization::MaxCut
+pub fn prism_q::optimization::MaxCutSolver::report(&self) -> &prism_q::engines::chronos::ChronosReport
+pub fn prism_q::optimization::MaxCutSolver::solve(&mut self, &[f64], &[f64], &prism_q::optimization::MaxCutOptions) -> prism_q::error::Result<prism_q::optimization::MaxCutSolution>
+pub struct prism_q::optimization::MaxCutTimings
+pub prism_q::optimization::MaxCutTimings::bound: core::time::Duration
+pub prism_q::optimization::MaxCutTimings::correlations: core::time::Duration
+pub prism_q::optimization::MaxCutTimings::search: core::time::Duration
+pub prism_q::optimization::MaxCutTimings::starts: core::time::Duration
+pub prism_q::optimization::MaxCutTimings::verification: core::time::Duration
 pub struct prism_q::optimization::SearchResult
 pub prism_q::optimization::SearchResult::best: prism_q::optimization::CutAssignment
 pub prism_q::optimization::SearchResult::candidates: alloc::vec::Vec<prism_q::optimization::CandidateHistory>

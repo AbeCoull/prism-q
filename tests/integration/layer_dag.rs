@@ -29,6 +29,7 @@ const LAYERS: &[(&str, usize)] = &[
     ("backend", 6),
     ("engines", 7),
     ("sim", 8),
+    ("optimization", 9),
     ("qec", 9),
 ];
 

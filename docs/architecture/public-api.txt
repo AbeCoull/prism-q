@@ -2993,6 +2993,110 @@ pub fn prism_q::graphs::Graph::num_vertices(&self) -> usize
 pub fn prism_q::graphs::Graph::random_regular(usize, usize, u64) -> prism_q::error::Result<Self>
 pub fn prism_q::graphs::Graph::weights(&self) -> core::option::Option<&[f64]>
 pub fn prism_q::graphs::Graph::with_weights(self, alloc::vec::Vec<f64>) -> prism_q::error::Result<Self>
+pub mod prism_q::optimization
+pub enum prism_q::optimization::CutBound
+pub prism_q::optimization::CutBound::Certified(prism_q::optimization::SpectralCertificate)
+pub prism_q::optimization::CutBound::NotAvailable(alloc::string::String)
+#[non_exhaustive] pub enum prism_q::optimization::Termination
+pub prism_q::optimization::Termination::Completed
+pub prism_q::optimization::Termination::TimeLimit
+pub struct prism_q::optimization::CandidateHistory
+pub prism_q::optimization::CandidateHistory::annealed: core::option::Option<u64>
+pub prism_q::optimization::CandidateHistory::forest: core::option::Option<u64>
+pub prism_q::optimization::CandidateHistory::greedy: u64
+pub prism_q::optimization::CandidateHistory::initial: u64
+pub prism_q::optimization::CandidateHistory::restarted: core::option::Option<u64>
+pub struct prism_q::optimization::CutAssignment
+impl prism_q::optimization::CutAssignment
+pub fn prism_q::optimization::CutAssignment::canonical(self) -> Self
+pub fn prism_q::optimization::CutAssignment::cut_size(&self, &prism_q::graphs::Graph) -> u64
+pub fn prism_q::optimization::CutAssignment::flip_gain(&self, &prism_q::graphs::Graph, usize) -> i64
+pub fn prism_q::optimization::CutAssignment::from_csv(&str, usize) -> prism_q::error::Result<Self>
+pub fn prism_q::optimization::CutAssignment::improving_vertices(&self, &prism_q::graphs::Graph) -> alloc::vec::Vec<usize>
+pub fn prism_q::optimization::CutAssignment::is_empty(&self) -> bool
+pub fn prism_q::optimization::CutAssignment::len(&self) -> usize
+pub fn prism_q::optimization::CutAssignment::new(alloc::vec::Vec<u8>) -> prism_q::error::Result<Self>
+pub fn prism_q::optimization::CutAssignment::sides(&self) -> &[u8]
+pub fn prism_q::optimization::CutAssignment::to_csv(&self) -> alloc::string::String
+pub struct prism_q::optimization::EigenPairs
+pub prism_q::optimization::EigenPairs::converged: bool
+pub prism_q::optimization::EigenPairs::products: usize
+pub prism_q::optimization::EigenPairs::residuals: alloc::vec::Vec<f64>
+pub prism_q::optimization::EigenPairs::values: alloc::vec::Vec<f64>
+impl prism_q::optimization::EigenPairs
+pub fn prism_q::optimization::EigenPairs::vector(&self, usize) -> &[f64]
+pub struct prism_q::optimization::LocalSearch<'g>
+impl prism_q::optimization::LocalSearch<'_>
+pub fn prism_q::optimization::LocalSearch<'_>::restarts(&mut self, &mut prism_q::optimization::CutAssignment, &mut prism_q::optimization::SearchRng, &prism_q::optimization::SearchSchedule, core::option::Option<std::time::Instant>) -> bool
+impl<'g> prism_q::optimization::LocalSearch<'g>
+pub fn prism_q::optimization::LocalSearch<'g>::anneal(&mut self, &mut prism_q::optimization::CutAssignment, &mut prism_q::optimization::SearchRng, usize, f64, f64, core::option::Option<std::time::Instant>) -> bool
+pub fn prism_q::optimization::LocalSearch<'g>::forest_update(&mut self, &mut prism_q::optimization::CutAssignment, &mut prism_q::optimization::SearchRng)
+pub fn prism_q::optimization::LocalSearch<'g>::graph(&self) -> &'g prism_q::graphs::Graph
+pub fn prism_q::optimization::LocalSearch<'g>::new(&'g prism_q::graphs::Graph) -> prism_q::error::Result<Self>
+pub fn prism_q::optimization::LocalSearch<'g>::perturb(&self, &mut prism_q::optimization::CutAssignment, &mut prism_q::optimization::SearchRng, usize, usize)
+pub fn prism_q::optimization::LocalSearch<'g>::polish(&self, &mut prism_q::optimization::CutAssignment)
+pub fn prism_q::optimization::LocalSearch<'g>::reset_forest_order(&mut self)
+pub struct prism_q::optimization::SearchResult
+pub prism_q::optimization::SearchResult::best: prism_q::optimization::CutAssignment
+pub prism_q::optimization::SearchResult::candidates: alloc::vec::Vec<prism_q::optimization::CandidateHistory>
+pub prism_q::optimization::SearchResult::cut_size: u64
+pub prism_q::optimization::SearchResult::seed: u64
+pub prism_q::optimization::SearchResult::termination: prism_q::optimization::Termination
+pub prism_q::optimization::SearchResult::timings: prism_q::optimization::StageTimings
+pub prism_q::optimization::SearchResult::winner: usize
+pub struct prism_q::optimization::SearchRng(_)
+impl prism_q::optimization::SearchRng
+pub fn prism_q::optimization::SearchRng::annealing(u64, usize) -> Self
+pub fn prism_q::optimization::SearchRng::forest(u64, usize) -> Self
+pub fn prism_q::optimization::SearchRng::restarts(u64, usize) -> Self
+pub struct prism_q::optimization::SearchSchedule
+pub prism_q::optimization::SearchSchedule::final_forest_updates: usize
+pub prism_q::optimization::SearchSchedule::final_temperature: f64
+pub prism_q::optimization::SearchSchedule::finalists: usize
+pub prism_q::optimization::SearchSchedule::forest_updates: usize
+pub prism_q::optimization::SearchSchedule::initial_temperature: f64
+pub prism_q::optimization::SearchSchedule::restart_forest_updates: usize
+pub prism_q::optimization::SearchSchedule::restarts: usize
+pub prism_q::optimization::SearchSchedule::seed: u64
+pub prism_q::optimization::SearchSchedule::sweeps: usize
+pub prism_q::optimization::SearchSchedule::time_limit: core::option::Option<core::time::Duration>
+pub prism_q::optimization::SearchSchedule::walk_length: usize
+pub prism_q::optimization::SearchSchedule::walks: usize
+impl core::default::Default for prism_q::optimization::SearchSchedule
+pub fn prism_q::optimization::SearchSchedule::default() -> Self
+pub struct prism_q::optimization::SpectralCertificate
+pub prism_q::optimization::SpectralCertificate::bound: u64
+pub prism_q::optimization::SpectralCertificate::degree: u32
+pub prism_q::optimization::SpectralCertificate::num_vertices: usize
+pub prism_q::optimization::SpectralCertificate::r_denominator: u64
+pub prism_q::optimization::SpectralCertificate::r_numerator: u64
+pub prism_q::optimization::SpectralCertificate::trace: u128
+impl prism_q::optimization::SpectralCertificate
+pub const prism_q::optimization::SpectralCertificate::DEFAULT_DEGREE: u32
+pub fn prism_q::optimization::SpectralCertificate::verify(&self, &prism_q::graphs::Graph) -> prism_q::error::Result<()>
+pub struct prism_q::optimization::SpectralOptions
+pub prism_q::optimization::SpectralOptions::combinations: usize
+pub prism_q::optimization::SpectralOptions::eigenvectors: usize
+pub prism_q::optimization::SpectralOptions::max_products: usize
+pub prism_q::optimization::SpectralOptions::seed: u64
+pub prism_q::optimization::SpectralOptions::tolerance: f64
+impl core::default::Default for prism_q::optimization::SpectralOptions
+pub fn prism_q::optimization::SpectralOptions::default() -> Self
+pub struct prism_q::optimization::SpectralStarts
+pub prism_q::optimization::SpectralStarts::assignments: alloc::vec::Vec<prism_q::optimization::CutAssignment>
+pub prism_q::optimization::SpectralStarts::eigenpairs: prism_q::optimization::EigenPairs
+pub struct prism_q::optimization::StageTimings
+pub prism_q::optimization::StageTimings::annealing: core::time::Duration
+pub prism_q::optimization::StageTimings::forest: core::time::Duration
+pub prism_q::optimization::StageTimings::greedy: core::time::Duration
+pub prism_q::optimization::StageTimings::restarts: core::time::Duration
+pub fn prism_q::optimization::bipartition(&prism_q::graphs::Graph) -> core::option::Option<prism_q::optimization::CutAssignment>
+pub fn prism_q::optimization::cubic_cut_bound(&prism_q::graphs::Graph, u32) -> prism_q::optimization::CutBound
+pub fn prism_q::optimization::improve_cuts(&prism_q::graphs::Graph, &[prism_q::optimization::CutAssignment], &prism_q::optimization::SearchSchedule) -> prism_q::error::Result<prism_q::optimization::SearchResult>
+pub fn prism_q::optimization::largest_eigenpairs(&prism_q::graphs::Graph, &[f64], usize, u64, f64, usize) -> prism_q::error::Result<prism_q::optimization::EigenPairs>
+pub fn prism_q::optimization::random_starts(usize, usize, u64) -> alloc::vec::Vec<prism_q::optimization::CutAssignment>
+pub fn prism_q::optimization::spectral_starts(&prism_q::graphs::Graph, &[f64], &prism_q::optimization::SpectralOptions) -> prism_q::error::Result<prism_q::optimization::SpectralStarts>
+pub fn prism_q::optimization::verify_cut(&prism_q::graphs::Graph, &prism_q::optimization::CutAssignment, u64) -> prism_q::error::Result<u64>
 pub mod prism_q::qec
 pub mod prism_q::qec::coherent_bmps
 pub enum prism_q::qec::coherent_bmps::CoherentSurfaceNoise

@@ -72,6 +72,7 @@ mod limits;
 mod linalg;
 mod metadata;
 mod observable;
+pub mod optimization;
 mod parity;
 mod pauli;
 mod platform;

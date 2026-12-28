@@ -56,6 +56,7 @@ LAYER_RANK: dict[str, int] = {
     "engines": 5,
     "sim": 6,
     "qec": 7,
+    "optimization": 7,
 }
 
 # Explicit grandfathered upward edges: (relative path, target top module, line substring).

@@ -4,18 +4,61 @@
 use super::super::quotient::{Angle, FlagStep, Flagged, flips};
 use super::*;
 use crate::error::ResourceKind;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Edges written by several compiles, whether or not their arenas are kept.
+///
+/// A finished compile writes the same edges however it was scheduled, so whether all of
+/// them fit does not depend on the threads either.
+pub(in crate::engines::unified_pauli) struct SharedEdges {
+    spent: AtomicU64,
+    max: u64,
+    /// Strings a run may hold before half its steps are done. The rest would grow one that
+    /// passes it further.
+    early_terms: usize,
+}
+
+impl SharedEdges {
+    pub(in crate::engines::unified_pauli) fn new(max: u64, early_terms: usize) -> Self {
+        Self {
+            spent: AtomicU64::new(0),
+            max,
+            early_terms,
+        }
+    }
+
+    /// Stop the runs still going, once one refusal has settled the outcome.
+    pub(in crate::engines::unified_pauli) fn close(&self) {
+        self.spent.store(u64::MAX / 2, Ordering::Relaxed);
+    }
+
+    fn charge(
+        &self,
+        edges: usize,
+        terms: usize,
+        early: bool,
+    ) -> Option<(ResourceKind, usize, usize)> {
+        if early && terms > self.early_terms {
+            return Some((ResourceKind::Terms, terms, self.early_terms));
+        }
+        let edges = edges as u64;
+        let spent = self.spent.fetch_add(edges, Ordering::Relaxed) + edges;
+        (spent > self.max).then_some((ResourceKind::Edges, spent as usize, self.max as usize))
+    }
+}
 
 /// Sizes a compile stops at.
 #[derive(Clone, Copy)]
-pub(in crate::engines::unified_pauli) struct ArenaLimits {
+pub(in crate::engines::unified_pauli) struct ArenaLimits<'a> {
     pub(in crate::engines::unified_pauli) max_terms: usize,
     pub(in crate::engines::unified_pauli) max_nodes: usize,
     pub(in crate::engines::unified_pauli) max_edges: usize,
     /// Heap bytes of the unfinished arena and the strings held.
     pub(in crate::engines::unified_pauli) max_bytes: usize,
+    pub(in crate::engines::unified_pauli) shared: Option<&'a SharedEdges>,
 }
 
-impl ArenaLimits {
+impl ArenaLimits<'_> {
     fn check<K>(
         &self,
         terms: &[ActiveTerm<K>],
@@ -63,7 +106,7 @@ pub(in crate::engines::unified_pauli) fn compile_flagged(
     problem: &Flagged,
     weight: f64,
     num_params: usize,
-    limits: &ArenaLimits,
+    limits: &ArenaLimits<'_>,
     drop_odd: bool,
 ) -> Result<FlaggedArena> {
     with_spd_key!(problem.rank, K => compile::<K>(problem, weight, num_params, limits, drop_odd))
@@ -73,7 +116,7 @@ fn compile<K: SpdKey>(
     problem: &Flagged,
     weight: f64,
     num_params: usize,
-    limits: &ArenaLimits,
+    limits: &ArenaLimits<'_>,
     drop_odd: bool,
 ) -> Result<FlaggedArena> {
     let weight = if problem.negate { -weight } else { weight };
@@ -88,6 +131,7 @@ fn compile<K: SpdKey>(
     let mut builder = ArenaBuilder::new();
     let mut scratch = CompileScratch::<K>::new(problem.x.len());
     let mut peak_terms = 1;
+    let mut charged = 0;
     let odd_from = problem.real_after.filter(|_| drop_odd);
 
     for (t, step) in problem.steps.iter().enumerate() {
@@ -126,7 +170,12 @@ fn compile<K: SpdKey>(
             }
         }
         peak_terms = peak_terms.max(terms.len());
-        if let Some(over) = limits.check(&terms, &builder) {
+        let written = builder.num_edges() - std::mem::replace(&mut charged, builder.num_edges());
+        let early = 2 * (t + 1) < problem.steps.len();
+        let over = limits
+            .shared
+            .and_then(|shared| shared.charge(written, terms.len(), early));
+        if let Some(over) = over.or_else(|| limits.check(&terms, &builder)) {
             return Ok(Err(over));
         }
     }

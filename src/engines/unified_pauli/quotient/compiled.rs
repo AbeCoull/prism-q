@@ -9,12 +9,13 @@ use super::options::{PauliQuotientOptions, PauliQuotientReport, over_limit};
 use super::plan::{Stop, THOROUGH_EVALUATIONS, plan, race};
 use crate::circuit::Circuit;
 use crate::circuit::parameter::Parameters;
-use crate::engines::unified_pauli::PauliDagAd;
 #[cfg(feature = "parallel")]
 use crate::engines::unified_pauli::dag_ad::splits_evaluations;
 use crate::engines::unified_pauli::dag_ad::{
-    ArenaLimits, Built, DagScratch, LANES, Lanes, TrigTable, ValueProgram, compile_flagged,
+    ArenaLimits, Built, DagScratch, LANES, Lanes, SharedEdges, TrigTable, ValueProgram,
+    compile_flagged,
 };
+use crate::engines::unified_pauli::{CompiledPauliGradient, PauliDagAd};
 use crate::error::{PrismError, ResourceKind, Result};
 use crate::observable::{PauliObservable, validate_weighted_observable};
 use crate::pauli::PauliTerm;
@@ -109,8 +110,37 @@ impl CompiledPauliQuotient {
         let frame = Frame::new(circuit, params)?;
         let num_params = params.num_slots();
 
-        let parts = compile_parts(&frame, observable.terms(), num_params, options)?;
+        let parts = compile_parts(&frame, observable.terms(), num_params, options, None)?;
         Self::assemble(&frame, parts, num_params, options, start)
+    }
+
+    /// Compile `hamiltonian` when that writes at most `max_edges` edges, counting the orders
+    /// tried and dropped, and no term passes `max_terms` strings, or `early_terms` in
+    /// the first half of its steps; `None` otherwise. Bounds the search for an order too.
+    /// The caller has validated the parameters and the observable.
+    pub(crate) fn compile_within(
+        circuit: &Circuit,
+        hamiltonian: &[(f64, Vec<PauliTerm>)],
+        params: &Parameters,
+        max_terms: usize,
+        early_terms: usize,
+        max_edges: u64,
+    ) -> Option<CompiledPauliGradient> {
+        /// Word operations a search may spend for the price of building one edge.
+        const SEARCH_WORK_PER_EDGE: u64 = 8;
+        let frame = Frame::new(circuit, params).ok()?;
+        let options = PauliQuotientOptions::default()
+            .with_max_terms(max_terms)
+            .with_max_edges(usize::try_from(max_edges).unwrap_or(usize::MAX))
+            .with_search_work(max_edges.saturating_mul(SEARCH_WORK_PER_EDGE));
+        let shared = SharedEdges::new(max_edges, early_terms);
+        let num_params = params.num_slots();
+        let parts = compile_parts(&frame, hamiltonian, num_params, &options, Some(&shared)).ok()?;
+        let dags = parts.into_iter().filter_map(|part| Some(part.built?.dag));
+        Some(CompiledPauliGradient::from_parts(
+            dags.collect(),
+            num_params,
+        ))
     }
 
     fn assemble(
@@ -375,6 +405,7 @@ fn compile_parts(
     terms: &[(f64, Vec<PauliTerm>)],
     num_params: usize,
     options: &PauliQuotientOptions,
+    shared: Option<&SharedEdges>,
 ) -> Result<Vec<Part>> {
     let (nodes, edges) = (AtomicUsize::new(0), AtomicUsize::new(0));
     let charge = |more_nodes: usize, more_edges: usize| {
@@ -392,7 +423,13 @@ fn compile_parts(
     };
     let compile = |(weight, factors): &(f64, Vec<PauliTerm>)| {
         charge(0, 0)?;
-        let part = compile_term(frame, *weight, factors, num_params, options)?;
+        let part = compile_term(frame, *weight, factors, num_params, options, shared).inspect_err(
+            |_| {
+                if let Some(shared) = shared {
+                    shared.close();
+                }
+            },
+        )?;
         if let Some(built) = &part.built {
             charge(built.nodes, built.edges)?;
         }
@@ -413,6 +450,7 @@ fn compile_term(
     factors: &[PauliTerm],
     num_params: usize,
     options: &PauliQuotientOptions,
+    shared: Option<&SharedEdges>,
 ) -> Result<Part> {
     let build = |problem: &Flagged, max_nodes: usize, max_edges: usize| {
         let limits = ArenaLimits {
@@ -420,6 +458,7 @@ fn compile_term(
             max_nodes,
             max_edges,
             max_bytes: options.max_compile_bytes,
+            shared,
         };
         compile_flagged(
             problem,

@@ -264,7 +264,7 @@ pub(crate) const AUTO_SPARSE_MAX_PROBED_SUPPORT: usize = DEFAULT.auto_sparse_max
 pub(crate) const AUTO_SPARSE_PROBE_MPS_SHARE: f64 = DEFAULT.auto_sparse_probe_mps_share;
 
 /// Pauli strings one Hamiltonian term may spread to before a single shift gradient
-/// stops compiling its DAG and runs the shifted evaluations.
+/// stops compiling and runs the shifted evaluations.
 /// Bracketed by `gradient/shift_wide` (`qaoa_3reg_40q_p2` against `hea_l2_40q`).
 pub(crate) const SHIFT_DAG_MAX_TERMS: usize = DEFAULT.shift_dag_max_terms;
 

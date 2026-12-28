@@ -20,7 +20,8 @@ use crate::circuit::Circuit;
 use crate::circuit::fusion::MIN_QUBITS_FOR_FUSION;
 use crate::circuit::parameter::{ParamLink, Parameters, angle_mut, angle_of};
 use crate::circuit::prepass::cone::ObservableCone;
-use crate::engines::unified_pauli::CompiledPauliGradient;
+use crate::engines::unified_pauli::quotient::CompiledPauliQuotient;
+use crate::engines::unified_pauli::{CompiledPauliGradient, gates_reaching};
 use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::PauliObservable;
@@ -326,7 +327,7 @@ pub(super) enum ShiftReuse {
     Held,
 }
 
-/// The gradient of `hamiltonian` compiled to one Pauli DAG per term, or `None` where the
+/// The gradient of `hamiltonian` compiled to one graph per term, or `None` where the
 /// shifted evaluations are the cheaper way to it.
 ///
 /// `Auto` only, since any other kind asks for one engine's evaluations. The verdict
@@ -354,13 +355,17 @@ pub(super) fn compile_shift(
     let site_gates = (params.links().len() * circuit.instructions.len()) as u64;
     let dense = site_gates.saturating_mul(dense_edges << (n.min(40) - MIN_QUBITS_FOR_FUSION));
     let dense = dense / 8 * hamiltonian.len().min(8) as u64;
-    CompiledPauliGradient::compile_within(circuit, hamiltonian, params, max_terms, |reach| {
-        let wide: u64 = reach
-            .iter()
-            .map(|&(links, gates)| (links * gates) as u64)
-            .sum();
-        dense.min(wide_edges * wide)
-    })
+    let reach = gates_reaching(circuit, hamiltonian, params)?;
+    let wide = reach.iter().map(|&(links, gates)| (links * gates) as u64);
+    let max_edges = dense.min(wide_edges * wide.sum::<u64>());
+    CompiledPauliQuotient::compile_within(
+        circuit,
+        hamiltonian,
+        params,
+        max_terms,
+        SHIFT_DAG_MAX_TERMS / 4,
+        max_edges,
+    )
 }
 
 /// [`shift_gradient`] with neither noise nor a start state: every evaluation binds

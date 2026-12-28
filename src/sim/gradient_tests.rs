@@ -1031,10 +1031,79 @@ fn prepared_compiled_shift_follows_each_binding() {
     );
 }
 
+/// Two Trotter steps of a square Ising lattice pulled back from its global Z parity.
+fn lattice_parity(rows: usize, cols: usize) -> (Circuit, PauliObservable) {
+    let n = rows * cols;
+    let mut circuit = Circuit::new(n, 0);
+    for step in 0..2 {
+        let angle = 0.3 + 0.1 * step as f64;
+        for q in 0..n {
+            if q % cols + 1 < cols {
+                circuit.add_pauli_rotation(angle, &[PauliTerm::x(q), PauliTerm::x(q + 1)]);
+            }
+            if q + cols < n {
+                circuit.add_pauli_rotation(angle, &[PauliTerm::x(q), PauliTerm::x(q + cols)]);
+            }
+        }
+        for q in 0..n {
+            circuit.add_gate(Gate::Rz(0.5 - angle + 0.02 * q as f64), &[q]);
+            circuit.add_gate(Gate::Rx(0.9 * angle), &[q]);
+        }
+    }
+    let parity = PauliObservable::from_terms([(1.0, (0..n).map(PauliTerm::z).collect())]);
+    (circuit, parity.unwrap())
+}
+
+#[test]
+fn a_shift_too_wide_for_the_plain_dag_compiles_to_the_quotient() {
+    let (circuit, parity) = lattice_parity(2, 9);
+    let params = Parameters::all_rotations(&circuit);
+    for reuse in [ShiftReuse::Once, ShiftReuse::Held] {
+        let compiled = compile_shift(&BackendKind::Auto, &circuit, parity.terms(), &params, reuse);
+        assert!(compiled.is_some(), "{reuse:?}");
+    }
+    let plain = PauliDagOptions::default()
+        .with_max_terms(4 * SHIFT_DAG_MAX_TERMS)
+        .with_prune_threshold(0.0);
+    let plain = PauliDagAd::compile(&circuit, &parity, &params, None, &plain).unwrap();
+    assert!(!plain.is_exact(), "the plain DAG holds too many strings");
+    let want = shift_by_runs(&circuit, &parity, &params);
+    let got = run_expectation_gradient_shift(&circuit, &parity, &params, 42).unwrap();
+    assert_gradients_close("once", &got, &want);
+
+    let exact = crate::sim::simulate(&circuit).seed(42).require_exact();
+    let plan = exact
+        .plan(crate::sim::Query::GradientShift {
+            hamiltonian: &parity,
+            parameters: &params,
+        })
+        .unwrap();
+    assert_eq!(
+        plan.backend,
+        crate::sim::ResolvedBackend::DeterministicPauli
+    );
+    let exact = crate::sim::simulate(&circuit).seed(42).require_exact();
+    assert!(exact.expectation_gradient_shift(&parity, &params).is_ok());
+
+    let mut prepared = PreparedCircuit::new(circuit.clone(), params.clone()).unwrap();
+    let mut values = params.values(&circuit).unwrap();
+    for value in &mut values {
+        *value = 0.4 - 1.3 * *value;
+    }
+    let bound = params.bind(&circuit, &values).unwrap();
+    let want = shift_by_runs(&bound, &parity, &params);
+    for _ in 0..2 {
+        let got = prepared
+            .expectation_gradient_shift(&values, &parity, 42)
+            .unwrap();
+        assert_gradients_close("held", &got, &want);
+    }
+}
+
 #[test]
 fn a_shift_that_spreads_too_far_runs_the_shifted_evaluations() {
     let n = 12;
-    let circuit = crate::circuits::hardware_efficient_ansatz(n, 4, 7);
+    let circuit = crate::circuits::hardware_efficient_ansatz(n, 6, 7);
     let params = Parameters::all_rotations(&circuit);
     let ham = every_axis_observable(n);
     for reuse in [ShiftReuse::Once, ShiftReuse::Held] {
@@ -1067,4 +1136,35 @@ fn only_auto_compiles_a_shift() {
         let compiled = compile_shift(&kind, &circuit, ham.terms(), &params, ShiftReuse::Held);
         assert!(compiled.is_none());
     }
+}
+
+#[test]
+fn a_batch_of_compiled_shifts_matches_one_binding_at_a_time() {
+    let circuit = crate::circuits::hardware_efficient_ansatz(12, 3, 7);
+    let params = Parameters::all_rotations(&circuit);
+    let terms = (0..11).map(|q| (0.5, vec![PauliTerm::z(q), PauliTerm::z(q + 1)]));
+    let ham = PauliObservable::from_terms(terms).unwrap();
+    let mut prepared = PreparedCircuit::new(circuit.clone(), params.clone()).unwrap();
+    let start = params.values(&circuit).unwrap();
+    let mut points: Vec<Vec<f64>> = (0..200)
+        .map(|b| start.iter().map(|v| v + 0.01 * b as f64).collect())
+        .collect();
+    let got = prepared
+        .expectation_gradient_shift_many(&points, &ham, 42)
+        .unwrap();
+    for (values, got) in points.iter().zip(&got) {
+        let want = prepared
+            .expectation_gradient_shift(values, &ham, 42)
+            .unwrap();
+        assert_eq!(*got, want);
+    }
+    points[150].pop();
+    points[170][0] = f64::NAN;
+    let first = prepared
+        .expectation_gradient_shift(&points[150], &ham, 42)
+        .unwrap_err();
+    let batch = prepared
+        .expectation_gradient_shift_many(&points, &ham, 42)
+        .unwrap_err();
+    assert_eq!(batch.to_string(), first.to_string());
 }

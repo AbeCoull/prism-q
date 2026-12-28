@@ -175,12 +175,13 @@ Under `Auto`, with no noise and no start state, circuits from 10 qubits first tr
 compile the gradient instead of shifting. Each Hamiltonian term is propagated backward
 through the gates that reach it into the arena [`PauliDagAd`](#noisy-reverse-mode-gradients)
 uses, exactly, and one forward and one backward pass then give the value and every
-derivative. The compile stops, and the shifted evaluations run, when a term spreads to
-too many Pauli strings or the arena outgrows a budget set by what those evaluations
-would cost. Shallow QAOA, Trotter steps and local observables compile; a second
-hardware-efficient layer usually does not past 12 qubits. `PreparedCircuit` allows the
-compile a larger budget, because it holds the arena, or the verdict that there is none,
-until another observable asks. An explicit backend always runs the shifted evaluations.
+derivative. Strings the remaining gates cannot tell apart are merged. The compile stops, and the
+shifted evaluations run, when a term still spreads to too many strings or the graph outgrows
+a budget set by what those evaluations would cost. Shallow QAOA, Trotter steps, local
+observables, two hardware-efficient layers past 12 qubits and wide parities of shallow
+chains compile. `PreparedCircuit` allows the compile a larger budget, because it holds the
+graph, or the verdict that there is none, until another observable asks. An
+explicit backend always runs the shifted evaluations.
 
 ## Noisy reverse-mode gradients
 

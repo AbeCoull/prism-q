@@ -107,6 +107,8 @@ pub enum ResourceKind {
     /// Complex elements of a tensor-network intermediate.
     Elements,
     DeviceBytes,
+    /// Pauli strings held at once.
+    Terms,
 }
 
 impl std::fmt::Display for ResourceKind {
@@ -117,6 +119,7 @@ impl std::fmt::Display for ResourceKind {
             ResourceKind::Entries => "entries",
             ResourceKind::Elements => "elements",
             ResourceKind::DeviceBytes => "bytes of device memory",
+            ResourceKind::Terms => "Pauli strings",
         })
     }
 }

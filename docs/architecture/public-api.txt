@@ -2481,6 +2481,19 @@ pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::value: f64
 pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_differential(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::DifferentialResult>
 pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_noisy_observable(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::PrimalDualResult>
 pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::PrimalDualResult>
+pub mod prism_q::engines::unified_pauli::quotient
+#[non_exhaustive] pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::use_antiunitary: bool
+impl prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_antiunitary(self, bool) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_terms(self, usize) -> Self
+impl core::default::Default for prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::default() -> Self
+#[non_exhaustive] pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientResult
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::peak_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::value: f64
+pub fn prism_q::engines::unified_pauli::quotient::run_pauli_quotient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::engines::unified_pauli::quotient::PauliQuotientOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::quotient::PauliQuotientResult>
 #[non_exhaustive] pub enum prism_q::engines::unified_pauli::MitmScheduleMode
 pub prism_q::engines::unified_pauli::MitmScheduleMode::FixedFraction(f64)
 pub prism_q::engines::unified_pauli::MitmScheduleMode::FixedLayer(usize)
@@ -2673,6 +2686,7 @@ pub prism_q::error::ResourceKind::DeviceBytes
 pub prism_q::error::ResourceKind::Elements
 pub prism_q::error::ResourceKind::Entries
 pub prism_q::error::ResourceKind::Qubits
+pub prism_q::error::ResourceKind::Terms
 impl core::fmt::Display for prism_q::error::ResourceKind
 pub fn prism_q::error::ResourceKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct prism_q::error::ResourceLimit
@@ -5331,6 +5345,7 @@ pub prism_q::ResourceKind::DeviceBytes
 pub prism_q::ResourceKind::Elements
 pub prism_q::ResourceKind::Entries
 pub prism_q::ResourceKind::Qubits
+pub prism_q::ResourceKind::Terms
 impl core::fmt::Display for prism_q::error::ResourceKind
 pub fn prism_q::error::ResourceKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub enum prism_q::RouteRule

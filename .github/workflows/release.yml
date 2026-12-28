@@ -28,7 +28,7 @@ jobs:
   wheels:
     name: Python Wheels
     if: github.ref == 'refs/heads/main' && !inputs.dry_run
-    uses: ./.github/workflows/python.yml
+    uses: $/.github/workflows/python.yml
 
   # A dry run skips the wheels, and a skipped need would otherwise skip this job.
   release:

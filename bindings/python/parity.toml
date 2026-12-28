@@ -29,6 +29,8 @@ types = [
   "CompiledPauliQuotient", "PauliQuotientReport",
   "SpectralDmOptions", "SpectralDmReport", "SpectralDmGradient", "SpectralDmState",
   "PauliDagOptions", "PauliDagGradient", "PauliDagAd",
+  # Graph optimization
+  "Graph", "MaxCut", "MaxCutSolver", "MaxCutSolution",
   # Classical shadows
   "ShadowEnsemble", "ShadowEstimate", "ClassicalShadow", "RobustShadowCalibration",
   # QEC
@@ -49,6 +51,7 @@ exclude = [
   "qec::polymer_kraus::*",        # research QEC coherent Kraus-polymer engine
   "sim::compiled::*_chunk_size",  # sampler chunk tuning
   "engines::causal_comb::*",
+  "engines::chronos::*",
   "engines::cubic_phase::*",
   "engines::cyclotomic::*",
   "engines::fermionic_gaussian::*",
@@ -97,6 +100,7 @@ exclude = [
 "circuits::independent_random_blocks" = "circuits.independent_random_blocks"
 "circuits::jordan_wigner_hamiltonian" = { rust_only = "benchmark Hamiltonian" }
 "circuits::local_clifford_blocks" = "circuits.local_clifford_blocks"
+"circuits::maxcut_qaoa_circuit" = "circuits.maxcut_qaoa"
 "circuits::matched_brickwork_circuit" = { rust_only = "benchmark workload" }
 "circuits::measure_split_circuit" = { rust_only = "benchmark workload" }
 "circuits::partially_independent_circuit" = { rust_only = "benchmark workload" }
@@ -123,6 +127,13 @@ exclude = [
 "gpu::nvrtc_available" = { rust_only = "gpu_info reports why a device is unusable" }
 "gpu::stabilizer_min_qubits" = { rust_only = "crossover read from PRISM_STABILIZER_GPU_MIN_QUBITS, which Python sets directly" }
 "engines::homological::noisy_marginals_analytical" = "noisy_marginals_analytical"
+"optimization::bipartition" = { rust_only = "MaxCut runs it; diagnostics carry the outcome" }
+"optimization::cubic_cut_bound" = "optimization.MaxCut.solve_classical"
+"optimization::improve_cuts" = { rust_only = "stage of MaxCut.solve_classical on caller-held starts" }
+"optimization::largest_eigenpairs" = { rust_only = "stage of the spectral starts; SciPy covers it in Python" }
+"optimization::random_starts" = { rust_only = "stage of MaxCut.solve_classical" }
+"optimization::spectral_starts" = { rust_only = "stage of MaxCut.solve_classical" }
+"optimization::verify_cut" = "optimization.verify_cut"
 "parse_qec_program" = "QecProgram.from_text"
 "parse_stim_circuit" = "QecProgram.from_stim"
 "run_noisy_expectation_gradient" = "run_noisy_expectation_gradient"
@@ -622,6 +633,44 @@ exclude = [
 "PauliDagAd::l1_discarded" = "PauliDagAd.l1_discarded"
 "PauliDagAd::l2_discarded" = "PauliDagAd.l2_discarded"
 "PauliDagAd::is_exact" = "PauliDagAd.is_exact"
+
+# Graph optimization
+"Graph::new" = "graphs.Graph"
+"Graph::with_weights" = "graphs.Graph"
+"Graph::from_csv" = "graphs.from_csv"
+"Graph::random_regular" = "graphs.random_regular"
+"Graph::num_vertices" = "graphs.Graph.num_vertices"
+"Graph::num_edges" = "graphs.Graph.num_edges"
+"Graph::edges" = "graphs.Graph.edges"
+"Graph::weights" = "graphs.Graph.weights"
+"Graph::neighbors" = "graphs.Graph.neighbors"
+"Graph::incident_edges" = { rust_only = "adjacency view for engines; Python has edges and neighbors" }
+"Graph::degree" = { rust_only = "len(Graph.neighbors(v))" }
+"Graph::max_degree" = { rust_only = "adjacency view for engines" }
+"MaxCut::new" = "optimization.MaxCut"
+"MaxCut::graph" = "optimization.MaxCut.graph"
+"MaxCut::compile" = "optimization.MaxCut.compile"
+"MaxCut::solve_classical" = "optimization.MaxCut.solve_classical"
+"MaxCutSolver::graph" = { rust_only = "Python keeps the graph it built the problem from" }
+"MaxCutSolver::problem" = { rust_only = "Python keeps the MaxCut it compiled" }
+"MaxCutSolver::compiled" = { rust_only = "Python calls expected_cut and its gradient on the solver" }
+"MaxCutSolver::report" = "optimization.MaxCutSolver.report"
+"MaxCutSolver::correlations" = "optimization.MaxCutSolver.cut_probabilities"
+"MaxCutSolver::solve" = "optimization.MaxCutSolver.solve"
+"MaxCutSolution::assignment" = "optimization.MaxCutSolution.assignment"
+"MaxCutSolution::cut_size" = "optimization.MaxCutSolution.objective"
+"MaxCutSolution::num_edges" = { rust_only = "Graph.num_edges in Python" }
+"MaxCutSolution::expected_cut" = "optimization.MaxCutSolution.expected_cut"
+"MaxCutSolution::correlations" = "optimization.MaxCutSolution.cut_probabilities"
+"MaxCutSolution::bound" = "optimization.MaxCutSolution.certificate"
+"MaxCutSolution::bipartite" = "optimization.MaxCutSolution.diagnostics"
+"MaxCutSolution::eigenvectors_converged" = "optimization.MaxCutSolution.diagnostics"
+"MaxCutSolution::search" = "optimization.MaxCutSolution.diagnostics"
+"MaxCutSolution::timings" = "optimization.MaxCutSolution.diagnostics"
+"MaxCutSolution::upper_bound" = "optimization.MaxCutSolution.upper_bound"
+"MaxCutSolution::guaranteed_ratio" = "optimization.MaxCutSolution.guaranteed_ratio"
+"MaxCutSolution::is_proven_optimal" = "optimization.MaxCutSolution.is_proven_optimal"
+"MaxCutSolution::termination" = "optimization.MaxCutSolution.diagnostics"
 
 # QEC programs and results
 "QecProgram::color_memory" = "QecProgram.color_memory"

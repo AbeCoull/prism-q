@@ -15,7 +15,7 @@
 mod compiled;
 mod flag;
 mod frame;
-mod gf2;
+pub(crate) mod gf2;
 mod numeric;
 mod options;
 mod order;

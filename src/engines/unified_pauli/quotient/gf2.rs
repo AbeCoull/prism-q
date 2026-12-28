@@ -4,7 +4,7 @@
 /// row touches, so inserting a vector and deleting a column each cost one pass over the
 /// rows, and neither rebuilds the basis.
 #[derive(Clone)]
-pub(super) struct Echelon {
+pub(crate) struct Echelon {
     words: usize,
     rows: Vec<u64>,
     pivots: Vec<u32>,
@@ -17,7 +17,7 @@ pub(super) struct Echelon {
 }
 
 impl Echelon {
-    pub(super) fn new(cols: usize) -> Self {
+    pub(crate) fn new(cols: usize) -> Self {
         let words = cols.div_ceil(64).max(1);
         Self {
             words,
@@ -30,7 +30,7 @@ impl Echelon {
         }
     }
 
-    pub(super) fn rank(&self) -> usize {
+    pub(crate) fn rank(&self) -> usize {
         self.pivots.len()
     }
 
@@ -39,7 +39,7 @@ impl Echelon {
         self.words
     }
 
-    pub(super) fn work(&self) -> u64 {
+    pub(crate) fn work(&self) -> u64 {
         self.work
     }
 
@@ -47,18 +47,18 @@ impl Echelon {
         &self.rows[i * self.words..(i + 1) * self.words]
     }
 
-    pub(super) fn rows(&self) -> impl Iterator<Item = &[u64]> {
+    pub(crate) fn rows(&self) -> impl Iterator<Item = &[u64]> {
         self.rows.chunks_exact(self.words)
     }
 
     /// Row owning `col` as its pivot.
-    pub(super) fn pivot_row(&self, col: usize) -> Option<&[u64]> {
+    pub(crate) fn pivot_row(&self, col: usize) -> Option<&[u64]> {
         let row = self.row_of[col];
         (row != u32::MAX).then(|| self.row(row as usize))
     }
 
     /// Clear every pivot column of `v`, leaving zero exactly when `v` is in the row space.
-    pub(super) fn reduce(&mut self, v: &mut [u64]) {
+    pub(crate) fn reduce(&mut self, v: &mut [u64]) {
         for w in 0..self.words {
             // XORing a row in changes no other pivot column, so the hits are fixed upfront.
             let mut hits = v[w] & self.pivot_mask[w];
@@ -73,7 +73,7 @@ impl Echelon {
     }
 
     /// Add `v` to the row space, returning whether the rank grew.
-    pub(super) fn insert(&mut self, v: &[u64]) -> bool {
+    pub(crate) fn insert(&mut self, v: &[u64]) -> bool {
         let mut row = std::mem::take(&mut self.scratch);
         row.copy_from_slice(v);
         self.reduce(&mut row);
@@ -138,7 +138,7 @@ impl Echelon {
 }
 
 #[inline(always)]
-pub(super) fn xor_into(dst: &mut [u64], src: &[u64]) {
+pub(crate) fn xor_into(dst: &mut [u64], src: &[u64]) {
     for (d, s) in dst.iter_mut().zip(src) {
         *d ^= s;
     }
@@ -153,17 +153,17 @@ pub(super) fn dot(a: &[u64], b: &[u64]) -> bool {
 
 /// Bits set in both `a` and `b`.
 #[inline(always)]
-pub(super) fn overlap(a: &[u64], b: &[u64]) -> u32 {
+pub(crate) fn overlap(a: &[u64], b: &[u64]) -> u32 {
     a.iter().zip(b).map(|(x, y)| (x & y).count_ones()).sum()
 }
 
-pub(super) fn lowest_bit(v: &[u64]) -> Option<usize> {
+pub(crate) fn lowest_bit(v: &[u64]) -> Option<usize> {
     v.iter()
         .position(|&w| w != 0)
         .map(|w| w * 64 + v[w].trailing_zeros() as usize)
 }
 
-pub(super) fn set_bits(v: &[u64]) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn set_bits(v: &[u64]) -> impl Iterator<Item = usize> + '_ {
     v.iter().enumerate().flat_map(|(w, &word)| {
         let mut rest = word;
         std::iter::from_fn(move || {

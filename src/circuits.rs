@@ -8,6 +8,7 @@ use rand_chacha::ChaCha8Rng;
 
 use crate::circuit::{Circuit, ClassicalCondition, Instruction, smallvec};
 use crate::gates::Gate;
+use crate::graphs::Graph;
 use crate::pauli::{PauliAxis, PauliTerm};
 
 /// Build an n-qubit QFT circuit.
@@ -296,6 +297,33 @@ pub fn qaoa_circuit(n: usize, layers: usize, seed: u64) -> Circuit {
         for q in 0..n {
             let beta: f64 = rng.random::<f64>() * std::f64::consts::TAU;
             c.add_gate(Gate::Rx(beta), &[q]);
+        }
+    }
+    c
+}
+
+/// Build the MaxCut QAOA state of `graph`: `H` on every qubit, then for each layer
+/// `Rzz(-gamma w)` on every edge of weight `w` and `Rx(2 beta)` on every qubit.
+///
+/// Equals `exp(-i beta sum X) exp(-i gamma C)` per layer up to a global phase, with
+/// `C = sum w (1 - Z Z) / 2` the weight of the cut.
+///
+/// # Panics
+/// Panics if `beta` and `gamma` differ in length.
+pub fn maxcut_qaoa_circuit(graph: &Graph, beta: &[f64], gamma: &[f64]) -> Circuit {
+    assert_eq!(beta.len(), gamma.len(), "one beta and one gamma per layer");
+    let n = graph.num_vertices();
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+    }
+    for (&beta, &gamma) in beta.iter().zip(gamma) {
+        for (e, &(u, v)) in graph.edges().iter().enumerate() {
+            let weight = graph.weights().map_or(1.0, |w| w[e]);
+            c.add_gate(Gate::Rzz(-gamma * weight), &[u as usize, v as usize]);
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Rx(2.0 * beta), &[q]);
         }
     }
     c

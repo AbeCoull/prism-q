@@ -13,9 +13,11 @@ mod distributed;
 mod error;
 mod gate;
 mod gpu;
+mod graphs;
 mod limits;
 mod noise;
 mod numpy_util;
+mod optimization;
 mod parameter;
 mod pickle;
 mod plan;
@@ -189,6 +191,8 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(spectral_dm::run_spectral_dm_gradient, m)?)?;
 
     circuit::register_circuits(m)?;
+    graphs::register_graphs(m)?;
+    optimization::register_optimization(m)?;
     pulse::register_pulse(m)?;
 
     Ok(())

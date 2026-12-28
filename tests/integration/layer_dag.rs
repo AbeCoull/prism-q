@@ -15,6 +15,7 @@ const LAYERS: &[(&str, usize)] = &[
     ("rng", 0),
     ("error", 1),
     ("platform", 1),
+    ("graphs", 2),
     ("limits", 2),
     ("linalg", 2),
     ("observable", 2),
@@ -28,6 +29,7 @@ const LAYERS: &[(&str, usize)] = &[
     ("backend", 6),
     ("engines", 7),
     ("sim", 8),
+    ("optimization", 9),
     ("qec", 9),
 ];
 

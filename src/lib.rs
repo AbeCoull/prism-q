@@ -66,11 +66,13 @@ pub mod error;
 pub mod gates;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod graphs;
 mod hash;
 mod limits;
 mod linalg;
 mod metadata;
 mod observable;
+pub mod optimization;
 mod parity;
 mod pauli;
 mod platform;

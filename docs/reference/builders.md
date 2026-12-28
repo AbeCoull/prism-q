@@ -12,6 +12,7 @@ Every function in the table returns a `Circuit` ready for `simulate(&circuit)`.
 | `clifford_random_pairs(n, depth, seed)` | Random Clifford (random pair CX) |
 | `ghz_circuit(n)` | GHZ state (H + CX chain) |
 | `qaoa_circuit(n, layers, seed)` | QAOA MaxCut |
+| `maxcut_qaoa_circuit(graph, beta, gamma)` | QAOA MaxCut state of a given graph at given angles |
 | `single_qubit_rotation_circuit(n, depth, seed)` | Single-qubit rotations only |
 | `clifford_t_circuit(n, depth, t_fraction, seed)` | Clifford+T with tunable T ratio |
 | `w_state_circuit(n)` | W state preparation |

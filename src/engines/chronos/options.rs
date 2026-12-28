@@ -7,11 +7,13 @@ use std::time::Duration;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[non_exhaustive]
 pub enum ChronosRoute {
-    /// Folded contraction.
+    /// Folded contraction, then parity messages for a cone too wide for it.
     #[default]
     Auto,
     /// Binary ket and bra histories, joined after the last interaction that matters.
     Folded,
+    /// Backward Pauli branches as linear forms over GF(2), contracted by rank.
+    Parity,
     /// Pauli quotient propagation of the cone's circuit.
     Quotient,
 }
@@ -105,11 +107,12 @@ pub struct ChronosReport {
     pub cycle_ranks: Vec<usize>,
     pub largest_cone: usize,
     pub folded: usize,
+    pub parity: usize,
     pub quotient: usize,
     /// `log2` of the entries in the largest message.
     pub width: u32,
-    /// Complex products one evaluation of every group computes, over the folded
-    /// route.
+    /// Complex products one evaluation of every group computes, over the folded and parity
+    /// routes.
     pub work: u128,
     /// Most buffer memory a single cone needs for its value.
     pub workspace_bytes: u128,
@@ -136,7 +139,10 @@ impl fmt::Display for ChronosReport {
         )?;
         row(
             "Routes",
-            &format_args!("{} folded, {} quotient", self.folded, self.quotient),
+            &format_args!(
+                "{} folded, {} parity, {} quotient",
+                self.folded, self.parity, self.quotient
+            ),
         )?;
         row("Largest message", &format_args!("{} bits", self.width))?;
         row("Products", &self.work)?;

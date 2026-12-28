@@ -22,13 +22,24 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The crate cannot be unpublished, so every platform's wheel must build and pass
+  # its tests first. The called workflow sees this run's dispatch event, which
+  # selects the full matrix.
+  wheels:
+    name: Python Wheels
+    if: github.ref == 'refs/heads/main' && !inputs.dry_run
+    uses: ./.github/workflows/python.yml
+
+  # A dry run skips the wheels, and a skipped need would otherwise skip this job.
   release:
     name: Determine & Publish Release
-    if: github.ref == 'refs/heads/main'
+    needs: wheels
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (inputs.dry_run || needs.wheels.result == 'success')
     runs-on: ubuntu-latest
     environment: crates-io
     permissions:
-      actions: read
       checks: read
       contents: write
       id-token: write
@@ -105,7 +116,7 @@ jobs:
           echo "=== Verifying crate packaging ==="
           cargo package --locked -p prism-q
 
-      - name: Verify required CI workflows are green on target commit
+      - name: Verify CI is green on target commit
         if: (!inputs.dry_run) && steps.bump.outputs.level != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,17 +130,7 @@ jobs:
             exit 1
           fi
 
-          # Only a dispatched run builds every platform's wheel. A push run builds
-          # Linux x86_64 alone, and the crate cannot be unpublished if another fails.
-          py_states="$(gh api "repos/$REPO/actions/workflows/python.yml/runs?head_sha=$SHA&event=workflow_dispatch" \
-            --jq '.workflow_runs[] | "\(.status):\(.conclusion)"')"
-          if ! printf '%s\n' "$py_states" | grep -qx 'completed:success'; then
-            echo "Error: no green dispatched run of 'Python Wheels' on $SHA (found: ${py_states:-none})." >&2
-            echo "Dispatch it on main, wait for every wheel to pass, then rerun this workflow." >&2
-            exit 1
-          fi
-
-          echo "Verified green 'CI result' and all 'Python Wheels' platforms on $SHA."
+          echo "Verified green 'CI result' on $SHA."
 
       - name: Configure git
         if: (!inputs.dry_run) && steps.bump.outputs.level != 'none'

@@ -25,6 +25,8 @@ on:
       - ".github/actions/setup-uv/**"
       - ".github/requirements/**"
   workflow_dispatch:
+  # release.yml calls this to build every wheel before it publishes the crate.
+  workflow_call:
 
 permissions:
   contents: read
@@ -42,8 +44,8 @@ jobs:
   # wheel when bindings and manifests did not change. Pushes to main run only the
   # Linux x86_64 build to keep the shared rust-cache warm for pull requests. Pull
   # requests never build the macOS wheel, since hosted macOS runners are often
-  # unavailable; a manual dispatch builds all four. Release publishing lives in
-  # python-release.yml with no restored build cache.
+  # unavailable; a manual dispatch or a release builds all four. Release publishing
+  # lives in python-release.yml with no restored build cache.
   changes:
     name: Classify Python build scope
     runs-on: ubuntu-latest

@@ -81,6 +81,10 @@ name = "profile_circuit"
 path = "profile_circuit.rs"
 
 [[bin]]
+name = "quotient_report"
+path = "quotient_report.rs"
+
+[[bin]]
 name = "sweep_census"
 path = "sweep_census.rs"
 required-features = ["bench-internal"]

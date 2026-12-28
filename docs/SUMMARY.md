@@ -56,6 +56,7 @@
 - [Simulation Engine and Dispatch](./architecture/engine.md)
 - [Backends](./architecture/backends.md)
 - [Parameters, Binding and Gradients](./architecture/parameters.md)
+- [Pauli Quotient Propagation](./architecture/pauli-quotient.md)
 - [Compiled Samplers](./architecture/samplers.md)
 - [Noise Compilation](./architecture/noise.md)
 - [QEC Programs](./architecture/qec-programs.md)

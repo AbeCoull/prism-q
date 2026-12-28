@@ -169,7 +169,8 @@ expectation to a graph that answers any binding exactly, with gradients, often p
 statevector cap. It pays when one circuit and Hamiltonian are evaluated many times; pass
 that count as `expected_evaluations` to search harder for a small graph. `report` gives the
 width bounds, sizes and times. A circuit that spreads past a limit such as `max_terms`
-raises `PrismError` with `kind == "resource_limit"`.
+raises `PrismError` with `kind == "resource_limit"`. See
+[Pauli Quotient Propagation](../architecture/pauli-quotient.md) for where it helps.
 
 ```python
 import numpy as np

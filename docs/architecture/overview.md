@@ -53,7 +53,7 @@ workflows:
 - `src/engines/`: non-`Backend` simulation engines (`stabilizer_rank`, `clifford_register`,
   `fastnorm`, `unified_pauli` for SPP/SPD/PauliPath/MitM/PauliDagAd, `compiled`, `noise`,
   `trajectory`, `homological`, `hyper_tableau`, `cubic_phase`, `orbit`, `spectral_dm`,
-  `surrogate`, `supersite`, `adjoint_gradient`, `calibration`).
+  `surrogate`, `supersite`, `chronos`, `adjoint_gradient`, `calibration`).
 - `src/limits/`: physical memory detection and layered cap resolution (`Limits`,
   `ResolvedLimits`, `PRISM_MAX_*`).
 - `src/parity/`: sparse GF(2) parity matrix structures (`SparseParity`) and evaluation

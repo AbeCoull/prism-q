@@ -2039,6 +2039,70 @@ pub prism_q::engines::causal_comb::LoopCorrectionOptions::svd_epsilon: f64
 impl core::default::Default for prism_q::engines::causal_comb::LoopCorrectionOptions
 pub fn prism_q::engines::causal_comb::LoopCorrectionOptions::default() -> Self
 pub fn prism_q::engines::causal_comb::solve_cavity_combs(&prism_q::engines::causal_comb::CombCircuit, prism_q::engines::causal_comb::CausalCombOptions) -> prism_q::error::Result<prism_q::engines::causal_comb::CausalCombState>
+pub mod prism_q::engines::chronos
+#[non_exhaustive] pub enum prism_q::engines::chronos::ChronosRoute
+pub prism_q::engines::chronos::ChronosRoute::Auto
+pub prism_q::engines::chronos::ChronosRoute::Folded
+pub prism_q::engines::chronos::ChronosRoute::Quotient
+#[non_exhaustive] pub struct prism_q::engines::chronos::ChronosCorrelations
+pub prism_q::engines::chronos::ChronosCorrelations::imaginary_residual: f64
+pub prism_q::engines::chronos::ChronosCorrelations::zz: alloc::vec::Vec<f64>
+impl prism_q::engines::chronos::ChronosCorrelations
+pub fn prism_q::engines::chronos::ChronosCorrelations::cut_probabilities(&self) -> alloc::vec::Vec<f64>
+#[non_exhaustive] pub struct prism_q::engines::chronos::ChronosOptions
+pub prism_q::engines::chronos::ChronosOptions::group_cones: bool
+pub prism_q::engines::chronos::ChronosOptions::max_cone_vertices: usize
+pub prism_q::engines::chronos::ChronosOptions::max_message_bits: u32
+pub prism_q::engines::chronos::ChronosOptions::max_workspace_bytes: usize
+pub prism_q::engines::chronos::ChronosOptions::order_restarts: usize
+pub prism_q::engines::chronos::ChronosOptions::route: prism_q::engines::chronos::ChronosRoute
+pub prism_q::engines::chronos::ChronosOptions::seed: u64
+impl prism_q::engines::chronos::ChronosOptions
+pub fn prism_q::engines::chronos::ChronosOptions::with_group_cones(self, bool) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_max_cone_vertices(self, usize) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_max_message_bits(self, u32) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_max_workspace_bytes(self, usize) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_order_restarts(self, usize) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_route(self, prism_q::engines::chronos::ChronosRoute) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_seed(self, u64) -> Self
+impl core::default::Default for prism_q::engines::chronos::ChronosOptions
+pub fn prism_q::engines::chronos::ChronosOptions::default() -> Self
+#[non_exhaustive] pub struct prism_q::engines::chronos::ChronosReport
+pub prism_q::engines::chronos::ChronosReport::cycle_ranks: alloc::vec::Vec<usize>
+pub prism_q::engines::chronos::ChronosReport::depth: usize
+pub prism_q::engines::chronos::ChronosReport::evaluations: usize
+pub prism_q::engines::chronos::ChronosReport::extraction_time: core::time::Duration
+pub prism_q::engines::chronos::ChronosReport::folded: usize
+pub prism_q::engines::chronos::ChronosReport::grouping_time: core::time::Duration
+pub prism_q::engines::chronos::ChronosReport::largest_cone: usize
+pub prism_q::engines::chronos::ChronosReport::observables: usize
+pub prism_q::engines::chronos::ChronosReport::planning_time: core::time::Duration
+pub prism_q::engines::chronos::ChronosReport::quotient: usize
+pub prism_q::engines::chronos::ChronosReport::reused: usize
+pub prism_q::engines::chronos::ChronosReport::width: u32
+pub prism_q::engines::chronos::ChronosReport::work: u128
+pub prism_q::engines::chronos::ChronosReport::workspace_bytes: u128
+impl core::fmt::Display for prism_q::engines::chronos::ChronosReport
+pub fn prism_q::engines::chronos::ChronosReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct prism_q::engines::chronos::ChronosWorkspace
+pub struct prism_q::engines::chronos::CompiledChronos
+impl prism_q::engines::chronos::CompiledChronos
+pub fn prism_q::engines::chronos::CompiledChronos::compile(&prism_q::graphs::Graph, usize, &prism_q::engines::chronos::ChronosOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::chronos::CompiledChronos::compile_parities(&prism_q::graphs::Graph, &[alloc::vec::Vec<usize>], usize, &prism_q::engines::chronos::ChronosOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::chronos::CompiledChronos::depth(&self) -> usize
+pub fn prism_q::engines::chronos::CompiledChronos::evaluate(&self, &[f64], &[f64]) -> prism_q::error::Result<prism_q::engines::chronos::ChronosCorrelations>
+pub fn prism_q::engines::chronos::CompiledChronos::evaluate_with(&self, &[f64], &[f64], &mut prism_q::engines::chronos::ChronosWorkspace) -> prism_q::error::Result<prism_q::engines::chronos::ChronosCorrelations>
+pub fn prism_q::engines::chronos::CompiledChronos::expected_cut(&self, &[f64], &[f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::chronos::CompiledChronos::expected_cut_and_gradient(&self, &[f64], &[f64]) -> prism_q::error::Result<(f64, alloc::vec::Vec<f64>, alloc::vec::Vec<f64>)>
+pub fn prism_q::engines::chronos::CompiledChronos::group_of(&self) -> &[u32]
+pub fn prism_q::engines::chronos::CompiledChronos::recompile(&self, &prism_q::graphs::Graph) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::chronos::CompiledChronos::report(&self) -> &prism_q::engines::chronos::ChronosReport
+#[non_exhaustive] pub struct prism_q::engines::chronos::QaoaCircuit
+pub prism_q::engines::chronos::QaoaCircuit::beta: alloc::vec::Vec<f64>
+pub prism_q::engines::chronos::QaoaCircuit::gamma: alloc::vec::Vec<f64>
+pub prism_q::engines::chronos::QaoaCircuit::graph: prism_q::graphs::Graph
+impl prism_q::engines::chronos::QaoaCircuit
+pub fn prism_q::engines::chronos::QaoaCircuit::recognize(&prism_q::circuit::Circuit) -> prism_q::error::Result<Self>
 pub mod prism_q::engines::cubic_phase
 pub struct prism_q::engines::cubic_phase::CubicPhaseOptions
 pub prism_q::engines::cubic_phase::CubicPhaseOptions::max_cubic_terms: usize

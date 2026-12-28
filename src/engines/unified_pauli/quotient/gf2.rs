@@ -163,7 +163,7 @@ pub(super) fn lowest_bit(v: &[u64]) -> Option<usize> {
         .map(|w| w * 64 + v[w].trailing_zeros() as usize)
 }
 
-pub(super) fn set_bits(v: &[u64]) -> impl Iterator<Item = usize> + '_ {
+pub(crate) fn set_bits(v: &[u64]) -> impl Iterator<Item = usize> + '_ {
     v.iter().enumerate().flat_map(|(w, &word)| {
         let mut rest = word;
         std::iter::from_fn(move || {

@@ -66,6 +66,8 @@ feature set is not worth the disk.
 | `statevector/depth_sweep_12q` | 12-qubit random circuits, depth 5 to 100 |
 | `statevector/entanglement_16q_d10` | Sparse vs dense entanglement, 16 qubits |
 | `statevector/dense_unitary/k{3,4}/{20,24}` | Two layers of seeded Haar-random 3- and 4-qubit `Gate::Unitary` blocks tiling the register: the dense gather-scatter kernel |
+| `maxcut/{compile,correlations,gradient}/cubic_2000_p{3,4}` | Causal cone engine on a random cubic graph with 2000 vertices: grouping and planning, every edge correlation at one set of angles, and the mean cut with its gradient |
+| `maxcut/{spectral_starts,anneal_100_sweeps,forest_100_updates,upper_bound_d60}/cubic_2000` | The stages of the MaxCut search on the same graph, one candidate each, and the certified bound at degree 60 |
 | `product/expectation/{pauli,marginals}/{64,128,256,512}` | Product-state Pauli evaluation after 10 layers of seeded rotations: `Z` on every qubit and `XX` on every bond, and the per-qubit `Z` marginal route |
 | `product/noisy_trajectory/{64,128,256,512}` | The same circuit measured, 100 shots of 1% depolarizing trajectories on the product backend |
 | `noisy_sampling/trajectory_{amplitude,phase}_damping/hea_12q_g1e-3_1000` | 1000 shots of a measured three-layer hardware-efficient ansatz at 12 qubits, amplitude or phase damping at `gamma = 1e-3` on every gate target: one statevector trajectory per shot, with a probability read and a no-jump pass per event. `trajectory_pauli/hea_12q_p1e-3_1000` runs the same circuit under depolarizing noise, whose shots share one simulation per error pattern |

@@ -109,7 +109,9 @@ from ._prism_q import (
     circuits,
     default_limits,
     gpu_info,
+    graphs,
     noisy_marginals_analytical,
+    optimization,
     parse_braket,
     parse_qasm,
     parse_qasm_dynamic,
@@ -127,6 +129,8 @@ from ._prism_q import (
 )
 
 _sys.modules[__name__ + ".circuits"] = circuits  # ty: ignore[invalid-assignment]
+_sys.modules[__name__ + ".graphs"] = graphs  # ty: ignore[invalid-assignment]
+_sys.modules[__name__ + ".optimization"] = optimization  # ty: ignore[invalid-assignment]
 _sys.modules[__name__ + ".pulse"] = pulse  # ty: ignore[invalid-assignment]
 
 __all__ = [
@@ -232,7 +236,9 @@ __all__ = [
     "circuits",
     "default_limits",
     "gpu_info",
+    "graphs",
     "noisy_marginals_analytical",
+    "optimization",
     "parse_braket",
     "parse_qasm",
     "parse_qasm_dynamic",

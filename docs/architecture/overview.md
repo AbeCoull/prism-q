@@ -54,7 +54,8 @@ workflows:
   `fastnorm`, `unified_pauli` for SPP/SPD/PauliPath/MitM/PauliDagAd, `compiled`, `noise`,
   `trajectory`, `homological`, `hyper_tableau`, `cubic_phase`, `orbit`, `spectral_dm`,
   `surrogate`, `supersite`, `chronos`, `adjoint_gradient`, `calibration`).
-- `src/optimization/`: MaxCut search on the graphs of `src/graphs.rs`, and certified upper bounds.
+- `src/optimization/`: MaxCut search on the graphs of `src/graphs.rs`, with starting cuts from
+  the `chronos` engine or from the graph alone, and certified upper bounds.
 - `src/limits/`: physical memory detection and layered cap resolution (`Limits`,
   `ResolvedLimits`, `PRISM_MAX_*`).
 - `src/parity/`: sparse GF(2) parity matrix structures (`SparseParity`) and evaluation
@@ -69,4 +70,5 @@ The pages in this section follow that flow: the [parser and circuit IR](./ir.md)
 [compiled samplers](./samplers.md), [noise compilation](./noise.md), the
 [QEC programs](./qec-programs.md) and their
 [decoders](./qec-decoding.md), [threading, SIMD and memory layout](./threading-simd.md),
-and the [error model and public API surface](./api-surface.md).
+[causal cones and MaxCut](./maxcut.md), and the
+[error model and public API surface](./api-surface.md).

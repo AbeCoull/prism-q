@@ -16,6 +16,7 @@ mod dispatch_qasm;
 mod dynamic;
 mod factored;
 mod fermionic_gaussian;
+mod maxcut;
 mod mps_mpo;
 mod sampling_noise;
 mod session_primitives;
@@ -51,6 +52,7 @@ criterion_group! {
         factored::register,
         fermionic_gaussian::register,
         amplitude::register,
+        maxcut::register,
         clifford_t::register,
         sampling_noise::register,
         density_matrix::register,

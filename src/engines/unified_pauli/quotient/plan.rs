@@ -8,13 +8,14 @@ use crate::backend::camps::prefix::SignedPauli;
 
 /// `log2` of the bound on total strings under which no other order is looked for.
 const TRIVIAL_LOG_TOTAL: f64 = 9.0;
-/// Expected evaluations from which a beam search is tried.
-const THOROUGH_EVALUATIONS: usize = 16;
+/// Expected evaluations from which a beam search and several full compiles are tried.
+pub(super) const THOROUGH_EVALUATIONS: usize = 16;
 
 /// One order to propagate an observable in.
 pub(super) struct Candidate {
     pub(super) problem: Flagged,
     pub(super) peak_width: u32,
+    pub(super) reordered: bool,
 }
 
 /// Orders of one observable's rotations, most promising first.
@@ -25,10 +26,14 @@ pub(super) struct Plan {
 
 /// Plan `observable`, or `None` when its expectation is zero at every angle because the
 /// rotations cannot undo its flips.
+///
+/// Before `Auto` looks for another order for a few evaluations, `settles` may finish the
+/// original one, which ends the planning there.
 pub(super) fn plan(
     frame: &Frame,
     observable: &SignedPauli,
     options: &PauliQuotientOptions,
+    settles: impl FnOnce(&Candidate, usize) -> bool,
 ) -> Option<Plan> {
     let cone = frame.cone(observable);
     let problem = Flagged::new(frame, observable, &cone)?;
@@ -36,13 +41,22 @@ pub(super) fn plan(
     let original = Candidate {
         problem,
         peak_width: cost.peak,
+        reordered: false,
     };
     let mut plan = Plan {
         candidates: Vec::new(),
         original_width: cost.peak,
     };
-    let trivial = options.ordering == QuotientOrdering::Auto && cost.log_total <= TRIVIAL_LOG_TOTAL;
-    if options.ordering == QuotientOrdering::Original || trivial {
+    let done = match options.ordering {
+        QuotientOrdering::Original => true,
+        QuotientOrdering::Auto => {
+            cost.log_total <= TRIVIAL_LOG_TOTAL
+                || (options.expected_evaluations < THOROUGH_EVALUATIONS
+                    && settles(&original, cone.len()))
+        }
+        _ => false,
+    };
+    if done {
         plan.candidates.push(original);
         return Some(plan);
     }
@@ -92,6 +106,7 @@ pub(super) fn plan(
         ranked.push((cost, original));
     }
     for order in orders {
+        let reordered = !is_original(&order);
         let order: Vec<usize> = order.iter().map(|&g| cone[g as usize]).collect();
         let problem = Flagged::new(frame, observable, &order)
             .expect("the span of the masks does not depend on their order");
@@ -107,6 +122,7 @@ pub(super) fn plan(
                 Candidate {
                     problem,
                     peak_width: cost.peak,
+                    reordered,
                 },
             ),
         );

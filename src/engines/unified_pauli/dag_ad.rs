@@ -27,11 +27,15 @@ use crate::pauli::PauliTerm;
 mod arena;
 mod compiled;
 mod eval;
+mod flagged;
 
 use arena::compact_arena;
 use compiled::CompileBudget;
 pub(crate) use compiled::CompiledPauliGradient;
-use eval::DagScratch;
+#[cfg(feature = "parallel")]
+pub(super) use eval::splits_evaluations;
+pub(super) use eval::{DagScratch, LANES, Lanes, TrigTable, ValueProgram};
+pub(super) use flagged::{ArenaLimits, Built, compile_flagged};
 
 const CONST_SLOT: u32 = 0;
 const MAX_INLINE_FANIN: usize = 8;
@@ -156,7 +160,6 @@ enum DagStep {
 pub struct PauliDagAd {
     num_params: usize,
     num_slots: usize,
-    num_rot_steps: usize,
     const_offset: f64,
     readout: Vec<(u32, f64)>,
     steps: Vec<DagStep>,

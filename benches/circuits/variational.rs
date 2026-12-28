@@ -7,6 +7,9 @@ use prism_q::backend::Backend;
 use prism_q::backend::density_matrix::DensityMatrixBackend;
 use prism_q::circuit::Circuit;
 use prism_q::circuit::fusion::fuse_circuit;
+use prism_q::engines::unified_pauli::quotient::{
+    CompiledPauliQuotient, PauliQuotientOptions, PauliQuotientWorkspace, run_pauli_quotient,
+};
 use prism_q::gates::Gate;
 use prism_q::sim::gradient::{run_expectation_gradient, run_expectation_gradient_shift};
 use prism_q::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
@@ -419,6 +422,79 @@ fn bench_gradient_shift_steps(c: &mut Criterion) {
                 }
                 black_box(values)
             });
+        });
+    }
+
+    group.finish();
+}
+
+/// `RXX` on neighbours, `RZ` and `RX` in rounds, read through the global Z parity. Layer
+/// order needs `2n` bits of width and a reordered one 8 at three rounds.
+fn chain_parity(n: usize, rounds: usize) -> (Circuit, PauliObservable) {
+    let mut circuit = Circuit::new(n, 0);
+    for round in 0..rounds {
+        let shift = 0.1 * round as f64;
+        for q in 0..n - 1 {
+            circuit.add_pauli_rotation(0.4 + shift, &[PauliTerm::x(q), PauliTerm::x(q + 1)]);
+        }
+        for q in 0..n {
+            circuit.add_gate(Gate::Rz(0.3 + shift + 0.01 * q as f64), &[q]);
+        }
+        for q in 0..n {
+            circuit.add_gate(Gate::Rx(0.7 - shift), &[q]);
+        }
+    }
+    let parity = PauliObservable::from_terms([(1.0, (0..n).map(PauliTerm::z).collect())]);
+    (circuit, parity.unwrap())
+}
+
+/// The Pauli quotient engine by phase: numeric run, compile, replay. `complete` is dense
+/// in commuting two-qubit gates and `hea_l4` in Clifford entanglers.
+fn bench_pauli_quotient(c: &mut Criterion) {
+    let mut group = c.benchmark_group("gradient/quotient");
+    configure_group(&mut group);
+
+    let mut cases = Vec::new();
+    for n in [12, 128] {
+        let (circuit, ham) = chain_parity(n, 3);
+        cases.push((format!("chain_parity_{n}q"), circuit, ham));
+    }
+    let (circuit, ham) = qaoa_3reg(40, 2);
+    cases.push(("qaoa_3reg_40q_p2".to_string(), circuit, ham));
+    cases.push((
+        "hea_l4_12q".to_string(),
+        circuits::hardware_efficient_ansatz(12, 4, SEED),
+        ising_hamiltonian(12),
+    ));
+    let options = PauliQuotientOptions::default();
+    for (name, circuit, ham) in cases {
+        let params = Parameters::all_rotations(&circuit);
+        let values = params.values(&circuit).unwrap();
+        group.bench_function(format!("numeric/{name}"), |b| {
+            b.iter(|| black_box(run_pauli_quotient(&circuit, &ham, &options).unwrap()));
+        });
+        group.bench_function(format!("compile/{name}"), |b| {
+            b.iter(|| {
+                black_box(
+                    CompiledPauliQuotient::compile(&circuit, &ham, &params, &options).unwrap(),
+                )
+            });
+        });
+        let compiled = CompiledPauliQuotient::compile(&circuit, &ham, &params, &options).unwrap();
+        let mut workspace = PauliQuotientWorkspace::default();
+        group.bench_function(format!("value/{name}"), |b| {
+            b.iter(|| black_box(compiled.eval_with(&values, &mut workspace).unwrap()));
+        });
+        let mut gradient = vec![0.0; values.len()];
+        group.bench_function(format!("grad/{name}"), |b| {
+            b.iter(|| {
+                let value = compiled.eval_and_grad_into(&values, &mut gradient, &mut workspace);
+                black_box(value.unwrap())
+            });
+        });
+        let batch = vec![values.clone(); 256];
+        group.bench_function(format!("value_x256/{name}"), |b| {
+            b.iter(|| black_box(compiled.eval_many(&batch).unwrap()));
         });
     }
 
@@ -1332,6 +1408,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_gradient_shift_small(c);
     bench_gradient_shift_wide(c);
     bench_gradient_shift_steps(c);
+    bench_pauli_quotient(c);
     bench_gradient_jw(c);
     bench_batch_sweep(c);
     bench_prepared_energy(c);

@@ -8,7 +8,7 @@
 //! state once it flips a coordinate at or past `k`, and two strings act alike exactly when
 //! they agree below `k`, so passing from `F_t` to the next span tests and clears one bit.
 
-use super::frame::{Frame, WordVec};
+use super::frame::{Angle, Frame, WordVec};
 use super::gf2::{Echelon, dot, overlap};
 use crate::backend::camps::prefix::SignedPauli;
 use crate::circuit::smallvec;
@@ -16,30 +16,30 @@ use crate::engines::compiled::{flip_bit, get_bit};
 
 /// One rotation of a [`Flagged`] problem.
 #[derive(Clone, Debug)]
-pub(super) struct FlagStep {
-    pub(super) x: WordVec,
-    pub(super) z: WordVec,
+pub(in crate::engines::unified_pauli) struct FlagStep {
+    pub(in crate::engines::unified_pauli) x: WordVec,
+    pub(in crate::engines::unified_pauli) z: WordVec,
     /// Y count of the generator modulo 4, plus 2 when its sign is negative. The rotation
     /// kernels add it to an exponent of `i`, where 2 is that sign.
-    pub(super) phase: u32,
-    pub(super) angle: f64,
+    pub(in crate::engines::unified_pauli) phase: u32,
+    pub(in crate::engines::unified_pauli) angle: Angle,
     /// Coordinate no later step flips. Its generator then flips that coordinate alone.
-    pub(super) closes: Option<usize>,
+    pub(in crate::engines::unified_pauli) closes: Option<usize>,
 }
 
 /// An observable and the rotations acting on it, last gate first.
 #[derive(Clone, Debug)]
-pub(super) struct Flagged {
+pub(in crate::engines::unified_pauli) struct Flagged {
     /// Coordinates in use, the rank of the X masks.
-    pub(super) rank: usize,
-    pub(super) x: WordVec,
-    pub(super) z: WordVec,
-    pub(super) negate: bool,
-    pub(super) steps: Vec<FlagStep>,
+    pub(in crate::engines::unified_pauli) rank: usize,
+    pub(in crate::engines::unified_pauli) x: WordVec,
+    pub(in crate::engines::unified_pauli) z: WordVec,
+    pub(in crate::engines::unified_pauli) negate: bool,
+    pub(in crate::engines::unified_pauli) steps: Vec<FlagStep>,
     /// Steps to run before [`real_mask`](Self::real_mask) applies, `None` when it never does.
-    pub(super) real_after: Option<usize>,
+    pub(in crate::engines::unified_pauli) real_after: Option<usize>,
     /// `mu` of the antiunitary `Z^mu K` that commutes with every step from `real_after` on.
-    pub(super) real_mask: WordVec,
+    pub(in crate::engines::unified_pauli) real_mask: WordVec,
 }
 
 /// Coordinates of X masks over a basis grown one independent mask at a time.
@@ -143,7 +143,7 @@ impl Flagged {
                 phase: (overlap(&x, &z) + turns) & 3,
                 x,
                 z,
-                angle: rotation.angle,
+                angle: rotation.angle.clone(),
                 closes,
             });
         }
@@ -222,13 +222,13 @@ impl Flagged {
     /// Whether the string `(x, z)` has zero expectation because the antiunitary of
     /// [`real_mask`](Self::real_mask) negates it while fixing the state.
     #[inline(always)]
-    pub(super) fn is_odd(&self, x: &[u64], z: &[u64]) -> bool {
+    pub(in crate::engines::unified_pauli) fn is_odd(&self, x: &[u64], z: &[u64]) -> bool {
         dot(&self.real_mask, x) ^ dot(x, z)
     }
 }
 
 /// Whether `x` flips `bit`.
 #[inline(always)]
-pub(super) fn flips(x: &[u64], bit: usize) -> bool {
+pub(in crate::engines::unified_pauli) fn flips(x: &[u64], bit: usize) -> bool {
     get_bit(x, bit)
 }

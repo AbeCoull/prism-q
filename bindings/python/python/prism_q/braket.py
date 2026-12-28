@@ -301,7 +301,7 @@ class PrismQSimulator(StateVectorSimulator):
             if noise is not None:
                 sim = sim.noise(noise)
             bits = np.asarray(sim.shots(shots).shots, dtype=np.uint8)
-            measurements = bits[:, slot_indices].astype(str).tolist()
+            measurements = bits[:, slot_indices].tolist()
 
         return GateModelTaskResult.construct(
             taskMetadata=TaskMetadata(

@@ -350,6 +350,7 @@ exclude = [
 "Parameters::with_names" = "Parameters.with_names"
 "PreparedCircuit::bind" = "PreparedCircuit.bind"
 "PreparedCircuit::bind_fused" = { rust_only = "returns the fused circuit the engine replays" }
+"PreparedCircuit::compile_pauli_quotient" = { rust_only = "the compiled graph has no Python class yet" }
 "PreparedCircuit::compile_surrogate" = "PreparedCircuit.compile_surrogate"
 "PreparedCircuit::expectation_gradient" = "PreparedCircuit.expectation_gradient"
 "PreparedCircuit::expectation_gradient_many" = "PreparedCircuit.expectation_gradient_many"

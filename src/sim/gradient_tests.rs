@@ -1,4 +1,5 @@
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use num_complex::Complex64;
 
@@ -1098,6 +1099,43 @@ fn a_shift_too_wide_for_the_plain_dag_compiles_to_the_quotient() {
             .unwrap();
         assert_gradients_close("held", &got, &want);
     }
+}
+
+#[test]
+fn a_prepared_quotient_is_held_until_the_request_changes() {
+    use crate::engines::unified_pauli::quotient::PauliQuotientOptions;
+    let (circuit, parity) = lattice_parity(2, 5);
+    let params = Parameters::all_rotations(&circuit);
+    let values = params.values(&circuit).unwrap();
+    let mut prepared = PreparedCircuit::new(circuit.clone(), params).unwrap();
+    let auto = PauliQuotientOptions::default();
+    let first = prepared.compile_pauli_quotient(&parity, &auto).unwrap();
+    let again = prepared.compile_pauli_quotient(&parity, &auto).unwrap();
+    assert!(Arc::ptr_eq(&first, &again));
+    let want = prepared.expectation_gradient(&values, &parity, 42).unwrap();
+    let (value, gradient) = first.eval_and_grad(&values).unwrap();
+    assert_gradients_close("prepared", &ExpectationGradient { value, gradient }, &want);
+
+    let weighted = PauliObservable::from_terms([(2.0, parity.terms()[0].1.clone())]).unwrap();
+    let double = prepared.compile_pauli_quotient(&weighted, &auto).unwrap();
+    assert!(!Arc::ptr_eq(&first, &double));
+    assert!((double.eval(&values).unwrap() - 2.0 * value).abs() < 1e-12);
+
+    let tight = auto.clone().with_max_terms(4);
+    let refused = prepared
+        .compile_pauli_quotient(&parity, &tight)
+        .unwrap_err();
+    assert!(matches!(refused, PrismError::ResourceLimit(_)));
+    let held = prepared
+        .compile_pauli_quotient(&parity, &tight)
+        .unwrap_err();
+    assert_eq!(refused, held);
+    assert!(prepared.compile_pauli_quotient(&parity, &auto).is_ok());
+
+    let noise = NoiseModel::uniform_depolarizing(&circuit, 0.01);
+    let mut noisy = prepared.noise(noise).unwrap();
+    let refused = noisy.compile_pauli_quotient(&parity, &auto).unwrap_err();
+    assert!(matches!(refused, PrismError::IncompatibleBackend { .. }));
 }
 
 #[test]

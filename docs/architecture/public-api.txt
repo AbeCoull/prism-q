@@ -6635,6 +6635,7 @@ pub struct prism_q::PreparedCircuit
 impl prism_q::PreparedCircuit
 pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
+pub fn prism_q::PreparedCircuit::compile_pauli_quotient(&mut self, &prism_q::PauliObservable, &prism_q::engines::unified_pauli::quotient::PauliQuotientOptions) -> prism_q::error::Result<alloc::sync::Arc<prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient>>
 pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::engines::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::engines::surrogate::TrigonometricSurrogate>
 pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>

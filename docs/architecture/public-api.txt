@@ -1864,6 +1864,7 @@ pub fn prism_q::circuits::independent_random_blocks(usize, usize, usize, u64) ->
 pub fn prism_q::circuits::jordan_wigner_hamiltonian(usize, usize, u64) -> alloc::vec::Vec<(f64, alloc::vec::Vec<prism_q::PauliTerm>)>
 pub fn prism_q::circuits::local_clifford_blocks(usize, usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::matched_brickwork_circuit(usize, usize, u64) -> prism_q::circuit::Circuit
+pub fn prism_q::circuits::maxcut_qaoa_circuit(&prism_q::graphs::Graph, &[f64], &[f64]) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::measure_split_circuit(usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::partially_independent_circuit(usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::phase_estimation_circuit(usize) -> prism_q::circuit::Circuit
@@ -2911,6 +2912,21 @@ pub fn prism_q::gpu::is_available() -> bool
 pub fn prism_q::gpu::min_qubits() -> usize
 pub fn prism_q::gpu::nvrtc_available() -> bool
 pub fn prism_q::gpu::stabilizer_min_qubits() -> usize
+pub mod prism_q::graphs
+pub struct prism_q::graphs::Graph
+impl prism_q::graphs::Graph
+pub fn prism_q::graphs::Graph::degree(&self, usize) -> usize
+pub fn prism_q::graphs::Graph::edges(&self) -> &[(u32, u32)]
+pub fn prism_q::graphs::Graph::from_csv(&str, core::option::Option<usize>) -> prism_q::error::Result<Self>
+pub fn prism_q::graphs::Graph::incident_edges(&self, usize) -> &[u32]
+pub fn prism_q::graphs::Graph::max_degree(&self) -> usize
+pub fn prism_q::graphs::Graph::neighbors(&self, usize) -> &[u32]
+pub fn prism_q::graphs::Graph::new(usize, impl core::iter::traits::collect::IntoIterator<Item = (usize, usize)>) -> prism_q::error::Result<Self>
+pub fn prism_q::graphs::Graph::num_edges(&self) -> usize
+pub fn prism_q::graphs::Graph::num_vertices(&self) -> usize
+pub fn prism_q::graphs::Graph::random_regular(usize, usize, u64) -> prism_q::error::Result<Self>
+pub fn prism_q::graphs::Graph::weights(&self) -> core::option::Option<&[f64]>
+pub fn prism_q::graphs::Graph::with_weights(self, alloc::vec::Vec<f64>) -> prism_q::error::Result<Self>
 pub mod prism_q::qec
 pub mod prism_q::qec::coherent_bmps
 pub enum prism_q::qec::coherent_bmps::CoherentSurfaceNoise

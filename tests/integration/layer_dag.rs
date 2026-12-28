@@ -15,6 +15,7 @@ const LAYERS: &[(&str, usize)] = &[
     ("rng", 0),
     ("error", 1),
     ("platform", 1),
+    ("graphs", 2),
     ("limits", 2),
     ("linalg", 2),
     ("observable", 2),

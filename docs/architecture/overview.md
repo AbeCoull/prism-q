@@ -47,13 +47,14 @@ flowchart TD
     QS --> CS
 ```
 
-Beside `src/sim/` and `src/backend/`, four top-level module trees support specialized
+Beside `src/sim/` and `src/backend/`, five top-level module trees support specialized
 workflows:
 
 - `src/engines/`: non-`Backend` simulation engines (`stabilizer_rank`, `clifford_register`,
   `fastnorm`, `unified_pauli` for SPP/SPD/PauliPath/MitM/PauliDagAd, `compiled`, `noise`,
   `trajectory`, `homological`, `hyper_tableau`, `cubic_phase`, `orbit`, `spectral_dm`,
   `surrogate`, `supersite`, `chronos`, `adjoint_gradient`, `calibration`).
+- `src/optimization/`: MaxCut search on the graphs of `src/graphs.rs`, and certified upper bounds.
 - `src/limits/`: physical memory detection and layered cap resolution (`Limits`,
   `ResolvedLimits`, `PRISM_MAX_*`).
 - `src/parity/`: sparse GF(2) parity matrix structures (`SparseParity`) and evaluation

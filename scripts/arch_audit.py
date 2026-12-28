@@ -34,6 +34,7 @@ MOD_LINE_BUDGET = 600
 # Strict internal module layer order (lower layers must never import higher layers).
 LAYER_RANK: dict[str, int] = {
     "error": 0,
+    "graphs": 0,
     "limits": 0,
     "metadata": 0,
     "pauli": 0,

@@ -97,6 +97,7 @@ exclude = [
 "circuits::independent_random_blocks" = "circuits.independent_random_blocks"
 "circuits::jordan_wigner_hamiltonian" = { rust_only = "benchmark Hamiltonian" }
 "circuits::local_clifford_blocks" = "circuits.local_clifford_blocks"
+"circuits::maxcut_qaoa_circuit" = { rust_only = "takes a Graph, which Python does not have" }
 "circuits::matched_brickwork_circuit" = { rust_only = "benchmark workload" }
 "circuits::measure_split_circuit" = { rust_only = "benchmark workload" }
 "circuits::partially_independent_circuit" = { rust_only = "benchmark workload" }

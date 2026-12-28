@@ -66,6 +66,7 @@ pub mod error;
 pub mod gates;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+pub mod graphs;
 mod hash;
 mod limits;
 mod linalg;

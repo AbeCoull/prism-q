@@ -350,18 +350,18 @@ fn thread_count_does_not_decide_what_a_memory_limit_refuses() {
             let value = compiled.expected_cut(&beta, &gamma)?;
             let gradient = compiled.expected_cut_and_gradient(&beta, &gamma);
             let report = compiled.report();
-            Ok::<_, PrismError>((report.folded, value, gradient.ok()))
+            Ok::<_, PrismError>((report.folded, report.parity, value, gradient.ok()))
         })
     };
     let options = ChronosOptions::default().with_order_restarts(2);
     let compiled = CompiledChronos::compile(&graph, 3, &options).unwrap();
     let (value, gradient) = (compiled.memory.value, compiled.memory.gradient);
     let entries = 64 * (2 * 3 + 2 + 2 * 3);
-    let limits = [value.largest, gradient.largest + entries];
-    for (limit, gradients) in limits.into_iter().zip([false, true]) {
+    let limits = [value.largest, gradient.largest + entries, 400_000];
+    for (limit, gradients) in limits.into_iter().zip([false, true, false]) {
         let options = options.clone().with_max_workspace_bytes(limit as usize);
         let one = run(1, &options).unwrap();
-        assert_eq!(one.2.is_some(), gradients);
+        assert_eq!(one.3.is_some(), gradients);
         for threads in [2, 5, 16] {
             assert_eq!(run(threads, &options).unwrap(), one, "{threads} threads");
         }

@@ -16,6 +16,7 @@ mod fold;
 mod grouping;
 mod options;
 mod order;
+mod parity;
 mod plan;
 mod quotient;
 mod recognize;
@@ -277,6 +278,12 @@ impl CompiledChronos {
                     report.width = report.width.max(plan.width);
                     report.work += plan.work;
                 }
+                Some(ConePlan::Parity(plan)) => {
+                    let stats = plan.report();
+                    report.parity += 1;
+                    report.width = report.width.max(stats.message_bits as u32);
+                    report.work += stats.work;
+                }
                 Some(ConePlan::Quotient(_)) => report.quotient += 1,
                 None => {}
             }
@@ -366,6 +373,10 @@ impl CompiledChronos {
                     let z = plan.eval(tables, &mut ws.fold, threaded);
                     Ok((z.re, z.im.abs()))
                 }
+                Some(ConePlan::Parity(plan)) => {
+                    let zz = plan.eval(beta, gamma, &self.weights, &mut ws.parity);
+                    Ok((zz, ws.parity.residual().abs()))
+                }
                 Some(ConePlan::Quotient(plan)) => Ok((plan.eval(&[gamma, beta].concat())?, 0.0)),
             }
         };
@@ -411,8 +422,8 @@ impl CompiledChronos {
     /// [`expected_cut`](Self::expected_cut) and its derivatives by `beta` and by `gamma`.
     ///
     /// # Errors
-    /// Those of [`expected_cut`](Self::expected_cut), and a gradient tape past
-    /// `max_workspace_bytes`.
+    /// Those of [`expected_cut`](Self::expected_cut), and
+    /// [`PrismError::IncompatibleBackend`] when a cone was compiled for the parity route.
     pub fn expected_cut_and_gradient(
         &self,
         beta: &[f64],
@@ -420,6 +431,14 @@ impl CompiledChronos {
     ) -> Result<(f64, Vec<f64>, Vec<f64>)> {
         self.require_edges()?;
         self.check_angles(beta, gamma)?;
+        let parity = |g: &Group| matches!(g.plan.as_deref(), Some(ConePlan::Parity(_)));
+        if self.groups.iter().any(parity) {
+            return Err(PrismError::IncompatibleBackend {
+                backend: "Chronos".into(),
+                reason: "the parity route, which took a cone too large to fold, has no gradient"
+                    .into(),
+            });
+        }
         let mut workspace = ChronosWorkspace::default();
         workspace.tables.fill(beta, gamma, &self.weights);
         let tables = &workspace.tables;
@@ -439,7 +458,7 @@ impl CompiledChronos {
         let run = |group: &Group, ws: &mut ConeWorkspace, _| -> Result<(f64, Vec<f64>)> {
             let mut grad = vec![0.0; 2 * depth];
             let value = match group.plan.as_deref() {
-                None => 0.0,
+                None | Some(ConePlan::Parity(_)) => 0.0,
                 Some(ConePlan::Folded(plan)) => {
                     let (by_beta, by_gamma) = grad.split_at_mut(depth);
                     let ws = &mut ws.fold;

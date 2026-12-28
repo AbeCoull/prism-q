@@ -3,6 +3,7 @@
 use super::SPLIT_BITS;
 use super::fold::{FoldSizes, FoldWorkspace, GateTables};
 use super::grouping::Group;
+use super::parity::ParityWorkspace;
 use super::plan::{ConePlan, threads};
 use crate::error::Result;
 
@@ -19,6 +20,7 @@ pub struct ChronosWorkspace {
 #[derive(Default)]
 pub(super) struct ConeWorkspace {
     pub(super) fold: FoldWorkspace,
+    pub(super) parity: ParityWorkspace,
 }
 
 impl ChronosWorkspace {
@@ -62,7 +64,7 @@ impl Memory {
     pub(super) fn of(groups: &[Group]) -> Self {
         let mut memory = Self::default();
         let mut folded = FoldSizes::default();
-        let mut quotient = [0; 2];
+        let (mut parity, mut quotient) = (0, [0; 2]);
         let mut largest = [0; 2];
         for group in groups {
             let bytes = match group.plan.as_deref() {
@@ -72,6 +74,11 @@ impl Memory {
                         folded.absorb(&plan.sizes);
                     }
                     [plan.sizes.value_bytes(), plan.sizes.gradient_bytes()]
+                }
+                Some(ConePlan::Parity(plan)) => {
+                    let bytes = plan.report().bytes as u128;
+                    parity = parity.max(bytes);
+                    [bytes, 0]
                 }
                 Some(ConePlan::Quotient(plan)) => {
                     let report = plan.report();
@@ -86,9 +93,10 @@ impl Memory {
             };
             largest = [0, 1].map(|i| bytes[i].max(largest[i]));
         }
+        // Parity buffers come in two kinds that can peak on different cones.
         memory.value = Demand {
             largest: largest[0],
-            retained: folded.value_bytes() + quotient[0],
+            retained: folded.value_bytes() + 2 * parity + quotient[0],
         };
         memory.gradient = Demand {
             largest: largest[1],

@@ -2043,6 +2043,7 @@ pub mod prism_q::engines::chronos
 #[non_exhaustive] pub enum prism_q::engines::chronos::ChronosRoute
 pub prism_q::engines::chronos::ChronosRoute::Auto
 pub prism_q::engines::chronos::ChronosRoute::Folded
+pub prism_q::engines::chronos::ChronosRoute::Parity
 pub prism_q::engines::chronos::ChronosRoute::Quotient
 #[non_exhaustive] pub struct prism_q::engines::chronos::ChronosCorrelations
 pub prism_q::engines::chronos::ChronosCorrelations::imaginary_residual: f64
@@ -2076,6 +2077,7 @@ pub prism_q::engines::chronos::ChronosReport::folded: usize
 pub prism_q::engines::chronos::ChronosReport::grouping_time: core::time::Duration
 pub prism_q::engines::chronos::ChronosReport::largest_cone: usize
 pub prism_q::engines::chronos::ChronosReport::observables: usize
+pub prism_q::engines::chronos::ChronosReport::parity: usize
 pub prism_q::engines::chronos::ChronosReport::planning_time: core::time::Duration
 pub prism_q::engines::chronos::ChronosReport::quotient: usize
 pub prism_q::engines::chronos::ChronosReport::reused: usize

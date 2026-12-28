@@ -7,6 +7,7 @@ use super::cone::Cone;
 use super::fold::FoldPlan;
 use super::grouping::Group;
 use super::options::{ChronosOptions, ChronosRoute};
+use super::parity::{ParityLimits, ParityPlan, ParityRefusal};
 use super::{over_limit, quotient};
 use crate::engines::unified_pauli::quotient::CompiledPauliQuotient;
 use crate::error::{PrismError, ResourceKind, Result};
@@ -15,12 +16,31 @@ use crate::limits::{ResolvedLimits, checked_pow2};
 #[derive(Debug)]
 pub(super) enum ConePlan {
     Folded(FoldPlan),
+    Parity(Box<ParityPlan>),
     Quotient(Box<CompiledPauliQuotient>),
 }
 
 /// `2^bits`, saturating.
 pub(super) fn pow2(bits: usize) -> u128 {
     checked_pow2(bits).map_or(u128::MAX, |entries| entries as u128)
+}
+
+fn refused(refusal: ParityRefusal) -> PrismError {
+    let mut operation = "the parity contraction of a causal cone";
+    let (resource, required, limit) = match refusal {
+        ParityRefusal::ProductBits { required, limit } => {
+            (ResourceKind::Elements, pow2(required), pow2(limit))
+        }
+        ParityRefusal::SearchBytes { required, limit }
+        | ParityRefusal::WorkspaceBytes { required, limit } => {
+            (ResourceKind::HostBytes, required as u128, limit as u128)
+        }
+        ParityRefusal::Work { required, limit } => {
+            operation = "all joins of the parity contraction of a causal cone";
+            (ResourceKind::Elements, required, limit)
+        }
+    };
+    over_limit(operation.into(), resource, required, limit)
 }
 
 pub(super) struct Planner<'a> {
@@ -82,8 +102,19 @@ impl<'a> Planner<'a> {
 
     fn plan(&self, cone: &Cone, shares: usize) -> Result<ConePlan> {
         match self.options.route {
-            ChronosRoute::Auto | ChronosRoute::Folded => self.folded(cone).map(ConePlan::Folded),
+            ChronosRoute::Folded => self.folded(cone).map(ConePlan::Folded),
+            ChronosRoute::Parity => self.parity(cone, shares),
             ChronosRoute::Quotient => self.quotient(cone, shares),
+            ChronosRoute::Auto => match self.folded(cone) {
+                Ok(plan) => Ok(ConePlan::Folded(plan)),
+                Err(refused) => self.parity(cone, shares).map_err(|parity| {
+                    if shares > 1 && self.fits_alone(&parity) {
+                        parity
+                    } else {
+                        refused
+                    }
+                }),
+            },
         }
     }
 
@@ -110,6 +141,26 @@ impl<'a> Planner<'a> {
             return Err(refuse(ResourceKind::HostBytes, bytes, limit));
         }
         Ok(plan)
+    }
+
+    fn parity(&self, cone: &Cone, shares: usize) -> Result<ConePlan> {
+        if cone.roots != 2 {
+            return Err(PrismError::IncompatibleBackend {
+                backend: "Chronos".into(),
+                reason: "the parity route measures pairs of vertices".into(),
+            });
+        }
+        let limits = ParityLimits {
+            max_product_bits: self.max_bits as usize,
+            max_bytes: self.options.max_workspace_bytes / shares,
+            restarts: self.options.order_restarts,
+            ..ParityLimits::default()
+        };
+        let depth = cone.depth as usize;
+        let n = cone.num_vertices();
+        let plan = ParityPlan::compile(n, &cone.edges, (0, 1), &cone.dist, depth, &limits)
+            .map_err(refused)?;
+        Ok(ConePlan::Parity(Box::new(plan)))
     }
 
     /// Half the memory is for the compiled graphs, which stay, and half for buffers.

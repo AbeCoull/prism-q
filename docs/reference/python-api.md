@@ -33,6 +33,7 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 | `circuits::independent_bell_pairs` | `circuits.independent_bell_pairs` |
 | `circuits::independent_random_blocks` | `circuits.independent_random_blocks` |
 | `circuits::local_clifford_blocks` | `circuits.local_clifford_blocks` |
+| `circuits::maxcut_qaoa_circuit` | `circuits.maxcut_qaoa` |
 | `circuits::phase_estimation_circuit` | `circuits.phase_estimation` |
 | `circuits::qaoa_circuit` | `circuits.qaoa` |
 | `circuits::qft_circuit` | `circuits.qft` |
@@ -51,6 +52,8 @@ renamed classes are on [Errors, Typing and Names](../guides/python-names.md#name
 | `gpu::cublas_available` | `GpuContext.cublas_available` |
 | `gpu::cusolver_available` | `GpuContext.cusolver_available` |
 | `gpu::is_available` | `GpuContext.is_available` |
+| `optimization::cubic_cut_bound` | `optimization.MaxCut.solve_classical` |
+| `optimization::verify_cut` | `optimization.verify_cut` |
 | `parse_qec_program` | `QecProgram.from_text` |
 | `parse_stim_circuit` | `QecProgram.from_stim` |
 | `run_noisy_expectation_gradient` | `run_noisy_expectation_gradient` |

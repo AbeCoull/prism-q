@@ -1,6 +1,7 @@
 """Type stubs for the compiled ``prism_q._prism_q`` extension module."""
 
 from collections.abc import Callable, Iterator, Mapping, Sequence
+from os import PathLike
 from typing import Any, ClassVar, Literal, Optional, Self, TypeAlias, TypeVar, final, overload
 
 import numpy as np
@@ -2125,6 +2126,10 @@ class circuits:
     @staticmethod
     def qaoa(n: int, layers: int, seed: int = 42) -> Circuit: ...
     @staticmethod
+    def maxcut_qaoa(
+        graph: "graphs.Graph", beta: _FloatVector, gamma: _FloatVector
+    ) -> Circuit: ...
+    @staticmethod
     def single_qubit_rotation(n: int, depth: int, seed: int = 42) -> Circuit: ...
     @staticmethod
     def clifford_t(n: int, depth: int, t_fraction: float = 0.1, seed: int = 42) -> Circuit: ...
@@ -2145,6 +2150,111 @@ class circuits:
         num_blocks: int, block_size: int, depth: int, seed: int = 42
     ) -> Circuit: ...
 
+
+class graphs:
+    @final
+    class Graph:
+        def __new__(
+            cls,
+            num_vertices: int,
+            edges: Sequence[tuple[int, int]] | npt.NDArray[np.integer[Any]],
+            weights: _FloatVector | None = None,
+        ) -> Self: ...
+        @property
+        def num_vertices(self) -> int: ...
+        @property
+        def num_edges(self) -> int: ...
+        @property
+        def edges(self) -> npt.NDArray[np.uint64]: ...
+        @property
+        def weights(self) -> list[float] | None: ...
+        def neighbors(self, vertex: int) -> list[int]: ...
+
+    @staticmethod
+    def from_csv(
+        path: str | PathLike[str], num_vertices: int | None = None
+    ) -> "graphs.Graph": ...
+    @staticmethod
+    def random_regular(num_vertices: int, degree: int, seed: int = 42) -> "graphs.Graph": ...
+
+class optimization:
+    @final
+    class MaxCut:
+        def __new__(cls, graph: "graphs.Graph") -> Self: ...
+        @property
+        def graph(self) -> "graphs.Graph": ...
+        def compile(
+            self,
+            engine: Literal["chronos"] = "chronos",
+            qaoa_depth: int = 1,
+            *,
+            route: Literal["auto", "folded", "parity", "quotient"] = "auto",
+            group_cones: bool = True,
+            order_restarts: int | None = None,
+            max_message_bits: int | None = None,
+        ) -> "optimization.MaxCutSolver": ...
+        def solve_classical(
+            self,
+            start: Literal["spectral", "random"] = "spectral",
+            *,
+            refinement: Literal["hybrid", "annealing", "greedy"] = "hybrid",
+            candidates: int = 32,
+            seed: int = 42,
+            compute_upper_bound: bool = False,
+            time_limit: float | None = None,
+        ) -> "optimization.MaxCutSolution": ...
+
+    @final
+    class MaxCutSolver:
+        @property
+        def depth(self) -> int: ...
+        @property
+        def report(self) -> dict[str, Any]: ...
+        def cut_probabilities(
+            self, beta: _FloatVector, gamma: _FloatVector
+        ) -> npt.NDArray[np.float64]: ...
+        def expected_cut(self, beta: _FloatVector, gamma: _FloatVector) -> float: ...
+        def expected_cut_and_gradient(
+            self, beta: _FloatVector, gamma: _FloatVector
+        ) -> tuple[float, npt.NDArray[np.float64], npt.NDArray[np.float64]]: ...
+        def solve(
+            self,
+            beta: _FloatVector,
+            gamma: _FloatVector,
+            *,
+            decoding: Literal["spectral"] = "spectral",
+            refinement: Literal["hybrid", "annealing", "greedy"] = "hybrid",
+            candidates: int = 32,
+            seed: int = 42,
+            compute_upper_bound: bool = False,
+            time_limit: float | None = None,
+        ) -> "optimization.MaxCutSolution": ...
+
+    @final
+    class MaxCutSolution:
+        @property
+        def assignment(self) -> npt.NDArray[np.uint8]: ...
+        @property
+        def objective(self) -> int: ...
+        @property
+        def upper_bound(self) -> int: ...
+        @property
+        def guaranteed_ratio(self) -> float: ...
+        @property
+        def is_proven_optimal(self) -> bool: ...
+        @property
+        def expected_cut(self) -> float | None: ...
+        @property
+        def cut_probabilities(self) -> npt.NDArray[np.float64] | None: ...
+        @property
+        def certificate(self) -> dict[str, int] | None: ...
+        @property
+        def diagnostics(self) -> dict[str, Any]: ...
+
+    @staticmethod
+    def verify_cut(
+        graph: "graphs.Graph", sides: Sequence[int] | npt.NDArray[np.uint8], claimed: int
+    ) -> int: ...
 
 class pulse:
     MAX_DIMENSION: ClassVar[int]

@@ -22,6 +22,7 @@ mod plan;
 mod program;
 mod pulse;
 mod qec;
+mod quotient;
 mod sampler;
 mod session;
 mod shadow;
@@ -51,6 +52,7 @@ use qec::{
     PySplittingEstimate, PySplittingLevel, PySplittingOptions, PyTesseractDecodeReport,
     PyTesseractDecoder, PyUnionFindDecoder,
 };
+use quotient::{PyCompiledPauliQuotient, PyPauliQuotientReport};
 use sampler::PyCompiledSampler;
 use session::{PySession, PySessionCheckpoint};
 use shadow::{PyClassicalShadow, PyRobustShadowCalibration, PyShadowEnsemble, PyShadowEstimate};
@@ -114,6 +116,8 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySurrogateOptions>()?;
     m.add_class::<PySurrogateReport>()?;
     m.add_class::<PyTrigonometricSurrogate>()?;
+    m.add_class::<PyCompiledPauliQuotient>()?;
+    m.add_class::<PyPauliQuotientReport>()?;
     m.add_class::<PySpectralDmOptions>()?;
     m.add_class::<PySpectralDmReport>()?;
     m.add_class::<PySpectralDmGradient>()?;

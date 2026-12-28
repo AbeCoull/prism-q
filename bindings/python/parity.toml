@@ -49,6 +49,7 @@ exclude = [
   "qec::polymer_kraus::*",        # research QEC coherent Kraus-polymer engine
   "sim::compiled::*_chunk_size",  # sampler chunk tuning
   "engines::causal_comb::*",
+  "engines::chronos::*",
   "engines::cubic_phase::*",
   "engines::cyclotomic::*",
   "engines::fermionic_gaussian::*",

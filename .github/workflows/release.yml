@@ -186,7 +186,9 @@ jobs:
           ' bindings/python/Cargo.toml > "$RUNNER_TEMP/python-Cargo.toml"
           mv "$RUNNER_TEMP/python-Cargo.toml" bindings/python/Cargo.toml
           cargo update --offline -p prism-q-py 2>/dev/null || cargo update -p prism-q-py 2>/dev/null || true
-          git add bindings/python/Cargo.toml Cargo.lock
+          # The fuzz crate is its own workspace, so its lockfile needs its own update.
+          cargo update --manifest-path fuzz/Cargo.toml -p prism-q
+          git add bindings/python/Cargo.toml Cargo.lock fuzz/Cargo.lock
           git commit -m "chore(python): release $VERSION"
           git tag "py-v$VERSION"
 

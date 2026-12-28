@@ -5,6 +5,7 @@ use std::sync::Mutex;
 
 use numpy::{PyArray1, PyArray2, PyReadonlyArray2};
 use prism_q::engines::surrogate::SurrogateOptions;
+use prism_q::engines::unified_pauli::quotient::PauliQuotientOptions;
 use prism_q::{
     BackendKind, Circuit, ExpectationGradient, Instruction, Parameters, PreparedAdjoint,
     PreparedCircuit, RunOutcome,
@@ -19,6 +20,7 @@ use crate::limits::PyLimits;
 use crate::noise::PyNoiseModel;
 use crate::numpy_util::{ComplexSlice, F64Slice, F64Vec, f64_array, f64_matrix};
 use crate::pickle::{Reduced, reduce};
+use crate::quotient::{PyCompiledPauliQuotient, parse_ordering};
 use crate::sim::{
     DEFAULT_SEED, Hamiltonian, Observables, PauliString, PyCountsResult, PyExpectationGradient,
     PyExpectationJacobian, PyExpectationResult, PyExpectationVjp, PyObservableExpectation,
@@ -670,6 +672,62 @@ impl PyPreparedCircuit {
         let opts = options.map_or_else(SurrogateOptions::default, |o| o.inner.clone());
         let surrogate = py.detach(|| self.locked().compile_surrogate(&observable, &opts, seed))?;
         Ok(PyTrigonometricSurrogate::from(surrogate))
+    }
+
+    /// Compile `hamiltonian` to a graph over the parameters that answers any binding
+    /// exactly, by Pauli quotient propagation.
+    ///
+    /// A limit left at `None` takes the engine's default. Reaching one raises an
+    /// error with kind `resource_limit`; nothing is ever truncated.
+    #[pyo3(signature = (
+        hamiltonian,
+        ordering = "auto",
+        *,
+        expected_evaluations = 1,
+        max_terms = None,
+        max_nodes = None,
+        max_edges = None,
+        max_compile_bytes = None,
+        max_workspace_bytes = None,
+        search_work = None,
+        beam_width = None,
+        use_antiunitary = true,
+    ))]
+    #[allow(clippy::too_many_arguments)]
+    fn compile_pauli_quotient<'py>(
+        &self,
+        py: Python<'py>,
+        hamiltonian: Hamiltonian<'py>,
+        ordering: &str,
+        expected_evaluations: usize,
+        max_terms: Option<usize>,
+        max_nodes: Option<usize>,
+        max_edges: Option<usize>,
+        max_compile_bytes: Option<usize>,
+        max_workspace_bytes: Option<usize>,
+        search_work: Option<u64>,
+        beam_width: Option<usize>,
+        use_antiunitary: bool,
+    ) -> PyPrismResult<PyCompiledPauliQuotient> {
+        hamiltonian.check_width(self.locked().template().num_qubits)?;
+        let observable = hamiltonian.observable()?;
+        let mut options = PauliQuotientOptions::default()
+            .with_ordering(parse_ordering(ordering)?)
+            .with_expected_evaluations(expected_evaluations)
+            .with_antiunitary(use_antiunitary);
+        for (limit, value) in [
+            (&mut options.max_terms, max_terms),
+            (&mut options.max_nodes, max_nodes),
+            (&mut options.max_edges, max_edges),
+            (&mut options.max_compile_bytes, max_compile_bytes),
+            (&mut options.max_workspace_bytes, max_workspace_bytes),
+            (&mut options.beam_width, beam_width),
+        ] {
+            *limit = value.unwrap_or(*limit);
+        }
+        options.search_work = search_work.unwrap_or(options.search_work);
+        let inner = py.detach(|| self.locked().compile_pauli_quotient(&observable, &options))?;
+        Ok(PyCompiledPauliQuotient { inner })
     }
 
     /// The unbound template this was built from.

@@ -51,7 +51,7 @@ through their own routes or standalone APIs (see
 | Fermionic Gaussian | Yes | Scalar | Yes | Scalar | No | No | No |
 | Stochastic Pauli (SPP) | Yes | Scalar | Yes | Scalar | No | No | No |
 | Deterministic Pauli (SPD) | Yes | Scalar | Yes | Scalar | No | No | No |
-| Pauli Path / MitM / PauliDagAd / Surrogate | Yes | Scalar | Yes | Scalar | No | No | No |
+| Pauli Path / MitM / PauliDagAd / Pauli Quotient / Surrogate | Yes | Scalar | Yes | Scalar | No | No | No |
 | Spectral DM | Yes | SIMD | Yes | SIMD | Yes (adjoint) | No | No |
 | Amplitude evaluator | Yes | SIMD (word kernels) | Yes | SIMD (word kernels) | No | No | No |
 | SuperSite | Yes | Scalar | Yes | Scalar | Yes | No | No |

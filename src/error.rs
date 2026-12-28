@@ -107,6 +107,14 @@ pub enum ResourceKind {
     /// Complex elements of a tensor-network intermediate.
     Elements,
     DeviceBytes,
+    /// Pauli strings held at once.
+    Terms,
+    /// Nodes of a compiled expectation graph.
+    Nodes,
+    /// Edges of a compiled expectation graph.
+    Edges,
+    /// Bytes of host memory.
+    HostBytes,
 }
 
 impl std::fmt::Display for ResourceKind {
@@ -117,6 +125,10 @@ impl std::fmt::Display for ResourceKind {
             ResourceKind::Entries => "entries",
             ResourceKind::Elements => "elements",
             ResourceKind::DeviceBytes => "bytes of device memory",
+            ResourceKind::Terms => "Pauli strings",
+            ResourceKind::Nodes => "graph nodes",
+            ResourceKind::Edges => "graph edges",
+            ResourceKind::HostBytes => "bytes of host memory",
         })
     }
 }

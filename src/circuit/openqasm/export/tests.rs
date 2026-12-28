@@ -213,6 +213,122 @@ fn conditions_split_the_classical_register() {
     );
 }
 
+fn assert_export_unsupported_without_panic(circuit: &Circuit, index: usize) {
+    let result = std::panic::catch_unwind(|| to_qasm3(circuit))
+        .expect("OpenQASM export should return an error instead of panicking");
+    assert!(
+        matches!(result, Err(PrismError::ExportUnsupported { index: actual, .. }) if actual == index),
+        "unexpected export result: {result:?}"
+    );
+}
+
+#[test]
+fn bit_conditions_accept_the_last_classical_bit() {
+    let mut circuit = Circuit::new(1, 3);
+    circuit.instructions.extend([
+        Instruction::Conditional {
+            condition: ClassicalCondition::BitIsOne(2),
+            gate: Gate::X,
+            targets: SmallVec::from_slice(&[0]),
+        },
+        Instruction::Conditional {
+            condition: ClassicalCondition::BitIsZero(2),
+            gate: Gate::Z,
+            targets: SmallVec::from_slice(&[0]),
+        },
+    ]);
+
+    let qasm = to_qasm3(&circuit).expect("last classical bit is in bounds");
+    assert!(qasm.contains("if (c[2]) x q[0];"), "{qasm}");
+    assert!(qasm.contains("if (!c[2]) z q[0];"), "{qasm}");
+}
+
+#[test]
+fn bit_conditions_at_classical_bit_count_return_export_unsupported() {
+    for condition in [
+        ClassicalCondition::BitIsOne(3),
+        ClassicalCondition::BitIsZero(3),
+    ] {
+        let mut circuit = Circuit::new(1, 3);
+        circuit.instructions.push(Instruction::Conditional {
+            condition,
+            gate: Gate::X,
+            targets: SmallVec::from_slice(&[0]),
+        });
+        assert_export_unsupported_without_panic(&circuit, 0);
+    }
+}
+
+#[test]
+fn measurements_accept_the_last_classical_bit() {
+    let mut circuit = Circuit::new(1, 3);
+    circuit.instructions.push(Instruction::Measure {
+        qubit: 0,
+        classical_bit: 2,
+    });
+
+    let qasm = to_qasm3(&circuit).expect("last classical bit is in bounds");
+    assert!(qasm.contains("c[2] = measure q[0];"), "{qasm}");
+}
+
+#[test]
+fn measurements_at_classical_bit_count_return_export_unsupported() {
+    let mut circuit = Circuit::new(1, 3);
+    circuit.instructions.push(Instruction::Measure {
+        qubit: 0,
+        classical_bit: 3,
+    });
+
+    assert_export_unsupported_without_panic(&circuit, 0);
+}
+
+#[test]
+fn multiple_conditions_keep_bit_and_register_layouts_consistent() {
+    let mut circuit = Circuit::new(1, 4);
+    circuit.instructions.extend([
+        Instruction::Conditional {
+            condition: ClassicalCondition::BitIsOne(0),
+            gate: Gate::X,
+            targets: SmallVec::from_slice(&[0]),
+        },
+        Instruction::Conditional {
+            condition: ClassicalCondition::BitIsZero(3),
+            gate: Gate::Z,
+            targets: SmallVec::from_slice(&[0]),
+        },
+        Instruction::Conditional {
+            condition: ClassicalCondition::RegisterEquals {
+                offset: 2,
+                size: 2,
+                value: 3,
+            },
+            gate: Gate::H,
+            targets: SmallVec::from_slice(&[0]),
+        },
+    ]);
+
+    let qasm = to_qasm3(&circuit).expect("all conditions are in bounds");
+    assert!(qasm.contains("if (c0[0]) x q[0];"), "{qasm}");
+    assert!(qasm.contains("if (!c1[1]) z q[0];"), "{qasm}");
+    assert!(qasm.contains("if (c1 == 3) h q[0];"), "{qasm}");
+}
+
+#[test]
+fn nested_measurement_out_of_range_returns_export_unsupported() {
+    let mut circuit = Circuit::new(1, 1);
+    circuit.instructions.push(Instruction::Region(Box::new(
+        crate::circuit::GuardedRegion::new(
+            ClassicalCondition::BitIsOne(0),
+            vec![Instruction::Measure {
+                qubit: 0,
+                classical_bit: 1,
+            }],
+        ),
+    )));
+
+    assert_export_unsupported_without_panic(&circuit, 0);
+}
+
 #[test]
 fn empty_barrier_has_no_spelling() {
     let mut circuit = Circuit::new(2, 0);

@@ -211,7 +211,26 @@ pub(super) fn select_auto_waterfall(
             && !opts.decomposed
             && let Some(max_rank) = fermionic::auto_fermionic_rank(circuit)
         {
-            return Ok(AutoWaterfallOutcome::FermionicGaussian { max_rank });
+            // A chain proven to fit the bond cap loses nothing, where a compressed
+            // superposition can lose nearly all of the state.
+            let cap = limits.auto_mps_bond_dim.value;
+            let compresses =
+                fermionic::planned_exactness(circuit, max_rank) != PlannedExactness::Exact;
+            if compresses
+                && let Some(bound) =
+                    fingerprint::CircuitFingerprint::analyze(circuit, cap).exact_1d_mps_bond
+            {
+                return Ok(AutoWaterfallOutcome::Plan(
+                    BackendPlan::Mps {
+                        max_bond_dim: bound,
+                        exact: true,
+                    },
+                    None,
+                ));
+            }
+            if !(compresses && fermionic::auto_prefers_mps(circuit, max_rank, cap)) {
+                return Ok(AutoWaterfallOutcome::FermionicGaussian { max_rank });
+            }
         }
         if let Some(observables) = opts.tensor_observables
             && let Some(planned) =
@@ -226,7 +245,11 @@ pub(super) fn select_auto_waterfall(
             return Ok(AutoWaterfallOutcome::DecomposedFallback);
         }
         if let Some(sparse_cap) = try_scaled_sparse
-            && let Some(probe) = dispatch::sparse_support_probe(circuit, sparse_cap, limits)
+            && let Some(probe) = dispatch::sparse_support_probe(
+                circuit,
+                dispatch::sparse_cap_before_mps(circuit, fp.log2_support_bound, sparse_cap, limits),
+                limits,
+            )
         {
             return Ok(AutoWaterfallOutcome::Plan(
                 BackendPlan::Sparse,

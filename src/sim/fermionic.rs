@@ -3,7 +3,9 @@
 use std::collections::HashMap;
 
 use super::*;
-use crate::engines::fermionic_gaussian::lower::validate_circuit_for_sim;
+use crate::engines::fermionic_gaussian::lower::{
+    LoweredOp, lower_circuit_allowing_terminal_measures, validate_circuit_for_sim,
+};
 use crate::engines::fermionic_gaussian::{AsSfgsState, probe_circuit};
 
 /// Default superposition rank cap used by explicit plan alternatives and automatic
@@ -15,6 +17,15 @@ const AUTO_FERMIONIC_EXACT_MAX_QUARTIC: usize = 5;
 
 /// Maximum quartic `Rzz` count for approximate automatic routing above the statevector cap.
 const AUTO_FERMIONIC_APPROX_MAX_QUARTIC: usize = 64;
+
+/// Estimated kept weight at which `Auto` runs a compressed superposition without
+/// weighing the MPS. Measured fidelity was at least this wherever the estimate was.
+const AUTO_FERMIONIC_MIN_KEPT_WEIGHT: f64 = 0.99;
+
+/// Factor by which a chain's bond bound may pass the bond cap while the MPS still
+/// loses little. At a cap of 256 it admits 12 layers of maximally entangling hopping,
+/// where the MPS kept a fidelity of 0.998 on 80 qubits; 18 layers lost the state.
+const AUTO_MPS_BOND_BOUND_HEADROOM: usize = 64;
 
 /// Maximum qubit width for dense `2^n` probability export from `run()`.
 const MAX_DENSE_EXPORT_QUBITS: usize = 20;
@@ -43,6 +54,42 @@ pub(in crate::sim) fn auto_fermionic_rank(circuit: &Circuit) -> Option<usize> {
     } else {
         None
     }
+}
+
+/// Estimate the state weight a superposition of `max_rank` branches keeps: the heaviest
+/// `max_rank` products of the two terms each quartic `Rzz` splits into.
+fn estimated_kept_weight(circuit: &Circuit, max_rank: usize) -> f64 {
+    let Ok(ops) = lower_circuit_allowing_terminal_measures(circuit) else {
+        return 0.0;
+    };
+    let mut weights = vec![1.0f64];
+    for op in &ops {
+        let LoweredOp::QuarticRzz { theta, .. } = op else {
+            continue;
+        };
+        let split = (theta / 2.0).sin().powi(2);
+        weights = weights
+            .iter()
+            .flat_map(|w| [w * (1.0 - split), w * split])
+            .collect();
+        weights.sort_unstable_by(|a, b| b.total_cmp(a));
+        weights.truncate(max_rank);
+    }
+    weights.iter().sum()
+}
+
+/// True when compressing to `max_rank` would lose more than an MPS at `bond_cap`, which
+/// holds a chain whose bond bound is not far past the cap.
+pub(in crate::sim) fn auto_prefers_mps(
+    circuit: &Circuit,
+    max_rank: usize,
+    bond_cap: usize,
+) -> bool {
+    let reach = bond_cap.saturating_mul(AUTO_MPS_BOND_BOUND_HEADROOM);
+    estimated_kept_weight(circuit, max_rank) < AUTO_FERMIONIC_MIN_KEPT_WEIGHT
+        && fingerprint::CircuitFingerprint::analyze(circuit, reach)
+            .exact_1d_mps_bond
+            .is_some()
 }
 
 /// Planned exactness of a fermionic Gaussian run under `max_rank`.

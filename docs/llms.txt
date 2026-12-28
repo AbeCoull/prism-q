@@ -18,7 +18,7 @@ Backend kinds: `Statevector`, `Stabilizer`, `FactoredStabilizer`, `Sparse`, `Mps
 `PauliPath`, plus CUDA (`AutoGpu`, `StatevectorGpu`, `StabilizerGpu`, `DensityMatrixGpu`)
 behind `gpu` and `StatevectorDistributed` behind `distributed`. Standalone engines:
 `RealStatevectorBackend`, `SpectralDmState` (CPU/GPU adjoint), `MitM`,
-`TrigonometricSurrogate`, `PauliDagAd`, `CoherentSurfaceSimulator` (bMPS),
+`TrigonometricSurrogate`, `PauliDagAd`, `CompiledPauliQuotient`, `CoherentSurfaceSimulator` (bMPS),
 `MajoranaSurfaceOracle`, Bravyi-Vargo splitting, `SuperSiteState`, `HyperTableau`,
 `OrbitState`, `CubicPhaseState` / `HypergraphC3`, and `zx_phase_teleport`.
 

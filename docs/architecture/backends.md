@@ -433,8 +433,12 @@ circuits report `Exact` when zero compressions occurred and `Approximate` with t
 Fubini-Study fidelity lower bound `F_lb = cos^2(min(pi/2, sum theta_t))` otherwise, honoring
 `Limits::min_fidelity_estimate`. `BackendKind::Auto` selects this engine past the
 statevector cap on noiseless unitary or terminal-measurement circuits that lower cleanly
-with at least one non-diagonal Gaussian entangling gate (exact when `2^{M_int} <= 32`,
-approximate up to 64 quartic gates otherwise). Explicit `BackendKind::FermionicGaussian {
+with at least one non-diagonal Gaussian entangling gate. The run is exact when
+`2^{M_int} <= 32` and approximate up to 64 quartic gates otherwise, unless every
+two-qubit gate is adjacent on a chain whose bond bound fits `Limits::auto_mps_bond_dim`,
+where `Auto` runs an exact MPS instead. When the bound passes the cap by at most 64 times
+and the quartic angles predict that compression keeps less than 0.99 of the state, `Auto`
+runs the MPS at the cap. Explicit `BackendKind::FermionicGaussian {
 max_rank }` runs at any qubit count and answers `run`, `shots`, `sample_counts`,
 `marginals`, `expectation_values`, `observable_expectation`, `observable_variance`,
 `state_vector`, and `overlap`.

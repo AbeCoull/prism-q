@@ -360,7 +360,12 @@ fn hermitian_clifford_backward_in_place<K: SpdKey>(
 /// Real sign `s(P, G) in {+1, -1}` satisfying `-i P G = s(P, G) (P xor G)` in the
 /// Hermitian Pauli basis `P(x, z) = i^|x & z| X^x Z^z`.
 #[inline(always)]
-fn hermitian_pauli_rot_sign<K: SpdKey>(pauli: &K, gx: &[u64], gz: &[u64], g_num_y: u32) -> f64 {
+pub(super) fn hermitian_pauli_rot_sign<K: SpdKey>(
+    pauli: &K,
+    gx: &[u64],
+    gz: &[u64],
+    g_num_y: u32,
+) -> f64 {
     let mut y_p = 0i32;
     let mut y_q = 0i32;
     let mut passed = 0u32;

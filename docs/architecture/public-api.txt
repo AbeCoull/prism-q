@@ -1864,6 +1864,7 @@ pub fn prism_q::circuits::independent_random_blocks(usize, usize, usize, u64) ->
 pub fn prism_q::circuits::jordan_wigner_hamiltonian(usize, usize, u64) -> alloc::vec::Vec<(f64, alloc::vec::Vec<prism_q::PauliTerm>)>
 pub fn prism_q::circuits::local_clifford_blocks(usize, usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::matched_brickwork_circuit(usize, usize, u64) -> prism_q::circuit::Circuit
+pub fn prism_q::circuits::maxcut_qaoa_circuit(&prism_q::graphs::Graph, &[f64], &[f64]) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::measure_split_circuit(usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::partially_independent_circuit(usize, usize, u64) -> prism_q::circuit::Circuit
 pub fn prism_q::circuits::phase_estimation_circuit(usize) -> prism_q::circuit::Circuit
@@ -2038,6 +2039,72 @@ pub prism_q::engines::causal_comb::LoopCorrectionOptions::svd_epsilon: f64
 impl core::default::Default for prism_q::engines::causal_comb::LoopCorrectionOptions
 pub fn prism_q::engines::causal_comb::LoopCorrectionOptions::default() -> Self
 pub fn prism_q::engines::causal_comb::solve_cavity_combs(&prism_q::engines::causal_comb::CombCircuit, prism_q::engines::causal_comb::CausalCombOptions) -> prism_q::error::Result<prism_q::engines::causal_comb::CausalCombState>
+pub mod prism_q::engines::chronos
+#[non_exhaustive] pub enum prism_q::engines::chronos::ChronosRoute
+pub prism_q::engines::chronos::ChronosRoute::Auto
+pub prism_q::engines::chronos::ChronosRoute::Folded
+pub prism_q::engines::chronos::ChronosRoute::Parity
+pub prism_q::engines::chronos::ChronosRoute::Quotient
+#[non_exhaustive] pub struct prism_q::engines::chronos::ChronosCorrelations
+pub prism_q::engines::chronos::ChronosCorrelations::imaginary_residual: f64
+pub prism_q::engines::chronos::ChronosCorrelations::zz: alloc::vec::Vec<f64>
+impl prism_q::engines::chronos::ChronosCorrelations
+pub fn prism_q::engines::chronos::ChronosCorrelations::cut_probabilities(&self) -> alloc::vec::Vec<f64>
+#[non_exhaustive] pub struct prism_q::engines::chronos::ChronosOptions
+pub prism_q::engines::chronos::ChronosOptions::group_cones: bool
+pub prism_q::engines::chronos::ChronosOptions::max_cone_vertices: usize
+pub prism_q::engines::chronos::ChronosOptions::max_message_bits: u32
+pub prism_q::engines::chronos::ChronosOptions::max_workspace_bytes: usize
+pub prism_q::engines::chronos::ChronosOptions::order_restarts: usize
+pub prism_q::engines::chronos::ChronosOptions::route: prism_q::engines::chronos::ChronosRoute
+pub prism_q::engines::chronos::ChronosOptions::seed: u64
+impl prism_q::engines::chronos::ChronosOptions
+pub fn prism_q::engines::chronos::ChronosOptions::with_group_cones(self, bool) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_max_cone_vertices(self, usize) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_max_message_bits(self, u32) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_max_workspace_bytes(self, usize) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_order_restarts(self, usize) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_route(self, prism_q::engines::chronos::ChronosRoute) -> Self
+pub fn prism_q::engines::chronos::ChronosOptions::with_seed(self, u64) -> Self
+impl core::default::Default for prism_q::engines::chronos::ChronosOptions
+pub fn prism_q::engines::chronos::ChronosOptions::default() -> Self
+#[non_exhaustive] pub struct prism_q::engines::chronos::ChronosReport
+pub prism_q::engines::chronos::ChronosReport::cycle_ranks: alloc::vec::Vec<usize>
+pub prism_q::engines::chronos::ChronosReport::depth: usize
+pub prism_q::engines::chronos::ChronosReport::evaluations: usize
+pub prism_q::engines::chronos::ChronosReport::extraction_time: core::time::Duration
+pub prism_q::engines::chronos::ChronosReport::folded: usize
+pub prism_q::engines::chronos::ChronosReport::grouping_time: core::time::Duration
+pub prism_q::engines::chronos::ChronosReport::largest_cone: usize
+pub prism_q::engines::chronos::ChronosReport::observables: usize
+pub prism_q::engines::chronos::ChronosReport::parity: usize
+pub prism_q::engines::chronos::ChronosReport::planning_time: core::time::Duration
+pub prism_q::engines::chronos::ChronosReport::quotient: usize
+pub prism_q::engines::chronos::ChronosReport::reused: usize
+pub prism_q::engines::chronos::ChronosReport::width: u32
+pub prism_q::engines::chronos::ChronosReport::work: u128
+pub prism_q::engines::chronos::ChronosReport::workspace_bytes: u128
+impl core::fmt::Display for prism_q::engines::chronos::ChronosReport
+pub fn prism_q::engines::chronos::ChronosReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct prism_q::engines::chronos::ChronosWorkspace
+pub struct prism_q::engines::chronos::CompiledChronos
+impl prism_q::engines::chronos::CompiledChronos
+pub fn prism_q::engines::chronos::CompiledChronos::compile(&prism_q::graphs::Graph, usize, &prism_q::engines::chronos::ChronosOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::chronos::CompiledChronos::compile_parities(&prism_q::graphs::Graph, &[alloc::vec::Vec<usize>], usize, &prism_q::engines::chronos::ChronosOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::chronos::CompiledChronos::depth(&self) -> usize
+pub fn prism_q::engines::chronos::CompiledChronos::evaluate(&self, &[f64], &[f64]) -> prism_q::error::Result<prism_q::engines::chronos::ChronosCorrelations>
+pub fn prism_q::engines::chronos::CompiledChronos::evaluate_with(&self, &[f64], &[f64], &mut prism_q::engines::chronos::ChronosWorkspace) -> prism_q::error::Result<prism_q::engines::chronos::ChronosCorrelations>
+pub fn prism_q::engines::chronos::CompiledChronos::expected_cut(&self, &[f64], &[f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::chronos::CompiledChronos::expected_cut_and_gradient(&self, &[f64], &[f64]) -> prism_q::error::Result<(f64, alloc::vec::Vec<f64>, alloc::vec::Vec<f64>)>
+pub fn prism_q::engines::chronos::CompiledChronos::group_of(&self) -> &[u32]
+pub fn prism_q::engines::chronos::CompiledChronos::recompile(&self, &prism_q::graphs::Graph) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::chronos::CompiledChronos::report(&self) -> &prism_q::engines::chronos::ChronosReport
+#[non_exhaustive] pub struct prism_q::engines::chronos::QaoaCircuit
+pub prism_q::engines::chronos::QaoaCircuit::beta: alloc::vec::Vec<f64>
+pub prism_q::engines::chronos::QaoaCircuit::gamma: alloc::vec::Vec<f64>
+pub prism_q::engines::chronos::QaoaCircuit::graph: prism_q::graphs::Graph
+impl prism_q::engines::chronos::QaoaCircuit
+pub fn prism_q::engines::chronos::QaoaCircuit::recognize(&prism_q::circuit::Circuit) -> prism_q::error::Result<Self>
 pub mod prism_q::engines::cubic_phase
 pub struct prism_q::engines::cubic_phase::CubicPhaseOptions
 pub prism_q::engines::cubic_phase::CubicPhaseOptions::max_cubic_terms: usize
@@ -2481,6 +2548,79 @@ pub prism_q::engines::unified_pauli::primal_dual::PrimalDualResult::value: f64
 pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_differential(&prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &prism_q::circuit::Circuit, core::option::Option<&prism_q::NoiseModel>, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::DifferentialResult>
 pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_noisy_observable(&prism_q::circuit::Circuit, &prism_q::NoiseModel, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::PrimalDualResult>
 pub fn prism_q::engines::unified_pauli::primal_dual::run_primal_dual_observable(&prism_q::circuit::Circuit, &[prism_q::PauliTerm], prism_q::engines::unified_pauli::primal_dual::PrimalDualOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::primal_dual::PrimalDualResult>
+pub mod prism_q::engines::unified_pauli::quotient
+#[non_exhaustive] pub enum prism_q::engines::unified_pauli::quotient::QuotientOrdering
+pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Auto
+pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Beam
+pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Greedy
+pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Original
+pub prism_q::engines::unified_pauli::quotient::QuotientOrdering::Wavefront
+pub struct prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient
+impl prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::compile(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::circuit::parameter::Parameters, &prism_q::engines::unified_pauli::quotient::PauliQuotientOptions) -> prism_q::error::Result<Self>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval(&self, &[f64]) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval_and_grad(&self, &[f64]) -> prism_q::error::Result<(f64, alloc::vec::Vec<f64>)>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval_and_grad_into(&self, &[f64], &mut [f64], &mut prism_q::engines::unified_pauli::quotient::PauliQuotientWorkspace) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval_and_grad_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&self, &[V]) -> prism_q::error::Result<alloc::vec::Vec<(f64, alloc::vec::Vec<f64>)>>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&self, &[V]) -> prism_q::error::Result<alloc::vec::Vec<f64>>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::eval_with(&self, &[f64], &mut prism_q::engines::unified_pauli::quotient::PauliQuotientWorkspace) -> prism_q::error::Result<f64>
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::num_params(&self) -> usize
+pub fn prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient::report(&self) -> &prism_q::engines::unified_pauli::quotient::PauliQuotientReport
+#[non_exhaustive] pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::beam_width: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::expected_evaluations: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_compile_bytes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_edges: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_nodes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::max_workspace_bytes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::ordering: prism_q::engines::unified_pauli::quotient::QuotientOrdering
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::search_work: u64
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::use_antiunitary: bool
+impl prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_antiunitary(self, bool) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_beam_width(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_expected_evaluations(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_compile_bytes(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_edges(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_nodes(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_terms(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_max_workspace_bytes(self, usize) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_ordering(self, prism_q::engines::unified_pauli::quotient::QuotientOrdering) -> Self
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::with_search_work(self, u64) -> Self
+impl core::default::Default for prism_q::engines::unified_pauli::quotient::PauliQuotientOptions
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientOptions::default() -> Self
+#[non_exhaustive] pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientReport
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::built_edges: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::built_nodes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::compile_time: core::time::Duration
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::edges: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::flip_rank: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::gradient_workspace_bytes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::graph_bytes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::live_values: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::nodes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::num_params: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::num_qubits: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::observable_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::ordering_time: core::time::Duration
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::original_width: u32
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::peak_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::propagation_time: core::time::Duration
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::reordered_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::rotations: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::value_workspace_bytes: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::vanishing_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientReport::width: u32
+impl core::fmt::Display for prism_q::engines::unified_pauli::quotient::PauliQuotientReport
+pub fn prism_q::engines::unified_pauli::quotient::PauliQuotientReport::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+#[non_exhaustive] pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientResult
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::original_width: u32
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::peak_terms: usize
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::value: f64
+pub prism_q::engines::unified_pauli::quotient::PauliQuotientResult::width: u32
+pub struct prism_q::engines::unified_pauli::quotient::PauliQuotientWorkspace
+pub fn prism_q::engines::unified_pauli::quotient::run_pauli_quotient(&prism_q::circuit::Circuit, &prism_q::PauliObservable, &prism_q::engines::unified_pauli::quotient::PauliQuotientOptions) -> prism_q::error::Result<prism_q::engines::unified_pauli::quotient::PauliQuotientResult>
 #[non_exhaustive] pub enum prism_q::engines::unified_pauli::MitmScheduleMode
 pub prism_q::engines::unified_pauli::MitmScheduleMode::FixedFraction(f64)
 pub prism_q::engines::unified_pauli::MitmScheduleMode::FixedLayer(usize)
@@ -2670,9 +2810,13 @@ pub prism_q::error::PrismError::UnsupportedConstruct::line: usize
 #[non_exhaustive] pub enum prism_q::error::ResourceKind
 pub prism_q::error::ResourceKind::Amplitudes
 pub prism_q::error::ResourceKind::DeviceBytes
+pub prism_q::error::ResourceKind::Edges
 pub prism_q::error::ResourceKind::Elements
 pub prism_q::error::ResourceKind::Entries
+pub prism_q::error::ResourceKind::HostBytes
+pub prism_q::error::ResourceKind::Nodes
 pub prism_q::error::ResourceKind::Qubits
+pub prism_q::error::ResourceKind::Terms
 impl core::fmt::Display for prism_q::error::ResourceKind
 pub fn prism_q::error::ResourceKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub struct prism_q::error::ResourceLimit
@@ -2834,6 +2978,176 @@ pub fn prism_q::gpu::is_available() -> bool
 pub fn prism_q::gpu::min_qubits() -> usize
 pub fn prism_q::gpu::nvrtc_available() -> bool
 pub fn prism_q::gpu::stabilizer_min_qubits() -> usize
+pub mod prism_q::graphs
+pub struct prism_q::graphs::Graph
+impl prism_q::graphs::Graph
+pub fn prism_q::graphs::Graph::degree(&self, usize) -> usize
+pub fn prism_q::graphs::Graph::edges(&self) -> &[(u32, u32)]
+pub fn prism_q::graphs::Graph::from_csv(&str, core::option::Option<usize>) -> prism_q::error::Result<Self>
+pub fn prism_q::graphs::Graph::incident_edges(&self, usize) -> &[u32]
+pub fn prism_q::graphs::Graph::max_degree(&self) -> usize
+pub fn prism_q::graphs::Graph::neighbors(&self, usize) -> &[u32]
+pub fn prism_q::graphs::Graph::new(usize, impl core::iter::traits::collect::IntoIterator<Item = (usize, usize)>) -> prism_q::error::Result<Self>
+pub fn prism_q::graphs::Graph::num_edges(&self) -> usize
+pub fn prism_q::graphs::Graph::num_vertices(&self) -> usize
+pub fn prism_q::graphs::Graph::random_regular(usize, usize, u64) -> prism_q::error::Result<Self>
+pub fn prism_q::graphs::Graph::weights(&self) -> core::option::Option<&[f64]>
+pub fn prism_q::graphs::Graph::with_weights(self, alloc::vec::Vec<f64>) -> prism_q::error::Result<Self>
+pub mod prism_q::optimization
+#[non_exhaustive] pub enum prism_q::optimization::ClassicalStart
+pub prism_q::optimization::ClassicalStart::Random
+pub prism_q::optimization::ClassicalStart::Spectral
+pub enum prism_q::optimization::CutBound
+pub prism_q::optimization::CutBound::Certified(prism_q::optimization::SpectralCertificate)
+pub prism_q::optimization::CutBound::NotAvailable(alloc::string::String)
+#[non_exhaustive] pub enum prism_q::optimization::Termination
+pub prism_q::optimization::Termination::Completed
+pub prism_q::optimization::Termination::TimeLimit
+pub struct prism_q::optimization::CandidateHistory
+pub prism_q::optimization::CandidateHistory::annealed: core::option::Option<u64>
+pub prism_q::optimization::CandidateHistory::forest: core::option::Option<u64>
+pub prism_q::optimization::CandidateHistory::greedy: u64
+pub prism_q::optimization::CandidateHistory::initial: u64
+pub prism_q::optimization::CandidateHistory::restarted: core::option::Option<u64>
+pub struct prism_q::optimization::CutAssignment
+impl prism_q::optimization::CutAssignment
+pub fn prism_q::optimization::CutAssignment::canonical(self) -> Self
+pub fn prism_q::optimization::CutAssignment::cut_size(&self, &prism_q::graphs::Graph) -> u64
+pub fn prism_q::optimization::CutAssignment::flip_gain(&self, &prism_q::graphs::Graph, usize) -> i64
+pub fn prism_q::optimization::CutAssignment::from_csv(&str, usize) -> prism_q::error::Result<Self>
+pub fn prism_q::optimization::CutAssignment::improving_vertices(&self, &prism_q::graphs::Graph) -> alloc::vec::Vec<usize>
+pub fn prism_q::optimization::CutAssignment::is_empty(&self) -> bool
+pub fn prism_q::optimization::CutAssignment::len(&self) -> usize
+pub fn prism_q::optimization::CutAssignment::new(alloc::vec::Vec<u8>) -> prism_q::error::Result<Self>
+pub fn prism_q::optimization::CutAssignment::sides(&self) -> &[u8]
+pub fn prism_q::optimization::CutAssignment::to_csv(&self) -> alloc::string::String
+pub struct prism_q::optimization::EigenPairs
+pub prism_q::optimization::EigenPairs::converged: bool
+pub prism_q::optimization::EigenPairs::products: usize
+pub prism_q::optimization::EigenPairs::residuals: alloc::vec::Vec<f64>
+pub prism_q::optimization::EigenPairs::values: alloc::vec::Vec<f64>
+impl prism_q::optimization::EigenPairs
+pub fn prism_q::optimization::EigenPairs::vector(&self, usize) -> &[f64]
+pub struct prism_q::optimization::LocalSearch<'g>
+impl prism_q::optimization::LocalSearch<'_>
+pub fn prism_q::optimization::LocalSearch<'_>::restarts(&mut self, &mut prism_q::optimization::CutAssignment, &mut prism_q::optimization::SearchRng, &prism_q::optimization::SearchSchedule, core::option::Option<std::time::Instant>) -> bool
+impl<'g> prism_q::optimization::LocalSearch<'g>
+pub fn prism_q::optimization::LocalSearch<'g>::anneal(&mut self, &mut prism_q::optimization::CutAssignment, &mut prism_q::optimization::SearchRng, usize, f64, f64, core::option::Option<std::time::Instant>) -> bool
+pub fn prism_q::optimization::LocalSearch<'g>::forest_update(&mut self, &mut prism_q::optimization::CutAssignment, &mut prism_q::optimization::SearchRng)
+pub fn prism_q::optimization::LocalSearch<'g>::graph(&self) -> &'g prism_q::graphs::Graph
+pub fn prism_q::optimization::LocalSearch<'g>::new(&'g prism_q::graphs::Graph) -> prism_q::error::Result<Self>
+pub fn prism_q::optimization::LocalSearch<'g>::perturb(&self, &mut prism_q::optimization::CutAssignment, &mut prism_q::optimization::SearchRng, usize, usize)
+pub fn prism_q::optimization::LocalSearch<'g>::polish(&self, &mut prism_q::optimization::CutAssignment)
+pub fn prism_q::optimization::LocalSearch<'g>::reset_forest_order(&mut self)
+pub struct prism_q::optimization::MaxCut
+impl prism_q::optimization::MaxCut
+pub fn prism_q::optimization::MaxCut::compile(self, usize, &prism_q::engines::chronos::ChronosOptions) -> prism_q::error::Result<prism_q::optimization::MaxCutSolver>
+pub fn prism_q::optimization::MaxCut::graph(&self) -> &prism_q::graphs::Graph
+pub fn prism_q::optimization::MaxCut::new(prism_q::graphs::Graph) -> prism_q::error::Result<Self>
+pub fn prism_q::optimization::MaxCut::solve_classical(&self, prism_q::optimization::ClassicalStart, &prism_q::optimization::MaxCutOptions) -> prism_q::error::Result<prism_q::optimization::MaxCutSolution>
+#[non_exhaustive] pub struct prism_q::optimization::MaxCutOptions
+pub prism_q::optimization::MaxCutOptions::bound_degree: core::option::Option<u32>
+pub prism_q::optimization::MaxCutOptions::candidates: usize
+pub prism_q::optimization::MaxCutOptions::schedule: prism_q::optimization::SearchSchedule
+pub prism_q::optimization::MaxCutOptions::start_seed: u64
+impl prism_q::optimization::MaxCutOptions
+pub fn prism_q::optimization::MaxCutOptions::with_candidates(self, usize) -> Self
+pub fn prism_q::optimization::MaxCutOptions::with_schedule(self, prism_q::optimization::SearchSchedule) -> Self
+pub fn prism_q::optimization::MaxCutOptions::with_seed(self, u64) -> Self
+pub fn prism_q::optimization::MaxCutOptions::with_upper_bound(self) -> Self
+impl core::default::Default for prism_q::optimization::MaxCutOptions
+pub fn prism_q::optimization::MaxCutOptions::default() -> Self
+#[non_exhaustive] pub struct prism_q::optimization::MaxCutSolution
+pub prism_q::optimization::MaxCutSolution::assignment: prism_q::optimization::CutAssignment
+pub prism_q::optimization::MaxCutSolution::bipartite: bool
+pub prism_q::optimization::MaxCutSolution::bound: core::option::Option<prism_q::optimization::CutBound>
+pub prism_q::optimization::MaxCutSolution::correlations: core::option::Option<prism_q::engines::chronos::ChronosCorrelations>
+pub prism_q::optimization::MaxCutSolution::cut_size: u64
+pub prism_q::optimization::MaxCutSolution::eigenvectors_converged: core::option::Option<bool>
+pub prism_q::optimization::MaxCutSolution::expected_cut: core::option::Option<f64>
+pub prism_q::optimization::MaxCutSolution::num_edges: u64
+pub prism_q::optimization::MaxCutSolution::search: prism_q::optimization::SearchResult
+pub prism_q::optimization::MaxCutSolution::timings: prism_q::optimization::MaxCutTimings
+impl prism_q::optimization::MaxCutSolution
+pub fn prism_q::optimization::MaxCutSolution::guaranteed_ratio(&self) -> f64
+pub fn prism_q::optimization::MaxCutSolution::is_proven_optimal(&self) -> bool
+pub fn prism_q::optimization::MaxCutSolution::termination(&self) -> prism_q::optimization::Termination
+pub fn prism_q::optimization::MaxCutSolution::upper_bound(&self) -> u64
+pub struct prism_q::optimization::MaxCutSolver
+impl prism_q::optimization::MaxCutSolver
+pub fn prism_q::optimization::MaxCutSolver::compiled(&self) -> &prism_q::engines::chronos::CompiledChronos
+pub fn prism_q::optimization::MaxCutSolver::correlations(&mut self, &[f64], &[f64]) -> prism_q::error::Result<prism_q::engines::chronos::ChronosCorrelations>
+pub fn prism_q::optimization::MaxCutSolver::graph(&self) -> &prism_q::graphs::Graph
+pub fn prism_q::optimization::MaxCutSolver::problem(&self) -> &prism_q::optimization::MaxCut
+pub fn prism_q::optimization::MaxCutSolver::report(&self) -> &prism_q::engines::chronos::ChronosReport
+pub fn prism_q::optimization::MaxCutSolver::solve(&mut self, &[f64], &[f64], &prism_q::optimization::MaxCutOptions) -> prism_q::error::Result<prism_q::optimization::MaxCutSolution>
+pub struct prism_q::optimization::MaxCutTimings
+pub prism_q::optimization::MaxCutTimings::bound: core::time::Duration
+pub prism_q::optimization::MaxCutTimings::correlations: core::time::Duration
+pub prism_q::optimization::MaxCutTimings::search: core::time::Duration
+pub prism_q::optimization::MaxCutTimings::starts: core::time::Duration
+pub prism_q::optimization::MaxCutTimings::verification: core::time::Duration
+pub struct prism_q::optimization::SearchResult
+pub prism_q::optimization::SearchResult::best: prism_q::optimization::CutAssignment
+pub prism_q::optimization::SearchResult::candidates: alloc::vec::Vec<prism_q::optimization::CandidateHistory>
+pub prism_q::optimization::SearchResult::cut_size: u64
+pub prism_q::optimization::SearchResult::seed: u64
+pub prism_q::optimization::SearchResult::termination: prism_q::optimization::Termination
+pub prism_q::optimization::SearchResult::timings: prism_q::optimization::StageTimings
+pub prism_q::optimization::SearchResult::winner: usize
+pub struct prism_q::optimization::SearchRng(_)
+impl prism_q::optimization::SearchRng
+pub fn prism_q::optimization::SearchRng::annealing(u64, usize) -> Self
+pub fn prism_q::optimization::SearchRng::forest(u64, usize) -> Self
+pub fn prism_q::optimization::SearchRng::restarts(u64, usize) -> Self
+pub struct prism_q::optimization::SearchSchedule
+pub prism_q::optimization::SearchSchedule::final_forest_updates: usize
+pub prism_q::optimization::SearchSchedule::final_temperature: f64
+pub prism_q::optimization::SearchSchedule::finalists: usize
+pub prism_q::optimization::SearchSchedule::forest_updates: usize
+pub prism_q::optimization::SearchSchedule::initial_temperature: f64
+pub prism_q::optimization::SearchSchedule::restart_forest_updates: usize
+pub prism_q::optimization::SearchSchedule::restarts: usize
+pub prism_q::optimization::SearchSchedule::seed: u64
+pub prism_q::optimization::SearchSchedule::sweeps: usize
+pub prism_q::optimization::SearchSchedule::time_limit: core::option::Option<core::time::Duration>
+pub prism_q::optimization::SearchSchedule::walk_length: usize
+pub prism_q::optimization::SearchSchedule::walks: usize
+impl core::default::Default for prism_q::optimization::SearchSchedule
+pub fn prism_q::optimization::SearchSchedule::default() -> Self
+pub struct prism_q::optimization::SpectralCertificate
+pub prism_q::optimization::SpectralCertificate::bound: u64
+pub prism_q::optimization::SpectralCertificate::degree: u32
+pub prism_q::optimization::SpectralCertificate::num_vertices: usize
+pub prism_q::optimization::SpectralCertificate::r_denominator: u64
+pub prism_q::optimization::SpectralCertificate::r_numerator: u64
+pub prism_q::optimization::SpectralCertificate::trace: u128
+impl prism_q::optimization::SpectralCertificate
+pub const prism_q::optimization::SpectralCertificate::DEFAULT_DEGREE: u32
+pub fn prism_q::optimization::SpectralCertificate::verify(&self, &prism_q::graphs::Graph) -> prism_q::error::Result<()>
+pub struct prism_q::optimization::SpectralOptions
+pub prism_q::optimization::SpectralOptions::combinations: usize
+pub prism_q::optimization::SpectralOptions::eigenvectors: usize
+pub prism_q::optimization::SpectralOptions::max_products: usize
+pub prism_q::optimization::SpectralOptions::seed: u64
+pub prism_q::optimization::SpectralOptions::tolerance: f64
+impl core::default::Default for prism_q::optimization::SpectralOptions
+pub fn prism_q::optimization::SpectralOptions::default() -> Self
+pub struct prism_q::optimization::SpectralStarts
+pub prism_q::optimization::SpectralStarts::assignments: alloc::vec::Vec<prism_q::optimization::CutAssignment>
+pub prism_q::optimization::SpectralStarts::eigenpairs: prism_q::optimization::EigenPairs
+pub struct prism_q::optimization::StageTimings
+pub prism_q::optimization::StageTimings::annealing: core::time::Duration
+pub prism_q::optimization::StageTimings::forest: core::time::Duration
+pub prism_q::optimization::StageTimings::greedy: core::time::Duration
+pub prism_q::optimization::StageTimings::restarts: core::time::Duration
+pub fn prism_q::optimization::bipartition(&prism_q::graphs::Graph) -> core::option::Option<prism_q::optimization::CutAssignment>
+pub fn prism_q::optimization::cubic_cut_bound(&prism_q::graphs::Graph, u32) -> prism_q::optimization::CutBound
+pub fn prism_q::optimization::improve_cuts(&prism_q::graphs::Graph, &[prism_q::optimization::CutAssignment], &prism_q::optimization::SearchSchedule) -> prism_q::error::Result<prism_q::optimization::SearchResult>
+pub fn prism_q::optimization::largest_eigenpairs(&prism_q::graphs::Graph, &[f64], usize, u64, f64, usize) -> prism_q::error::Result<prism_q::optimization::EigenPairs>
+pub fn prism_q::optimization::random_starts(usize, usize, u64) -> alloc::vec::Vec<prism_q::optimization::CutAssignment>
+pub fn prism_q::optimization::spectral_starts(&prism_q::graphs::Graph, &[f64], &prism_q::optimization::SpectralOptions) -> prism_q::error::Result<prism_q::optimization::SpectralStarts>
+pub fn prism_q::optimization::verify_cut(&prism_q::graphs::Graph, &prism_q::optimization::CutAssignment, u64) -> prism_q::error::Result<u64>
 pub mod prism_q::qec
 pub mod prism_q::qec::coherent_bmps
 pub enum prism_q::qec::coherent_bmps::CoherentSurfaceNoise
@@ -5328,9 +5642,13 @@ pub prism_q::ResolvedBackend::TensorNetworkBp
 #[non_exhaustive] pub enum prism_q::ResourceKind
 pub prism_q::ResourceKind::Amplitudes
 pub prism_q::ResourceKind::DeviceBytes
+pub prism_q::ResourceKind::Edges
 pub prism_q::ResourceKind::Elements
 pub prism_q::ResourceKind::Entries
+pub prism_q::ResourceKind::HostBytes
+pub prism_q::ResourceKind::Nodes
 pub prism_q::ResourceKind::Qubits
+pub prism_q::ResourceKind::Terms
 impl core::fmt::Display for prism_q::error::ResourceKind
 pub fn prism_q::error::ResourceKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 #[non_exhaustive] pub enum prism_q::RouteRule
@@ -6554,6 +6872,7 @@ pub struct prism_q::PreparedCircuit
 impl prism_q::PreparedCircuit
 pub fn prism_q::PreparedCircuit::bind(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
 pub fn prism_q::PreparedCircuit::bind_fused(&mut self, &[f64]) -> prism_q::error::Result<&prism_q::circuit::Circuit>
+pub fn prism_q::PreparedCircuit::compile_pauli_quotient(&mut self, &prism_q::PauliObservable, &prism_q::engines::unified_pauli::quotient::PauliQuotientOptions) -> prism_q::error::Result<alloc::sync::Arc<prism_q::engines::unified_pauli::quotient::CompiledPauliQuotient>>
 pub fn prism_q::PreparedCircuit::compile_surrogate(&mut self, &prism_q::PauliObservable, &prism_q::engines::surrogate::SurrogateOptions, u64) -> prism_q::error::Result<prism_q::engines::surrogate::TrigonometricSurrogate>
 pub fn prism_q::PreparedCircuit::expectation_gradient(&mut self, &[f64], &prism_q::PauliObservable, u64) -> prism_q::error::Result<prism_q::ExpectationGradient>
 pub fn prism_q::PreparedCircuit::expectation_gradient_many<V: core::convert::AsRef<[f64]> + core::marker::Sync>(&mut self, &[V], &prism_q::PauliObservable, u64) -> prism_q::error::Result<alloc::vec::Vec<prism_q::ExpectationGradient>>

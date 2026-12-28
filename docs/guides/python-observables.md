@@ -161,3 +161,35 @@ grad = dag.evaluate([0.3, 0.7])
 one_shot = run_noisy_expectation_gradient(circuit, hamiltonian, params, noise, opts)
 assert grad.exact and abs(grad.value - one_shot.value) < 1e-12
 ```
+
+### Compiled exact expectations (`compile_pauli_quotient`)
+
+`PreparedCircuit.compile_pauli_quotient(hamiltonian, ordering="auto")` compiles a noiseless
+expectation to a graph that answers any binding exactly, with gradients, often past the
+statevector cap. It pays when one circuit and Hamiltonian are evaluated many times; pass
+that count as `expected_evaluations` to search harder for a small graph. `report` gives the
+width bounds, sizes and times. A circuit that spreads past a limit such as `max_terms`
+raises `PrismError` with `kind == "resource_limit"`. See
+[Pauli Quotient Propagation](../architecture/pauli-quotient.md) for where it helps.
+
+```python
+import numpy as np
+from prism_q import CircuitBuilder, PauliObservable, PreparedCircuit
+
+n = 40
+builder = CircuitBuilder(n)
+for q in range(n):
+    builder.rx(0.0, q).param(0)
+for q in range(n - 1):
+    builder.rzz(0.0, q, q + 1).param(1)
+for q in range(n):
+    builder.rx(0.0, q).param(2)
+template, slots = builder.build_parametric()
+
+energy = PauliObservable([(1.0, [(q, "Z"), (q + 1, "Z")]) for q in range(n - 1)])
+prepared = PreparedCircuit(template, slots)
+compiled = prepared.compile_pauli_quotient(energy, expected_evaluations=1000)
+value, gradient = compiled.eval_and_grad([0.4, 0.3, 0.7])
+sweep = compiled.eval_many(np.linspace([0, 0, 0], [1, 1, 1], 50))
+assert gradient.shape == (3,) and sweep.shape == (50,)
+```

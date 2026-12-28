@@ -194,6 +194,31 @@ pub(crate) fn auto_spd_work_budget(circuit: &Circuit) -> usize {
     statevector_work(circuit.instructions.len(), circuit.num_qubits) / AUTO_SPD_AMPLITUDES_PER_TERM
 }
 
+/// Support cap of the last sparse probe before a truncating MPS run. `cap` stands unless
+/// `log2_bound`, the structural bound on the circuit's support, promises at most
+/// [`AUTO_SPARSE_MAX_PROBED_SUPPORT`] entries and updating that many at every gate is a
+/// small share of the estimated MPS work. A circuit that could spread further keeps
+/// `cap`, so its probe gives up as early as before.
+pub(in crate::sim) fn sparse_cap_before_mps(
+    circuit: &Circuit,
+    log2_bound: usize,
+    cap: usize,
+    limits: &ResolvedLimits,
+) -> usize {
+    let bound = match crate::limits::checked_pow2(log2_bound) {
+        Some(bound) if bound > cap && bound <= AUTO_SPARSE_MAX_PROBED_SUPPORT => bound,
+        _ => return cap,
+    };
+    let (mps_cost, _) = mps_apply_cost(circuit, limits.auto_mps_bond_dim.value);
+    let updates = statevector_work(circuit.instructions.len(), log2_bound) as f64;
+    if log2_bound <= limits.sparse_qubits.value && updates <= AUTO_SPARSE_PROBE_MPS_SHARE * mps_cost
+    {
+        bound
+    } else {
+        cap
+    }
+}
+
 /// Run the circuit's gates on a sparse map and return the evolved backend when
 /// every step stays within `cap` entries. Declines resets, saves, and anything
 /// after a measurement, whose branch could reach a different support.

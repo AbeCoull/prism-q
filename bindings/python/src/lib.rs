@@ -13,15 +13,18 @@ mod distributed;
 mod error;
 mod gate;
 mod gpu;
+mod graphs;
 mod limits;
 mod noise;
 mod numpy_util;
+mod optimization;
 mod parameter;
 mod pickle;
 mod plan;
 mod program;
 mod pulse;
 mod qec;
+mod quotient;
 mod sampler;
 mod session;
 mod shadow;
@@ -51,6 +54,7 @@ use qec::{
     PySplittingEstimate, PySplittingLevel, PySplittingOptions, PyTesseractDecodeReport,
     PyTesseractDecoder, PyUnionFindDecoder,
 };
+use quotient::{PyCompiledPauliQuotient, PyPauliQuotientReport};
 use sampler::PyCompiledSampler;
 use session::{PySession, PySessionCheckpoint};
 use shadow::{PyClassicalShadow, PyRobustShadowCalibration, PyShadowEnsemble, PyShadowEstimate};
@@ -114,6 +118,8 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<PySurrogateOptions>()?;
     m.add_class::<PySurrogateReport>()?;
     m.add_class::<PyTrigonometricSurrogate>()?;
+    m.add_class::<PyCompiledPauliQuotient>()?;
+    m.add_class::<PyPauliQuotientReport>()?;
     m.add_class::<PySpectralDmOptions>()?;
     m.add_class::<PySpectralDmReport>()?;
     m.add_class::<PySpectralDmGradient>()?;
@@ -185,6 +191,8 @@ fn _prism_q(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(spectral_dm::run_spectral_dm_gradient, m)?)?;
 
     circuit::register_circuits(m)?;
+    graphs::register_graphs(m)?;
+    optimization::register_optimization(m)?;
     pulse::register_pulse(m)?;
 
     Ok(())

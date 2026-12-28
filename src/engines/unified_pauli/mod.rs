@@ -29,10 +29,12 @@ mod lower;
 mod mitm;
 mod pauli_path;
 pub mod primal_dual;
+pub mod quotient;
 mod spd;
 mod spp;
 mod sum;
 
+pub(crate) use dag_ad::{CompiledPauliGradient, gates_reaching};
 pub use dag_ad::{PauliDagAd, PauliDagGradient, PauliDagOptions, run_noisy_expectation_gradient};
 #[cfg(feature = "gpu")]
 pub use gpu::{

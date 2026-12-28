@@ -88,18 +88,21 @@ fn parity_fixture(m: usize) -> (crate::circuit::Circuit, f64) {
 
 #[test]
 fn parity_pairs_need_two_strings_at_any_size() {
-    use super::super::{PauliQuotientOptions, run_pauli_quotient};
+    use super::super::{PauliQuotientOptions, QuotientOrdering, run_pauli_quotient};
     use crate::{PauliObservable, PauliTerm};
     let h = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0)])]).unwrap();
     for m in [3, 6, 10, 12, 30, 64, 128, 256] {
         let (circuit, want) = parity_fixture(m);
-        let got = run_pauli_quotient(&circuit, &h, &PauliQuotientOptions::default()).unwrap();
-        assert!(
-            (got.value - want).abs() < 1e-12,
-            "{m} pairs: {} against {want}",
-            got.value
-        );
-        assert!(got.peak_terms <= 2, "{m} pairs held {}", got.peak_terms);
+        for ordering in [QuotientOrdering::Original, QuotientOrdering::Auto] {
+            let options = PauliQuotientOptions::default().with_ordering(ordering);
+            let got = run_pauli_quotient(&circuit, &h, &options).unwrap();
+            assert!(
+                (got.value - want).abs() < 1e-12,
+                "{m} pairs: {} against {want}",
+                got.value
+            );
+            assert!(got.peak_terms <= 2, "{m} pairs held {}", got.peak_terms);
+        }
     }
 }
 

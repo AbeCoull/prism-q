@@ -7,15 +7,18 @@
 //! agree on the span act as one, so each is dropped or merged exactly. No coefficient is
 //! ever truncated: a run that outgrows its limits returns an error.
 //!
-//! [`run_pauli_quotient`] evaluates at the circuit's own angles.
+//! [`run_pauli_quotient`] evaluates at the circuit's own angles. It first looks for an
+//! order of the commuting rotations that keeps fewer strings apart.
 
 mod flag;
 mod frame;
 mod gf2;
 mod numeric;
 mod options;
+mod order;
+mod plan;
 #[cfg(test)]
 mod tests;
 
 pub use numeric::{PauliQuotientResult, run_pauli_quotient};
-pub use options::PauliQuotientOptions;
+pub use options::{PauliQuotientOptions, QuotientOrdering};

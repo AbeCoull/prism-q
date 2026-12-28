@@ -104,6 +104,18 @@ count unless a time limit cuts the run short.
 
 `verify_cut` counts the final cut by a separate loop before a solution is returned.
 
+```python
+import prism_q as pq
+
+problem = pq.optimization.MaxCut(pq.graphs.from_csv("graph.csv"))
+solver = problem.compile(engine="chronos", qaoa_depth=3)
+result = solver.solve(
+    beta=[0.61, 0.46, 0.24], gamma=[0.42, 0.80, 0.94], seed=105, compute_upper_bound=True
+)
+print(result.objective, result.upper_bound, result.guaranteed_ratio)
+baseline = problem.solve_classical("spectral", seed=105)
+```
+
 ## Upper bound
 
 For a simple cubic graph the smallest eigenvalue of the adjacency matrix bounds the cut.

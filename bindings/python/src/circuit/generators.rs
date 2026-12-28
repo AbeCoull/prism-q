@@ -9,6 +9,8 @@ use pyo3::prelude::*;
 use pyo3::types::PyModule;
 
 use crate::error::{PyPrismResult, invalid};
+use crate::graphs::PyGraph;
+use crate::numpy_util::F64Vec;
 use crate::parameter::PyParameters;
 use crate::program::Raised;
 
@@ -200,6 +202,21 @@ fn random_clifford(n: usize, seed: u64) -> PyPrismResult<PyCircuit> {
     Ok(PyCircuit(circuits::random_clifford_circuit(n, seed)))
 }
 
+/// MaxCut QAOA state of `graph`: `Rzz(-gamma w)` on every edge, then `Rx(2 beta)`, per layer.
+#[pyfunction]
+fn maxcut_qaoa(graph: &PyGraph, beta: F64Vec, gamma: F64Vec) -> PyPrismResult<PyCircuit> {
+    if beta.len() != gamma.len() {
+        return Err(invalid(format!(
+            "expected one beta and one gamma per layer, got {} and {}",
+            beta.len(),
+            gamma.len()
+        )));
+    }
+    Ok(PyCircuit(circuits::maxcut_qaoa_circuit(
+        &graph.0, &beta, &gamma,
+    )))
+}
+
 /// Build and register the `prism_q.circuits` submodule.
 pub fn register_circuits(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     let m = PyModule::new(parent.py(), "circuits")?;
@@ -212,6 +229,7 @@ pub fn register_circuits(parent: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(clifford_heavy, &m)?)?;
     m.add_function(wrap_pyfunction!(clifford_random_pairs, &m)?)?;
     m.add_function(wrap_pyfunction!(qaoa, &m)?)?;
+    m.add_function(wrap_pyfunction!(maxcut_qaoa, &m)?)?;
     m.add_function(wrap_pyfunction!(single_qubit_rotation, &m)?)?;
     m.add_function(wrap_pyfunction!(clifford_t, &m)?)?;
     m.add_function(wrap_pyfunction!(quantum_volume, &m)?)?;

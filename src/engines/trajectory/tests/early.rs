@@ -97,6 +97,26 @@ fn plan_declines_deep_narrow_and_unsupported_circuits() {
     assert!(!plan(&narrow, &depolarizing(&narrow, 1e-3)));
 }
 
+// The device golden tests compare seeded records with the host on these two shapes, which
+// holds only while the host groups their shots.
+#[test]
+fn plan_leaves_the_device_parity_circuits_to_grouped_runs() {
+    let limits = ResolvedLimits::process_default();
+    for (mut circuit, p, shots) in [
+        (crate::circuits::random_circuit(14, 48, 42), 0.001, 24),
+        (
+            crate::circuits::hardware_efficient_ansatz(14, 16, 42),
+            0.0015,
+            512,
+        ),
+    ] {
+        circuit.measure_all();
+        let noise = NoiseModel::uniform_depolarizing(&circuit, p);
+        assert!(EarlySchedule::plan(&circuit, &noise, shots, &limits).is_none());
+        assert!(PauliGroups::sample(&circuit, &noise, shots, 42).is_some());
+    }
+}
+
 /// Nine qubits on a grid with noise on a barrier, readout error, crossed classical bits
 /// and one qubit left unmeasured, against the density matrix. `cost` 0 runs every shot
 /// early, and the default splits the shots between early and dense runs.

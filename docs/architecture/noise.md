@@ -136,6 +136,15 @@ own stream. The distribution is right but the shots differ, seed for seed, from 
 per-shot path. When distinct patterns exceed nine tenths of the shots, the run falls back
 to one trajectory per shot.
 
+From 14 qubits and 16 shots up, a shallow circuit can cost less a shot at a time. Terminal measurements
+commute with gates on other qubits, so a shot can finish one light cone after another,
+measure each qubit after its last gate, and drop it from the register. `EarlySchedule`
+looks for such an order, keeping the order of the instructions on every qubit and each
+instruction's noise beside it. Where one shot visits at least nine times fewer amplitudes
+than a dense run and its register stays under 19 qubits, each error pattern takes the
+cheaper path: one dense run shared by its shots, or its shots early. The shots without an
+error usually share the dense run.
+
 Amplitude and phase damping on the host statevector share a prefix of gates: everything
 before the first instruction that is not a gate or barrier, or whose events include a
 channel other than Pauli, depolarizing or damping. Until a shot draws below a damping

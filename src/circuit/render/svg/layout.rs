@@ -120,8 +120,8 @@ pub(super) fn layout<'a>(
             let mut condition = None;
             match &op.kind {
                 OpKind::Measure { .. } => {}
-                OpKind::Conditional(test) => {
-                    condition = Some(Box::new(feedback::Label::new(op, test, opts)));
+                OpKind::Conditional(guard) => {
+                    condition = Some(Box::new(feedback::Label::new(op, &guard.condition, opts)));
                 }
                 OpKind::Barrier | OpKind::Save => {
                     shared = opts.moment_width * 0.4;

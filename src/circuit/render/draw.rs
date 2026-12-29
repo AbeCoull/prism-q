@@ -141,9 +141,11 @@ impl GridCell {
 fn cell_label(op: &PlacedOp) -> Cow<'_, str> {
     match &op.kind {
         OpKind::Measure { cbit } => Cow::Owned(format!("M{cbit}")),
-        OpKind::Conditional(condition) => {
-            Cow::Owned(format!("{}?{}", condition_label(condition), op.label))
-        }
+        OpKind::Conditional(guard) => Cow::Owned(format!(
+            "{}?{}",
+            condition_label(&guard.condition),
+            op.label
+        )),
         _ => Cow::Borrowed(&op.label),
     }
 }

@@ -309,8 +309,8 @@ pub(super) fn emit_moment_ops(svg: &mut String, l: &SvgLayout, opts: &SvgOptions
                 }
             }
 
-            OpKind::Conditional(condition) => {
-                feedback::emit(svg, l, opts, placed, condition, &tip, &mc);
+            OpKind::Conditional(guard) => {
+                feedback::emit(svg, l, opts, placed, &guard.cbits, &tip, &mc);
             }
         }
     }

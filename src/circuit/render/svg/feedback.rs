@@ -73,7 +73,7 @@ pub(super) fn emit(
     layout: &SvgLayout,
     opts: &SvgOptions,
     placed: &super::PositionedOp<'_>,
-    condition: &ClassicalCondition,
+    cbits: &[usize],
     tip: &str,
     mc: &str,
 ) {
@@ -81,13 +81,9 @@ pub(super) fn emit(
     let op = placed.op;
     let label = placed.condition.as_ref().unwrap();
     let (first, bottom) = layout.wires.span(op).unwrap();
-    let mut last = None;
-    condition.for_each_bit(|bit| {
-        last = Some(bit.max(last.unwrap_or(0)));
-    });
     let top = layout.wire_y(first, opts);
-    let end = match last {
-        Some(bit) => layout.classical_y(bit, opts),
+    let end = match cbits.last() {
+        Some(&bit) => layout.classical_y(bit, opts),
         None => layout.wire_y(bottom, opts),
     };
     let _ = writeln!(
@@ -95,7 +91,7 @@ pub(super) fn emit(
         "<path class=\"condition-read\" d=\"M{x:.1} {top:.1} V{end:.1}\" \
          stroke=\"var(--text)\" stroke-width=\"1.3\" stroke-dasharray=\"4 3\"/>"
     );
-    condition.for_each_bit(|bit| {
+    for &bit in cbits {
         let _ = writeln!(
             svg,
             "<rect class=\"condition-bit\" x=\"{:.1}\" y=\"{:.1}\" width=\"7\" height=\"7\" \
@@ -103,7 +99,7 @@ pub(super) fn emit(
             x - 3.5,
             layout.classical_y(bit, opts) - 3.5,
         );
-    });
+    }
 
     let cat_class = super::category(op).css_class();
     let w = label.width;

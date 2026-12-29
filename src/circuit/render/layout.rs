@@ -1,6 +1,6 @@
 use crate::circuit::{
     Circuit, ClassicalCondition, Instruction, SmallVec, collect_body_condition_bits,
-    collect_condition_bits, for_each_measure,
+    for_each_measure,
 };
 use crate::gates::Gate;
 
@@ -20,8 +20,29 @@ pub(super) enum OpKind {
     Save,
     Measure { cbit: usize },
     Reset,
-    Conditional(ClassicalCondition),
+    Conditional(Box<Guard>),
     MultiFused,
+}
+
+pub(super) struct Guard {
+    pub(super) condition: ClassicalCondition,
+    /// Distinct wires in ascending order, independent of the predicate's term order.
+    pub(super) cbits: SmallVec<[usize; 2]>,
+}
+
+impl OpKind {
+    fn conditional(condition: &ClassicalCondition) -> Self {
+        let mut cbits = SmallVec::new();
+        condition.for_each_bit(|bit| cbits.push(bit));
+        if matches!(condition, ClassicalCondition::Parity { .. }) {
+            cbits.sort_unstable();
+            cbits.dedup();
+        }
+        Self::Conditional(Box::new(Guard {
+            condition: condition.clone(),
+            cbits,
+        }))
+    }
 }
 
 fn classify_op(gate: &Gate, targets: &[usize]) -> OpKind {
@@ -111,12 +132,12 @@ pub(super) fn assign_moments(circuit: &Circuit) -> Vec<Vec<PlacedOp>> {
                 condition, gate, ..
             } => (
                 gate.to_string(),
-                OpKind::Conditional(condition.clone()),
+                OpKind::conditional(condition),
                 Some(gate.clone()),
             ),
             Instruction::Region(region) => (
                 format!("if[{}]", region.body().len()),
-                OpKind::Conditional(region.condition().clone()),
+                OpKind::conditional(region.condition()),
                 None,
             ),
         };
@@ -128,8 +149,8 @@ pub(super) fn assign_moments(circuit: &Circuit) -> Vec<Vec<PlacedOp>> {
         };
         match &op.kind {
             OpKind::Measure { cbit } => writes.push(*cbit),
-            OpKind::Conditional(condition) => {
-                collect_condition_bits(condition, &mut reads);
+            OpKind::Conditional(guard) => {
+                reads.extend_from_slice(&guard.cbits);
                 if let Instruction::Region(region) = inst {
                     collect_body_condition_bits(region.body(), &mut reads);
                     for_each_measure(region.body(), &mut |_, bit| writes.push(bit));

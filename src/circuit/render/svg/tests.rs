@@ -774,22 +774,41 @@ fn heatmap_distinguishes_saved_states_from_barriers() {
     );
 }
 
+fn assert_condition_wire(svg: &str, bits: &[usize]) {
+    let mut paths = svg
+        .lines()
+        .filter(|line| line.contains("class=\"condition-read\""));
+    let path = paths.next().expect("missing classical control wire");
+    assert!(paths.next().is_none());
+    assert!(path.contains("stroke-dasharray=\"4 3\""));
+    let last = bits.iter().max().unwrap();
+    let end = x_before(svg, &format!("aria-label=\"c[{last}]\""), " y=\"");
+    assert!(path.contains(&format!(" V{end:.1}\"")), "{path}");
+    assert_eq!(svg.matches("class=\"condition-bit\"").count(), bits.len());
+    for bit in bits {
+        assert!(svg.contains(&format!("aria-label=\"Read c[{bit}]\"")));
+    }
+}
+
 #[test]
-fn register_condition_marks_each_bit_read() {
-    let circuit = CircuitBuilder::new_with_classical(1, 4)
-        .conditional(
-            crate::circuit::ClassicalCondition::RegisterEquals {
-                offset: 1,
-                size: 3,
-                value: 5,
-            },
-            Gate::X,
-            &[0],
-        )
-        .build();
-    let svg = circuit.to_svg(&SvgOptions::default());
-    assert_eq!(svg.matches("class=\"condition-bit\"").count(), 3);
-    assert_eq!(svg.matches("class=\"condition-read\"").count(), 1);
+fn bit_and_register_conditions_keep_their_wires_when_negated() {
+    use crate::circuit::ClassicalCondition::{BitIsOne, BitIsZero, RegisterEquals};
+    let register = RegisterEquals {
+        offset: 1,
+        size: 3,
+        value: 5,
+    };
+    for (condition, bits) in [
+        (BitIsOne(2), &[2][..]),
+        (BitIsZero(2), &[2]),
+        (register.negate(), &[1, 2, 3]),
+        (register, &[1, 2, 3]),
+    ] {
+        let circuit = CircuitBuilder::new_with_classical(1, 5)
+            .conditional(condition, Gate::X, &[0])
+            .build();
+        assert_condition_wire(&circuit.to_svg(&SvgOptions::default()), bits);
+    }
 }
 
 #[test]
@@ -807,12 +826,23 @@ fn parity_condition_marks_only_its_inputs() {
         )
         .build();
     let svg = circuit.to_svg(&SvgOptions::default());
-    assert_eq!(svg.matches("class=\"condition-bit\"").count(), 2);
+    assert_condition_wire(&svg, &[0, 2]);
     assert!(svg.rfind("gate gate-meas").unwrap() < svg.find("class=\"condition-read\"").unwrap());
     assert!(svg.contains("X on q[2] if c[0] ⊕ c[2] = 1</title>"));
-    assert!(svg.contains("Read c[0]"));
-    assert!(svg.contains("Read c[2]"));
-    assert!(!svg.contains("Read c[1]"));
+}
+
+#[test]
+fn repeated_parity_terms_share_one_marker_per_wire() {
+    let condition = crate::circuit::ClassicalCondition::Parity {
+        bits: Box::new([3, 1, 3, 0]),
+        expected: false,
+    };
+    let circuit = CircuitBuilder::new_with_classical(1, 5)
+        .conditional(condition, Gate::X, &[0])
+        .build();
+    let svg = circuit.to_svg(&SvgOptions::default());
+    assert_condition_wire(&svg, &[0, 1, 3]);
+    assert!(svg.contains(">if c[3] ⊕ c[1] ⊕ c[3] ⊕ c[0] = 0</text>"));
 }
 
 #[test]

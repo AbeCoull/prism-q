@@ -104,3 +104,30 @@ def test_jupyter_display_is_a_static_svg():
     assert "prefers-color-scheme" in svg
     assert "@keyframes" not in svg
     assert circuits.ghz(200)._repr_svg_().startswith("<svg")
+
+
+def test_counts_jupyter_display_is_a_themed_bar_chart():
+    circuit = CircuitBuilder(2, 2).h(0).cx(0, 1).measure_all().build()
+    result = simulate(circuit).seed(42).sample_counts(1000)
+    svg = result._repr_svg_()
+    assert svg.startswith("<svg") and svg.endswith("</svg>")
+    assert "prefers-color-scheme" in svg
+    assert "1000 shots" in svg
+    for bits, count in result.counts().items():
+        assert f">{bits}</text>" in svg
+        assert f">{count} (" in svg
+    assert ">other</text>" not in svg
+
+
+def test_counts_jupyter_display_folds_the_tail_into_other():
+    builder = CircuitBuilder(5, 5)
+    for q in range(5):
+        builder.h(q)
+    result = simulate(builder.measure_all().build()).seed(42).sample_counts(4000)
+    counts = result.counts()
+    assert len(counts) > 16
+    svg = result._repr_svg_()
+    assert svg.count('<g class="bar">') == 16
+    assert svg.count('<g class="other">') == 1
+    top = sorted(counts.values(), reverse=True)
+    assert f">{sum(top[16:])} (" in svg

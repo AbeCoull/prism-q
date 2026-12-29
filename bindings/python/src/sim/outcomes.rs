@@ -437,6 +437,12 @@ impl PyCountsResult {
         self.metadata.clone()
     }
 
+    /// Jupyter rich display: a bar chart of the 16 most frequent bitstrings, the
+    /// rest summed into an `other` bar, following the page theme.
+    fn _repr_svg_(&self) -> String {
+        super::counts_svg::counts_svg(&self.counts, self.num_classical_bits)
+    }
+
     fn __repr__(&self) -> String {
         format!(
             "CountsResult(distinct={}, num_classical_bits={})",

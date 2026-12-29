@@ -1,6 +1,7 @@
 //! Simulation builder, Pauli observable helpers, and result types.
 
 mod builder;
+mod counts_svg;
 mod outcomes;
 mod pauli;
 mod results;

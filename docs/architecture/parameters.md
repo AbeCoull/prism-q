@@ -161,12 +161,28 @@ Gates sharing a slot are shifted one at a time and their contributions summed. S
 them together gives a different quantity: two `Rx(θ)` on one qubit under `⟨Z⟩` give
 `cos 2θ`, whose joint ±π/2 shift is zero rather than `-2 sin 2θ`.
 
-Cost is `1 + 2 * links` evaluations against the adjoint's one, with no light cone
-pruning: a trainable gate with a zero gradient is still evaluated twice. Evaluations run
+Cost is at most `1 + 2 * links` evaluations against the adjoint's one. A backward cone
+finds the terms each trainable gate can move, judging the gate by its kind so the answer
+holds at every angle. A gate no term sees is not evaluated. Where the route pays for each
+term, as the tensor network does, a shift evaluates only the terms its gate can move; a
+held state answers every term from one run, so there it reads them all. Evaluations run
 in sequence, because each already drives a Rayon parallel backend run and several in
 flight would multiply peak state memory by the parameter count, the resource this path
 exists to stay under. With a noise model, only the density matrix kinds and `PauliPath`
 accept the pair ([noise across the terminals](./engine.md#noise-across-the-terminals)).
+
+Under `Auto`, with no noise and no start state, circuits from 10 qubits first try to
+compile the gradient instead of shifting. Each Hamiltonian term is propagated backward
+through the gates that reach it into the arena [`PauliDagAd`](#noisy-reverse-mode-gradients)
+uses, exactly, and one forward and one backward pass then give the value and every
+derivative. Strings the remaining gates cannot tell apart are merged, as
+[Pauli quotient propagation](./pauli-quotient.md) describes. The compile stops, and the
+shifted evaluations run, when a term still spreads to too many strings or the graph outgrows
+a budget set by what those evaluations would cost. Shallow QAOA, Trotter steps, local
+observables, two hardware-efficient layers past 12 qubits and wide parities of shallow
+chains compile. `PreparedCircuit` allows the compile a larger budget, because it holds the
+graph, or the verdict that there is none, until another observable asks. An
+explicit backend always runs the shifted evaluations.
 
 ## Noisy reverse-mode gradients
 
@@ -186,6 +202,15 @@ on noisy variational circuits:
   `run_spectral_dm_gradient_with_gpu` (`gpu` feature). Checkpoints spill to host memory
   when device VRAM falls below headroom, and `SpectralDmReport::discarded_trace` bounds
   the L1 trace distance lost to rank compression.
+
+## Compiled exact expectations
+
+`PreparedCircuit::compile_pauli_quotient(&observable, &options)` returns a
+`CompiledPauliQuotient`, a graph over the sines and cosines of the parameters. `eval`,
+`eval_many`, `eval_and_grad` and `eval_and_grad_many` replay it at any binding, exactly.
+Limits in `PauliQuotientOptions` stop a compile that spreads too far, and nothing is
+truncated. [Pauli Quotient Propagation](./pauli-quotient.md) covers the method and where it
+helps.
 
 ## Trigonometric TCI surrogate
 

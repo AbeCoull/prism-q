@@ -127,3 +127,102 @@ fn cu1_is_a_controlled_phase() {
     let phase = gate.controlled_phase().expect("a controlled phase");
     assert!((phase - num_complex::Complex64::new(0.0, 1.0)).norm() < 1e-12);
 }
+
+/// The angle of the only gate in `source`, an `rx`.
+fn rx_angle(source: &str) -> f64 {
+    let circuit = parse(source).unwrap_or_else(|e| panic!("`{source}`: {e}"));
+    match circuit.instructions.as_slice() {
+        [
+            Instruction::Gate {
+                gate: Gate::Rx(angle),
+                ..
+            },
+        ] => *angle,
+        other => panic!("`{source}`: expected one rx, got {other:?}"),
+    }
+}
+
+fn assert_angle(source: &str, expected: f64) {
+    let angle = rx_angle(source);
+    assert!(
+        (angle - expected).abs() < 1e-12,
+        "`{source}`: got {angle}, expected {expected}"
+    );
+}
+
+// OpenQASM 2 has reals only, and `^` is a power binding tighter than a sign.
+#[test]
+fn a_version_2_angle_is_real_arithmetic() {
+    use std::f64::consts::PI;
+    for (angle, expected) in [
+        ("1/2", 0.5),
+        ("3/4*pi", 0.75 * PI),
+        ("(1+1)/(2+2)", 0.5),
+        ("7/2/2", 1.75),
+        ("sin(1/2)", 0.5f64.sin()),
+        ("ln(2)/3", 2.0f64.ln() / 3.0),
+        ("2^3", 8.0),
+        ("2^3^2", 512.0),
+        ("2^-1", 0.5),
+        ("-2^2", -4.0),
+        ("2*3^2", 18.0),
+        ("1/2^2", 0.25),
+        ("pi^2/4", PI * PI / 4.0),
+        ("3*pi/4", 0.75 * PI),
+    ] {
+        for version in ["2.0", "2"] {
+            assert_angle(
+                &format!("OPENQASM {version};\nqreg q[1];\nrx({angle}) q[0];"),
+                expected,
+            );
+        }
+    }
+}
+
+#[test]
+fn a_version_2_gate_body_and_its_arguments_are_real_arithmetic() {
+    assert_angle(
+        "OPENQASM 2.0;\nqreg q[1];\ngate g(a) x { rx(a/2 + 1/2) x; }\ng(1/4) q[0];",
+        0.625,
+    );
+    assert_angle(
+        "OPENQASM 2.0;\nqreg q[1];\ngate g(a) x { rx(a^2) x; }\ng(3) q[0];",
+        9.0,
+    );
+}
+
+#[test]
+fn a_version_3_angle_keeps_integer_division_and_exclusive_or() {
+    for header in ["OPENQASM 3.0;\n", "OPENQASM 3;\n", ""] {
+        for (angle, expected) in [("1/2", 0.0), ("7/2", 3.0), ("2^3", 1.0), ("2**3", 8.0)] {
+            assert_angle(&format!("{header}qubit[1] q;\nrx({angle}) q[0];"), expected);
+        }
+    }
+}
+
+// Sizes, subscripts and subroutine arguments still count in whole numbers.
+#[test]
+fn a_version_2_header_leaves_integers_outside_angles_alone() {
+    let circuit = parse("OPENQASM 2.0;\nqreg q[7/2];\nx q[3/2];").unwrap();
+    assert_eq!(circuit.num_qubits, 3);
+    assert!(matches!(
+        &circuit.instructions[..],
+        [Instruction::Gate { targets, .. }] if targets.as_slice() == [1]
+    ));
+    assert_angle(
+        "OPENQASM 2.0;\nqreg q[1];\narray[float[64], 2] a = {0.25, 0.75};\nrx(a[3/2]/3) q[0];",
+        0.25,
+    );
+    assert_angle(
+        "OPENQASM 2.0;\nqreg q[1];\ndef f(int n, qubit a) { rx(n) a; }\nf(3, q[0]);",
+        3.0,
+    );
+}
+
+#[test]
+fn a_version_2_angle_divided_by_zero_is_rejected() {
+    assert!(matches!(
+        parse("OPENQASM 2.0;\nqreg q[1];\nrx(1/0) q[0];"),
+        Err(PrismError::Parse { line: 3, .. })
+    ));
+}

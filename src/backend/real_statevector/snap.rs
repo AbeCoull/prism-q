@@ -374,3 +374,195 @@ pub(super) fn snap_real_circuit(circuit: &Circuit) -> Cow<'_, Circuit> {
     snap_instructions_in_place(&mut out.instructions);
     Cow::Owned(out)
 }
+
+/// Detect a non-empty qubit bitmask `M` whose local diagonal gauge `D = prod_{q in M} S_q`
+/// conjugates every gate in `circuit` into a strictly real gate while leaving `|0...0>`
+/// and Z-basis measurements invariant.
+pub(crate) fn detect_s_gauge_real(circuit: &Circuit) -> Option<u64> {
+    let n = circuit.num_qubits;
+    if n == 0 || n > 64 {
+        return None;
+    }
+    let mut must_in = 0u64;
+    let mut must_out = 0u64;
+    let mut swaps: Vec<(usize, usize)> = Vec::new();
+    let mut has_entangling = false;
+    let mut has_non_clifford = false;
+
+    for inst in &circuit.instructions {
+        match inst {
+            Instruction::Gate { gate, targets } => {
+                if targets.len() >= 2 {
+                    has_entangling = true;
+                }
+                match gate {
+                    Gate::Id | Gate::Z | Gate::Cz => {}
+                    Gate::Rx(theta) => {
+                        if !theta.is_finite() {
+                            return None;
+                        }
+                        must_in |= 1u64 << targets[0];
+                        has_non_clifford = true;
+                    }
+                    Gate::Y => {
+                        must_in |= 1u64 << targets[0];
+                    }
+                    Gate::H | Gate::X => {
+                        must_out |= 1u64 << targets[0];
+                    }
+                    Gate::Ry(theta) => {
+                        if !theta.is_finite() {
+                            return None;
+                        }
+                        must_out |= 1u64 << targets[0];
+                        has_non_clifford = true;
+                    }
+                    Gate::Cx => {
+                        must_out |= 1u64 << targets[1];
+                    }
+                    Gate::Swap => {
+                        swaps.push((targets[0], targets[1]));
+                    }
+                    Gate::S
+                    | Gate::Sdg
+                    | Gate::T
+                    | Gate::Tdg
+                    | Gate::SX
+                    | Gate::SXdg
+                    | Gate::Rz(_)
+                    | Gate::P(_)
+                    | Gate::Rzz(_)
+                    | Gate::Cu(_)
+                    | Gate::Mcu(_)
+                    | Gate::Fused(_)
+                    | Gate::BatchPhase(_)
+                    | Gate::BatchRzz(_)
+                    | Gate::DiagonalBatch(_)
+                    | Gate::MultiFused(_)
+                    | Gate::Fused2q(_)
+                    | Gate::Multi2q(_)
+                    | Gate::QftBlock { .. }
+                    | Gate::PauliRot(_)
+                    | Gate::MultiPauliRot(_)
+                    | Gate::Unitary(_) => return None,
+                }
+            }
+            Instruction::Measure { .. }
+            | Instruction::Reset { .. }
+            | Instruction::Barrier { .. } => {}
+            Instruction::Conditional { .. } | Instruction::Region(_) | Instruction::Save { .. } => {
+                return None;
+            }
+        }
+    }
+
+    if !has_entangling || !has_non_clifford || must_in == 0 {
+        return None;
+    }
+    loop {
+        let prev = (must_in, must_out);
+        for &(a, b) in &swaps {
+            let ba = 1u64 << a;
+            let bb = 1u64 << b;
+            if (must_in & (ba | bb)) != 0 {
+                must_in |= ba | bb;
+            }
+            if (must_out & (ba | bb)) != 0 {
+                must_out |= ba | bb;
+            }
+        }
+        if (must_in, must_out) == prev {
+            break;
+        }
+    }
+    if (must_in & must_out) != 0 {
+        return None;
+    }
+    Some(must_in)
+}
+
+/// Conjugate `circuit` by `D = prod_{q in mask} S_q` (`G -> D G D^\dagger`), yielding a
+/// strictly real circuit with identical computational-basis probabilities.
+pub(crate) fn conjugate_circuit_by_s_gauge(circuit: &Circuit, mask: u64) -> Circuit {
+    let mut out = circuit.clone();
+    let neg_x = [
+        [Complex64::new(0.0, 0.0), Complex64::new(-1.0, 0.0)],
+        [Complex64::new(-1.0, 0.0), Complex64::new(0.0, 0.0)],
+    ];
+    for inst in &mut out.instructions {
+        if let Instruction::Gate { gate, targets } = inst
+            && let Some(&q) = targets.first()
+            && q < 64
+            && ((mask >> q) & 1) != 0
+        {
+            match *gate {
+                Gate::Rx(theta) => *gate = Gate::Ry(theta),
+                Gate::Y => *gate = Gate::Fused(Box::new(neg_x)),
+                Gate::Id
+                | Gate::X
+                | Gate::Z
+                | Gate::H
+                | Gate::S
+                | Gate::Sdg
+                | Gate::T
+                | Gate::Tdg
+                | Gate::SX
+                | Gate::SXdg
+                | Gate::Ry(_)
+                | Gate::Rz(_)
+                | Gate::P(_)
+                | Gate::Rzz(_)
+                | Gate::Cx
+                | Gate::Cz
+                | Gate::Swap
+                | Gate::Cu(_)
+                | Gate::Mcu(_)
+                | Gate::Fused(_)
+                | Gate::BatchPhase(_)
+                | Gate::BatchRzz(_)
+                | Gate::DiagonalBatch(_)
+                | Gate::MultiFused(_)
+                | Gate::Fused2q(_)
+                | Gate::Multi2q(_)
+                | Gate::QftBlock { .. }
+                | Gate::PauliRot(_)
+                | Gate::MultiPauliRot(_)
+                | Gate::Unitary(_) => {}
+            }
+        }
+    }
+    out
+}
+
+/// Conjugate a Pauli string `P` by `D = prod_{q in mask} S_q`, returning `(P', sign)` with
+/// `D P D^\dagger = sign * P'` (`S X S^\dagger = Y`, `S Y S^\dagger = -X`, `S Z S^\dagger = Z`).
+pub(crate) fn conjugate_pauli_by_s_gauge(
+    terms: &[crate::pauli::PauliTerm],
+    mask: u64,
+) -> (Vec<crate::pauli::PauliTerm>, f64) {
+    let mut sign = 1.0f64;
+    let mapped = terms
+        .iter()
+        .map(|term| {
+            if term.qubit < 64 && ((mask >> term.qubit) & 1) != 0 {
+                match term.axis {
+                    PauliAxis::X => crate::pauli::PauliTerm {
+                        qubit: term.qubit,
+                        axis: PauliAxis::Y,
+                    },
+                    PauliAxis::Y => {
+                        sign = -sign;
+                        crate::pauli::PauliTerm {
+                            qubit: term.qubit,
+                            axis: PauliAxis::X,
+                        }
+                    }
+                    PauliAxis::Z => *term,
+                }
+            } else {
+                *term
+            }
+        })
+        .collect();
+    (mapped, sign)
+}

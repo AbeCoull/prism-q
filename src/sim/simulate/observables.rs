@@ -33,7 +33,33 @@ impl<'c> Simulate<'c, Seeded> {
         observables: &[Vec<PauliTerm>],
     ) -> Result<ExpectationResult> {
         self.reject_saves("expectation_values_reported")?;
+        if let Some(named) = self.named_clifford() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .expectation_values_reported(observables);
+        }
         validate_observables(observables, self.circuit.num_qubits)?;
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            let mut mapped = Vec::with_capacity(observables.len());
+            let mut signs = Vec::with_capacity(observables.len());
+            for obs in observables {
+                let (m, s) =
+                    crate::backend::real_statevector::conjugate_pauli_by_s_gauge(obs, mask);
+                mapped.push(m);
+                signs.push(s);
+            }
+            let mut res = self
+                .over(&conj)
+                .seed(self.seed_value())
+                .expectation_values_reported(&mapped)?;
+            for (val, sign) in res.values.iter_mut().zip(signs) {
+                *val *= sign;
+            }
+            return Ok(res);
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);
@@ -247,6 +273,12 @@ impl<'c> Simulate<'c, Seeded> {
         trajectories: usize,
     ) -> Result<ExpectationResult> {
         self.reject_saves("expectation_values_sampled")?;
+        if let Some(named) = self.named_clifford() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .expectation_values_sampled(observables, trajectories);
+        }
         if trajectories == 0 {
             return Err(PrismError::InvalidParameter {
                 message: "trajectories must be at least 1".into(),
@@ -302,18 +334,22 @@ impl<'c> Simulate<'c, Seeded> {
         #[cfg(not(feature = "distributed"))]
         let is_distributed = false;
         let force_serial = plan.is_gpu() || is_distributed;
-        trajectory::run_trajectory_expectations(
-            |s| plan.build(s, limits),
-            self.circuit,
-            noise_model,
-            initial_amps,
-            observables,
-            trajectories,
-            seed,
-            force_serial,
-            plan.resolved(),
-        )
-        .map(|mut result| {
+        let run = |plan: &BackendPlan, limits: &ResolvedLimits| {
+            let site_order = plan.trajectory_site_order(self.circuit);
+            trajectory::run_trajectory_expectations(
+                |s| plan.build_in_order(s, limits, site_order.as_ref()),
+                self.circuit,
+                noise_model,
+                initial_amps,
+                observables,
+                trajectories,
+                seed,
+                force_serial,
+                plan.resolved(),
+            )
+        };
+        let width = self.circuit.num_qubits;
+        dispatch::with_low_bond_fallback(&self.kind, &plan, width, limits, run).map(|mut result| {
             if plan.is_gpu() && result.metadata.placement == Placement::Host {
                 result.metadata.reason = RouteRule::DeviceInitializationFallback;
             }
@@ -338,6 +374,12 @@ impl<'c> Simulate<'c, Seeded> {
         observable: &PauliObservable,
     ) -> Result<ObservableExpectation> {
         self.reject_saves("observable_expectation")?;
+        if let Some(named) = self.named_clifford_past_dense() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .observable_expectation(observable);
+        }
         self.observable_expectation_ref(observable)
     }
 
@@ -349,6 +391,20 @@ impl<'c> Simulate<'c, Seeded> {
         observable: &PauliObservable,
     ) -> Result<ObservableExpectation> {
         validate_weighted_observable(observable.terms(), self.circuit.num_qubits)?;
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            let mapped_terms = observable.terms().iter().map(|(coeff, factors)| {
+                let (m, sign) =
+                    crate::backend::real_statevector::conjugate_pauli_by_s_gauge(factors, mask);
+                (*coeff * sign, m)
+            });
+            let mapped_obs = PauliObservable::from_terms(mapped_terms)?;
+            return self
+                .over(&conj)
+                .seed(self.seed_value())
+                .observable_expectation_ref(&mapped_obs);
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);
@@ -645,6 +701,12 @@ impl<'c> Simulate<'c, Seeded> {
     /// terms over `H`'s `T` terms.
     pub fn observable_variance(self, observable: &PauliObservable) -> Result<ObservableVariance> {
         self.reject_saves("observable_variance")?;
+        if let Some(named) = self.named_clifford() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .observable_variance(observable);
+        }
         validate_weighted_observable(observable.terms(), self.circuit.num_qubits)?;
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;

@@ -2309,3 +2309,25 @@ fn plan_and_exec_gradient_shift_pauli_path_reject_initial_state() {
         "plan={plan_err:?} exec={exec_err:?}"
     );
 }
+
+#[test]
+fn compiled_shift_gradient_plans_one_pauli_evaluation() {
+    let circuit = prism_q::circuits::qaoa_circuit(12, 1, 42);
+    let parameters = prism_q::Parameters::all_rotations(&circuit);
+    let hamiltonian =
+        PauliObservable::from_terms([(1.0, vec![PauliTerm::z(0), PauliTerm::z(1)])]).unwrap();
+    let query = Query::GradientShift {
+        hamiltonian: &hamiltonian,
+        parameters: &parameters,
+    };
+    let plan = simulate(&circuit).plan(query).unwrap();
+    assert_eq!(plan.rule, RouteRule::ParameterShift);
+    assert_eq!(plan.backend, ResolvedBackend::DeterministicPauli);
+    assert_eq!(plan.evaluations.len(), 1);
+    let runs = simulate(&circuit)
+        .backend(BackendKind::Statevector)
+        .plan(query)
+        .unwrap();
+    assert_eq!(runs.backend, ResolvedBackend::Statevector);
+    assert!(runs.evaluations.len() > 1);
+}

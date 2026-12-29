@@ -112,6 +112,16 @@ pub(crate) fn gate_only_statevector_probabilities(circuit: &Circuit) -> Vec<f64>
     sv.probabilities().unwrap()
 }
 
+pub(crate) fn statevector(circuit: &Circuit) -> Vec<Complex64> {
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(circuit.num_qubits, circuit.num_classical_bits)
+        .unwrap();
+    for instruction in &circuit.instructions {
+        sv.apply(instruction).unwrap();
+    }
+    sv.export_statevector().unwrap()
+}
+
 /// A normalized state of `num_qubits` qubits, each component uniform in `[-0.5, 0.5)`
 /// before scaling.
 pub(crate) fn random_state(num_qubits: usize, rng: &mut ChaCha8Rng) -> Vec<Complex64> {

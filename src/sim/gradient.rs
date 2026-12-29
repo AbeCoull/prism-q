@@ -14,12 +14,19 @@
 //! `Rzz`, `P`, and `PauliRot` for both: those are the `Gate` variants carrying
 //! a rotation angle, so the shift rule reaches no gate the adjoint rejects.
 
+use std::borrow::Cow;
+
 use crate::circuit::Circuit;
+use crate::circuit::fusion::MIN_QUBITS_FOR_FUSION;
 use crate::circuit::parameter::{ParamLink, Parameters, angle_mut, angle_of};
+use crate::circuit::prepass::cone::ObservableCone;
+use crate::engines::unified_pauli::quotient::CompiledPauliQuotient;
+use crate::engines::unified_pauli::{CompiledPauliGradient, gates_reaching};
 use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::PauliObservable;
 use crate::sim::prepared::PreparedCircuit;
+use crate::sim::thresholds::SHIFT_DAG_MAX_TERMS;
 
 #[cfg(feature = "distributed")]
 pub(crate) use crate::engines::adjoint_gradient::expectation_gradient_distributed;
@@ -43,6 +50,7 @@ pub use crate::engines::unified_pauli::{
 };
 
 use super::BackendKind;
+use super::batch::ShiftTensorVerdict;
 use super::noise::NoiseModel;
 use super::unified_pauli::PauliTerm;
 
@@ -54,10 +62,11 @@ use super::unified_pauli::PauliTerm;
 /// holding one backend state at a time from 17 qubits up. Below that, under the
 /// `parallel` feature, the shifted evaluations split across Rayon workers with a
 /// state each, and the gradient is bit-identical to the sequential sum. It also
-/// accepts `QftBlock`. The price is `1 + 2 * params.links().len()` circuit
+/// accepts `QftBlock`. The price is up to `1 + 2 * params.links().len()` circuit
 /// evaluations against the adjoint's one, so prefer the adjoint wherever it
-/// applies. Select an explicit backend with [`crate::simulate`] and
-/// `expectation_gradient_shift`.
+/// applies. A gate no term of the observable can see costs nothing, and routes that
+/// pay for each term evaluate only the terms the shifted gate can move. Select an
+/// explicit backend with [`crate::simulate`] and `expectation_gradient_shift`.
 ///
 /// # Examples
 ///
@@ -309,6 +318,56 @@ pub(super) fn shift_gradient_with_decision(
     Ok(ExpectationGradient { value, gradient })
 }
 
+/// How often a compiled shift gradient is expected to run, which sets how much its
+/// compile may cost.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum ShiftReuse {
+    Once,
+    /// A [`PreparedCircuit`] keeps it across bindings.
+    Held,
+}
+
+/// The gradient of `hamiltonian` compiled to one graph per term, or `None` where the
+/// shifted evaluations are the cheaper way to it.
+///
+/// `Auto` only, since any other kind asks for one engine's evaluations. The verdict
+/// reads the circuit's structure and the Hamiltonian, never an angle a parameter drives,
+/// a clock or the thread count, so every binding of one template gets the same answer.
+pub(super) fn compile_shift(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    hamiltonian: &[(f64, Vec<PauliTerm>)],
+    params: &Parameters,
+    reuse: ShiftReuse,
+) -> Option<CompiledPauliGradient> {
+    let n = circuit.num_qubits;
+    if !matches!(kind, BackendKind::Auto) || params.is_empty() || n < MIN_QUBITS_FOR_FUSION {
+        return None;
+    }
+    let (max_terms, dense_edges, wide_edges) = match reuse {
+        ShiftReuse::Once => (SHIFT_DAG_MAX_TERMS, 2, 16),
+        ShiftReuse::Held => (4 * SHIFT_DAG_MAX_TERMS, 16, 64),
+    };
+    // A dense run costs its gates times 2^n and answers every term at once. A wide one
+    // pays per term for the gates that reach it. One edge costs 50 to 80 ns to compile.
+    // Terms compile in parallel, so few of them get less of the dense run's price, whose
+    // shifts run in parallel however many terms there are.
+    let site_gates = (params.links().len() * circuit.instructions.len()) as u64;
+    let dense = site_gates.saturating_mul(dense_edges << (n.min(40) - MIN_QUBITS_FOR_FUSION));
+    let dense = dense / 8 * hamiltonian.len().min(8) as u64;
+    let reach = gates_reaching(circuit, hamiltonian, params)?;
+    let wide = reach.iter().map(|&(links, gates)| (links * gates) as u64);
+    let max_edges = dense.min(wide_edges * wide.sum::<u64>());
+    CompiledPauliQuotient::compile_within(
+        circuit,
+        hamiltonian,
+        params,
+        max_terms,
+        SHIFT_DAG_MAX_TERMS / 4,
+        max_edges,
+    )
+}
+
 /// [`shift_gradient`] with neither noise nor a start state: every evaluation binds
 /// one [`PreparedCircuit`], so the route is settled and the fusion plan captured
 /// once rather than per shifted circuit.
@@ -340,6 +399,10 @@ fn prepared_shift_gradient(
     );
 
     crate::sim::validate_weighted_observable(hamiltonian, circuit.num_qubits)?;
+    if let Some(compiled) = compile_shift(kind, circuit, hamiltonian, params, ShiftReuse::Once) {
+        let (value, gradient) = compiled.evaluate(None);
+        return Ok(ExpectationGradient { value, gradient });
+    }
     let mut prepared = PreparedCircuit::with_limits_opt(
         circuit.clone(),
         site_params,
@@ -359,8 +422,75 @@ fn prepared_shift_gradient(
     )
 }
 
+/// The Hamiltonian terms one link's pair of shifted evaluations reads.
+#[derive(Debug, PartialEq)]
+pub(super) enum ShiftTerms {
+    All,
+    Only(Vec<usize>),
+}
+
+impl ShiftTerms {
+    pub(super) fn is_empty(&self) -> bool {
+        matches!(self, Self::Only(terms) if terms.is_empty())
+    }
+
+    /// The selected entries of `items`, or `None` when that is all of them.
+    pub(super) fn select<T: Clone>(&self, items: &[T]) -> Option<Vec<T>> {
+        match self {
+            Self::All => None,
+            Self::Only(terms) => Some(terms.iter().map(|&t| items[t].clone()).collect()),
+        }
+    }
+}
+
+/// The terms the shift of each link can move, in link order. A term outside a gate's
+/// backward cone has the same value at both shifts, whatever the angles: the cone reads
+/// a bindable gate by its kind and never by its angle.
+///
+/// With `per_term` each term gets its own cone, for routes that pay for every term.
+/// Otherwise one state answers all of them, so a link reads every term unless no term
+/// sees its gate. `circuit` must be one that has already evaluated: the cone walk
+/// indexes gate targets without checking them.
+pub(super) fn shift_terms(
+    circuit: &Circuit,
+    links: &[ParamLink],
+    observables: &[Vec<PauliTerm>],
+    per_term: bool,
+) -> Vec<ShiftTerms> {
+    if !per_term {
+        let cone = ObservableCone::new(circuit, observables.iter().map(Vec::as_slice));
+        return links
+            .iter()
+            .map(|link| match &cone {
+                Some(cone) if !cone.keeps(link.instruction) => ShiftTerms::Only(Vec::new()),
+                _ => ShiftTerms::All,
+            })
+            .collect();
+    }
+    let mut moved: Vec<Vec<usize>> = vec![Vec::new(); links.len()];
+    for (index, observable) in observables.iter().enumerate() {
+        let cone = ObservableCone::new(circuit, [observable.as_slice()]);
+        for (terms, link) in moved.iter_mut().zip(links) {
+            if cone.as_ref().is_none_or(|c| c.keeps(link.instruction)) {
+                terms.push(index);
+            }
+        }
+    }
+    moved
+        .into_iter()
+        .map(|terms| {
+            if terms.len() == observables.len() {
+                ShiftTerms::All
+            } else {
+                ShiftTerms::Only(terms)
+            }
+        })
+        .collect()
+}
+
 /// Parameter-shift gradient of `prepared` bound at `values`, with one pair of
-/// shifted evaluations per entry of `links` summed into `num_slots` slots.
+/// shifted evaluations per entry of `links` summed into `num_slots` slots. A link
+/// evaluates only the terms [`shift_terms`] gives it, and none when that is empty.
 ///
 /// A shift moves the angle of `link.instruction` alone, which must be linked in
 /// `prepared`'s own parameters so the next binding restores it. With `split` the
@@ -377,39 +507,63 @@ pub(crate) fn prepared_shift(
     require_exact: bool,
     split: bool,
 ) -> Result<ExpectationGradient> {
+    let coefficients: Vec<f64> = hamiltonian.iter().map(|(coeff, _)| *coeff).collect();
     let observables: Vec<Vec<PauliTerm>> =
         hamiltonian.iter().map(|(_, terms)| terms.clone()).collect();
-    let energy = |prepared: &mut PreparedCircuit, shift: Option<(usize, f64)>| -> Result<f64> {
-        let per_term = prepared.expectation_values_shifted(
-            values,
-            shift,
-            &observables,
-            seed,
-            require_exact,
-        )?;
-        Ok(hamiltonian
+    let energy = |prepared: &mut PreparedCircuit,
+                  shift: Option<(usize, f64)>,
+                  coefficients: &[f64],
+                  observables: &[Vec<PauliTerm>]|
+     -> Result<f64> {
+        let per_term =
+            prepared.expectation_values_shifted(values, shift, observables, seed, require_exact)?;
+        Ok(coefficients
             .iter()
             .zip(per_term)
-            .map(|((coeff, _), v)| coeff * v)
+            .map(|(coeff, v)| coeff * v)
             .sum())
     };
 
     let _tensor_scope = super::batch::ShiftTensorScope::enter();
-    let value = energy(prepared, None)?;
+    let value = energy(prepared, None, &coefficients, &observables)?;
     let mut gradient = vec![0.0; num_slots];
     if links.is_empty() {
         return Ok(ExpectationGradient { value, gradient });
     }
 
     let cached_verdict = super::batch::ShiftTensorScope::current();
+    let per_term =
+        prepared.evaluates_terms_apart(cached_verdict == Some(ShiftTensorVerdict::UseTensor));
+    let selected = shift_terms(prepared.bound(), links, &observables, per_term);
+    let moving: Vec<(&ParamLink, ShiftTerms)> = links
+        .iter()
+        .zip(selected)
+        .filter(|(_, terms)| !terms.is_empty())
+        .collect();
     let shift = std::f64::consts::FRAC_PI_2;
-    let terms = prepared.map_split_if(split, links, |worker, link| {
+    let terms = prepared.map_split_if(split, &moving, |worker, (link, terms)| {
         let _worker_scope = super::batch::ShiftTensorScope::enter_with(cached_verdict);
-        let plus = energy(worker, Some((link.instruction, shift)))?;
-        let minus = energy(worker, Some((link.instruction, -shift)))?;
+        let coefficients = terms
+            .select(&coefficients)
+            .map_or(Cow::Borrowed(&coefficients[..]), Cow::Owned);
+        let observables = terms
+            .select(&observables)
+            .map_or(Cow::Borrowed(&observables[..]), Cow::Owned);
+        let plus = energy(
+            worker,
+            Some((link.instruction, shift)),
+            &coefficients,
+            &observables,
+        )?;
+        let minus = energy(
+            worker,
+            Some((link.instruction, -shift)),
+            &coefficients,
+            &observables,
+        )?;
         Ok(0.5 * (plus - minus))
     })?;
-    for (link, term) in links.iter().zip(terms) {
+    for ((link, _), term) in moving.iter().zip(terms) {
         gradient[link.slot] += link.scale * term;
     }
 

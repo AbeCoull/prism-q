@@ -1,6 +1,9 @@
 //! Concrete backend plan construction, GPU accel selection, and backend builders.
 
+use std::sync::Arc;
+
 use super::*;
+use crate::circuit::reorder::LinearOrder1d;
 
 /// allocation fails at `init`; hard builds surface the error.
 #[derive(Clone)]
@@ -442,6 +445,30 @@ impl BackendPlan {
         seed: u64,
         limits: &ResolvedLimits,
     ) -> Box<dyn Backend + Send> {
+        self.build_in_order(seed, limits, None)
+    }
+
+    /// Chain order the trajectories of `circuit` run in, to compute once per plan and hand
+    /// to [`BackendPlan::build_in_order`]. `None` off the MPS and when the native order
+    /// stands. Trajectories apply gates singly, so the backend cannot recover it itself.
+    pub(in crate::sim) fn trajectory_site_order(
+        &self,
+        circuit: &Circuit,
+    ) -> Option<Arc<LinearOrder1d>> {
+        if !matches!(self, BackendPlan::Mps { .. }) {
+            return None;
+        }
+        crate::circuit::reorder::recover_1d_order(circuit.num_qubits, &circuit.instructions, None)
+            .map(Arc::new)
+    }
+
+    /// [`BackendPlan::build`] with an MPS whose chain starts in `site_order`.
+    pub(in crate::sim) fn build_in_order(
+        &self,
+        seed: u64,
+        limits: &ResolvedLimits,
+        site_order: Option<&Arc<LinearOrder1d>>,
+    ) -> Box<dyn Backend + Send> {
         match self {
             BackendPlan::ProductState => Box::new(ProductStateBackend::with_limits(seed, limits)),
             BackendPlan::Sparse => Box::new(SparseBackend::with_limits(seed, limits)),
@@ -469,6 +496,9 @@ impl BackendPlan {
                 let mut mps = MpsBackend::with_limits(seed, *max_bond_dim, limits);
                 if *exact {
                     mps.set_svd_epsilon(0.0);
+                }
+                if let Some(order) = site_order {
+                    mps.set_site_order(order.clone());
                 }
                 Box::new(mps)
             }

@@ -263,7 +263,7 @@ pub(super) const MIXED_BLOCK_LOG: usize = 8;
 /// Ops and parameter doubles one `apply_mixed_tile` launch carries; with the qubit list
 /// they fill Pascal's 4 KB of kernel parameters.
 pub(super) const MIXED_MAX_OPS: usize = 128;
-pub(super) const MIXED_MAX_COEFS: usize = 440;
+pub(super) const MIXED_MAX_COEFS: usize = 436;
 
 /// Tiles of `apply_mixed_tile`: the `QFT_MIN_ROW_LOG` lowest qubits in every tile, so a
 /// gathered row fills whole sectors as in `qft_dif_pass`, and up to nine others.
@@ -287,8 +287,8 @@ struct MixedOpsArg {
 // SAFETY: plain `repr(C)` arrays and an i32 with the layout the kernel declares.
 unsafe impl cudarc::driver::DeviceRepr for MixedOpsArg {}
 
-// State pointer + MixedOpsArg + diag_tables pointer must stay inside Pascal's 4 KB limit.
-const _: () = assert!(size_of::<MixedOpsArg>() + 2 * size_of::<u64>() <= 4096);
+// State pointer + MixedOpsArg + diag_tables + pinned_mask + pinned_val + state_stride <= 4 KB.
+const _: () = assert!(size_of::<MixedOpsArg>() + 5 * size_of::<u64>() <= 4096);
 
 const MIX_MAT1: u32 = 0;
 const MIX_DIAG1: u32 = 1;
@@ -388,8 +388,53 @@ pub(crate) fn launch_apply_mixed_tile<'a: 'b, 'b>(
     state: &mut GpuState,
     qubits: u64,
     ops: impl Iterator<Item = &'b TileOp<'a>>,
+    pinned_mask: u64,
+    pinned_val: u64,
 ) -> Result<()> {
     let n = state.num_qubits();
+    let buffer = state.buffer_mut().raw_mut();
+    launch_apply_mixed_tile_raw(ctx, buffer, n, qubits, ops, pinned_mask, pinned_val, 0, 1)
+}
+
+/// Batched `gridDim.y = batch_count` variant of [`launch_apply_mixed_tile`] applying the
+/// same mixed tile across `batch_count` contiguous `2^n`-amplitude states in one launch.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn launch_apply_mixed_tile_batched<'a: 'b, 'b>(
+    ctx: &GpuContext,
+    buffer: &mut cudarc::driver::CudaSlice<f64>,
+    n: usize,
+    qubits: u64,
+    ops: impl Iterator<Item = &'b TileOp<'a>>,
+    pinned_mask: u64,
+    pinned_val: u64,
+    batch_count: u32,
+) -> Result<()> {
+    let stride = 1u64 << n;
+    launch_apply_mixed_tile_raw(
+        ctx,
+        buffer,
+        n,
+        qubits,
+        ops,
+        pinned_mask,
+        pinned_val,
+        stride,
+        batch_count,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn launch_apply_mixed_tile_raw<'a: 'b, 'b>(
+    ctx: &GpuContext,
+    buffer: &mut cudarc::driver::CudaSlice<f64>,
+    n: usize,
+    qubits: u64,
+    ops: impl Iterator<Item = &'b TileOp<'a>>,
+    pinned_mask: u64,
+    pinned_val: u64,
+    state_stride: u64,
+    batch_count: u32,
+) -> Result<()> {
     if n < MIXED_TILE_Q {
         return Err(launch_limit_err(
             "apply_mixed_tile",
@@ -522,6 +567,55 @@ pub(crate) fn launch_apply_mixed_tile<'a: 'b, 'b>(
                 let flag = d[..3].iter().all(|&v| v == one);
                 (MIX_DIAG2, position[a], position[b], flag)
             }
+            TileOp::Mono2q { hi, lo, src, scale } => {
+                let packed = 2u64
+                    | (u64::from(src[0]) << 2)
+                    | (u64::from(src[1]) << 4)
+                    | (u64::from(src[2]) << 6)
+                    | (u64::from(src[3]) << 8);
+                arg.c[coefs] = f64::from_bits(0x3ff0_0000_0000_0000u64 | packed);
+                coefs += 1;
+                for v in scale {
+                    arg.c[coefs] = v.re;
+                    arg.c[coefs + 1] = v.im;
+                    coefs += 2;
+                }
+                (MIX_DENSE2Q, position[hi], position[lo], true)
+            }
+            TileOp::Block2q {
+                hi,
+                lo,
+                pairing,
+                b0,
+                b1,
+            } => {
+                let tag = match pairing {
+                    crate::gates::Block2x2Pairing::Low | crate::gates::Block2x2Pairing::High => {
+                        0u64
+                    }
+                    crate::gates::Block2x2Pairing::Fsim => 1u64,
+                };
+                arg.c[coefs] = f64::from_bits(0x3ff0_0000_0000_0000u64 | tag);
+                coefs += 1;
+                for block in [b0, b1] {
+                    for row in block {
+                        for v in row {
+                            arg.c[coefs] = v.re;
+                            arg.c[coefs + 1] = v.im - v.re;
+                            arg.c[coefs + 2] = v.re + v.im;
+                            coefs += 3;
+                        }
+                    }
+                }
+                match pairing {
+                    crate::gates::Block2x2Pairing::Low | crate::gates::Block2x2Pairing::Fsim => {
+                        (MIX_DENSE2Q, position[hi], position[lo], true)
+                    }
+                    crate::gates::Block2x2Pairing::High => {
+                        (MIX_DENSE2Q, position[lo], position[hi], true)
+                    }
+                }
+            }
             TileOp::Dense2q { hi, lo, m } => {
                 for row in m {
                     for v in row {
@@ -609,18 +703,54 @@ pub(crate) fn launch_apply_mixed_tile<'a: 'b, 'b>(
     } else {
         0
     };
-    let num_tiles = 1u32 << (n - MIXED_TILE_Q);
-    let (stream, func) = stream_and_fn(ctx, "apply_mixed_tile")?;
-    let cfg = linear_cfg(1 << MIXED_BLOCK_LOG, num_tiles);
-    let mut builder = stream.launch_builder(&func);
-    let buffer = state.buffer_mut().raw_mut();
-    builder.arg(buffer).arg(&arg).arg(&diag_tables_ptr);
-    // SAFETY: signature matches; num_tiles blocks of the 2^MIXED_TILE_Q amplitudes over
-    // MIXED_TILE_Q distinct qubits below n cover the state once, every op position names
-    // a tile qubit, the op list rides in parameter space with num_ops entries filled, and
-    // diag_tables_ptr holds every folded run's 2^MIXED_TILE_Q phases while scratch_guard
-    // is live.
-    unsafe { launch_counted(builder, cfg, "apply_mixed_tile", ctx.device(), 1) }?;
+    let outer_pinned_mask = pinned_mask & !tile;
+    let outer_pinned_val = pinned_val & !tile;
+    let active_outer_bits = n - MIXED_TILE_Q - outer_pinned_mask.count_ones() as usize;
+    let num_tiles = 1u32 << active_outer_bits;
+    let has_struct_2q = ops_vec
+        .iter()
+        .any(|op| matches!(op, TileOp::Mono2q { .. } | TileOp::Block2q { .. }));
+    let use_aux = outer_pinned_mask != 0 || batch_count > 1 || pinned_mask != 0 || has_struct_2q;
+    if !use_aux {
+        let (stream, func) = stream_and_fn(ctx, "apply_mixed_tile")?;
+        let cfg = cudarc::driver::LaunchConfig {
+            grid_dim: (num_tiles, 1, 1),
+            block_dim: (1 << MIXED_BLOCK_LOG, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        let mut builder = stream.launch_builder(&func);
+        builder.arg(buffer).arg(&arg).arg(&diag_tables_ptr);
+        // SAFETY: signature matches; num_tiles blocks of the 2^MIXED_TILE_Q amplitudes over
+        // MIXED_TILE_Q distinct qubits below n cover every amplitude once, every op position
+        // names a tile qubit, the op list rides in parameter space with num_ops entries
+        // filled, and diag_tables_ptr holds every folded run's 2^MIXED_TILE_Q phases while
+        // scratch_guard is live.
+        unsafe { launch_counted(builder, cfg, "apply_mixed_tile", ctx.device(), 1) }?;
+    } else {
+        let zero_skip_flag = if pinned_mask != 0 { 1u64 << 63 } else { 0u64 };
+        let stride_and_flags = state_stride | zero_skip_flag;
+        let (stream, func) = stream_and_fn(ctx, "apply_mixed_tile_aux")?;
+        let cfg = cudarc::driver::LaunchConfig {
+            grid_dim: (num_tiles, batch_count.max(1), 1),
+            block_dim: (1 << MIXED_BLOCK_LOG, 1, 1),
+            shared_mem_bytes: 0,
+        };
+        let mut builder = stream.launch_builder(&func);
+        builder
+            .arg(buffer)
+            .arg(&arg)
+            .arg(&diag_tables_ptr)
+            .arg(&outer_pinned_mask)
+            .arg(&outer_pinned_val)
+            .arg(&stride_and_flags);
+        // SAFETY: signature matches; num_tiles blocks of the 2^MIXED_TILE_Q amplitudes over
+        // MIXED_TILE_Q distinct qubits below n (restricted to active outer bits matching
+        // outer_pinned_val) cover every active amplitude once per batch element, every op
+        // position names a tile qubit, the op list rides in parameter space with num_ops
+        // entries filled, and diag_tables_ptr holds every folded run's 2^MIXED_TILE_Q phases
+        // while scratch_guard is live.
+        unsafe { launch_counted(builder, cfg, "apply_mixed_tile_aux", ctx.device(), 1) }?;
+    }
     drop(scratch_guard);
     ctx.device().count_tile();
     Ok(())

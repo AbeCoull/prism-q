@@ -5,7 +5,7 @@ use std::f64::consts::FRAC_1_SQRT_2;
 
 use num_complex::Complex64;
 
-use super::detect::{U1Gate2q, U1Layer, U1Plan};
+use super::detect::{SiteMap, U1Gate2q, U1Layer, U1Plan};
 use crate::backend::mps::gates::pauli_rot_2q_matrix;
 use crate::backend::mps::linalg::swap_gate_qubits;
 use crate::backend::mps::{ONE, ZERO};
@@ -695,19 +695,19 @@ struct PlannerCore<G, M, E> {
 }
 
 impl<G: SymGate2q, M: Copy, E: Clone> PlannerCore<G, M, E> {
-    fn new(n: usize, extra: E) -> Self {
+    fn new(layout: SiteMap, extra: E) -> Self {
         Self {
-            n,
+            n: layout.len(),
             state: PlannerState {
-                logical_to_site: (0..n).collect(),
-                site_to_logical: (0..n).collect(),
-                touched: vec![false; n],
-                pending_diag: vec![[ONE, ONE]; n],
-                occupied: vec![false; n],
+                logical_to_site: layout.logical_to_site.to_vec(),
+                site_to_logical: layout.site_to_logical.to_vec(),
+                touched: vec![false; layout.len()],
+                pending_diag: vec![[ONE, ONE]; layout.len()],
+                occupied: vec![false; layout.len()],
                 current_layer: Vec::new(),
                 layers_len: 0,
                 two_qubit_count: 0,
-                pending_slot: vec![None; n],
+                pending_slot: vec![None; layout.len()],
                 pending_ops: Vec::new(),
                 active_pending: 0,
                 extra,
@@ -1035,12 +1035,12 @@ struct U1Candidate {
 }
 
 impl U1Planner {
-    fn new(n: usize) -> Self {
+    fn new(layout: SiteMap) -> Self {
         Self {
             core: PlannerCore::new(
-                n,
+                layout,
                 U1Extra {
-                    init_bits: vec![0; n],
+                    init_bits: vec![0; layout.len()],
                     global_phase: ONE,
                     non_u1_pending: 0,
                 },
@@ -1285,8 +1285,8 @@ impl SymPlanner for U1Planner {
     }
 }
 
-fn plan_u1_multi(num_qubits: usize, instructions: &[Instruction]) -> Option<U1Candidate> {
-    let mut planner = U1Planner::new(num_qubits);
+fn plan_u1_multi(layout: SiteMap, instructions: &[Instruction]) -> Option<U1Candidate> {
+    let mut planner = U1Planner::new(layout);
     let mut clean_consumed = 0usize;
 
     for (idx, instr) in instructions.iter().enumerate() {
@@ -1464,14 +1464,14 @@ struct Z2Planner {
 }
 
 impl Z2Planner {
-    fn new(n: usize, h_frame: bool) -> Self {
+    fn new(layout: SiteMap, h_frame: bool) -> Self {
         Self {
             h_frame,
             core: PlannerCore::new(
-                n,
+                layout,
                 Z2Extra {
-                    init_comp: vec![[ONE, ZERO]; n],
-                    x_flip: vec![false; n],
+                    init_comp: vec![[ONE, ZERO]; layout.len()],
+                    x_flip: vec![false; layout.len()],
                 },
             ),
         }
@@ -1762,8 +1762,8 @@ impl SymPlanner for Z2Planner {
     }
 }
 
-fn plan_z2(num_qubits: usize, instructions: &[Instruction], h_frame: bool) -> Option<MultiSymPlan> {
-    let mut planner = Z2Planner::new(num_qubits, h_frame);
+fn plan_z2(layout: SiteMap, instructions: &[Instruction], h_frame: bool) -> Option<MultiSymPlan> {
+    let mut planner = Z2Planner::new(layout, h_frame);
     let mut consumed = 0usize;
     for instr in instructions {
         if planner.try_instruction(instr) {
@@ -1777,12 +1777,9 @@ fn plan_z2(num_qubits: usize, instructions: &[Instruction], h_frame: bool) -> Op
 
 /// Scan `instructions` from index 0 and pick the highest-priority symmetry plan
 /// (`U(1)^k` with `k <= 4`, then `Z`-frame `Z_2`, then `H`-frame `Z_2`), short-circuiting
-/// as soon as a higher-priority symmetry covers the full stream.
-pub(super) fn detect_sym_prefix(
-    num_qubits: usize,
-    instructions: &[Instruction],
-) -> Option<SymPlan> {
-    if num_qubits < MIN_SYM_QUBITS || num_qubits >= u16::MAX as usize || instructions.is_empty() {
+/// as soon as a higher-priority symmetry covers the full stream. Routing starts at `layout`.
+pub(super) fn detect_sym_prefix(layout: SiteMap, instructions: &[Instruction]) -> Option<SymPlan> {
+    if !(MIN_SYM_QUBITS..u16::MAX as usize).contains(&layout.len()) || instructions.is_empty() {
         return None;
     }
     let (z_plausible, h_plausible) = first_instruction_plausibility(&instructions[0]);
@@ -1791,7 +1788,7 @@ pub(super) fn detect_sym_prefix(
     }
 
     let u1_cand = if z_plausible {
-        plan_u1_multi(num_qubits, instructions)
+        plan_u1_multi(layout, instructions)
     } else {
         None
     };
@@ -1801,7 +1798,7 @@ pub(super) fn detect_sym_prefix(
     }
 
     let z2_cand = if z_plausible {
-        plan_z2(num_qubits, instructions, false)
+        plan_z2(layout, instructions, false)
     } else {
         None
     };
@@ -1811,7 +1808,7 @@ pub(super) fn detect_sym_prefix(
     }
 
     let h_cand = if h_plausible {
-        plan_z2(num_qubits, instructions, true)
+        plan_z2(layout, instructions, true)
     } else {
         None
     };

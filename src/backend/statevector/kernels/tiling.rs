@@ -367,10 +367,11 @@ unsafe fn apply_subcube(
     state: *mut Complex64,
     plan: &SubcubePlan,
     rest: &[usize],
+    fixed_base: usize,
     outer: usize,
     gates: &[(usize, usize, simd::PreparedGate2q)],
 ) {
-    let base = subcube_base(rest, outer);
+    let base = fixed_base | subcube_base(rest, outer);
     with_subcube_tile(plan.tile_bits, |tile| {
         // SAFETY: same contract as the enclosing unsafe fn.
         if !unsafe { gather_subcube(state, tile, plan, base) } {
@@ -396,10 +397,11 @@ pub(super) unsafe fn apply_pauli_rot_subcube(
     state: *mut Complex64,
     plan: &SubcubePlan,
     rest: &[usize],
+    fixed_base: usize,
     outer: usize,
     rotations: &[TiledPauliRot],
 ) {
-    let base = subcube_base(rest, outer);
+    let base = fixed_base | subcube_base(rest, outer);
     with_subcube_tile(plan.tile_bits, |tile| {
         // SAFETY: same contract as the enclosing unsafe fn.
         if !unsafe { gather_subcube(state, tile, plan, base) } {
@@ -1024,16 +1026,18 @@ fn apply_multi_2q_subcube_slice(
     num_qubits: usize,
     gates: &[(usize, usize, [[Complex64; 4]; 4])],
     plan: &SubcubePlan,
+    pinned: crate::backend::statevector::pinned::PinnedBasis,
 ) {
     #[cfg(test)]
     crate::backend::statevector::sweeps::tick();
     let prepared = prepare_2q(gates);
     let rest = plan.rest(num_qubits);
+    let (active_rest, fixed_base) = pinned.filter_rest(&rest);
     let state_ptr = state.as_mut_ptr();
-    for outer in 0..1usize << (num_qubits - plan.tile_bits) {
+    for outer in 0..1usize << active_rest.len() {
         // SAFETY: `state_ptr` holds 2^num_qubits amplitudes and each `outer`
         // addresses its own subcube, applied one at a time here.
-        unsafe { apply_subcube(state_ptr, plan, &rest, outer, &prepared) };
+        unsafe { apply_subcube(state_ptr, plan, &active_rest, fixed_base, outer, &prepared) };
     }
 }
 
@@ -1043,19 +1047,30 @@ fn apply_multi_2q_subcube_par_slice(
     num_qubits: usize,
     gates: &[(usize, usize, [[Complex64; 4]; 4])],
     plan: &SubcubePlan,
+    pinned: crate::backend::statevector::pinned::PinnedBasis,
 ) {
     #[cfg(test)]
     crate::backend::statevector::sweeps::tick();
     let prepared = prepare_2q(gates);
     let rest = plan.rest(num_qubits);
+    let (active_rest, fixed_base) = pinned.filter_rest(&rest);
     let ptr = SendPtr(state.as_mut_ptr());
-    (0..1usize << (num_qubits - plan.tile_bits))
+    (0..1usize << active_rest.len())
         .into_par_iter()
         .for_each(|outer| {
             // SAFETY: `ptr` holds 2^num_qubits amplitudes and distinct
             // `outer` values address disjoint subcubes, so no two tasks
             // touch the same amplitude.
-            unsafe { apply_subcube(ptr.as_complex_ptr(), plan, &rest, outer, &prepared) };
+            unsafe {
+                apply_subcube(
+                    ptr.as_complex_ptr(),
+                    plan,
+                    &active_rest,
+                    fixed_base,
+                    outer,
+                    &prepared,
+                )
+            };
         });
 }
 
@@ -1064,6 +1079,20 @@ pub(crate) fn apply_multi_2q_slice(
     state: &mut [Complex64],
     num_qubits: usize,
     gates: &[(usize, usize, [[Complex64; 4]; 4])],
+) {
+    apply_multi_2q_slice_pinned(
+        state,
+        num_qubits,
+        gates,
+        crate::backend::statevector::pinned::PinnedBasis::default(),
+    );
+}
+
+fn apply_multi_2q_slice_pinned(
+    state: &mut [Complex64],
+    num_qubits: usize,
+    gates: &[(usize, usize, [[Complex64; 4]; 4])],
+    pinned: crate::backend::statevector::pinned::PinnedBasis,
 ) {
     if gates.is_empty() {
         return;
@@ -1077,17 +1106,17 @@ pub(crate) fn apply_multi_2q_slice(
     if let Some(plan) = subcube_plan(gates, num_qubits) {
         #[cfg(feature = "parallel")]
         if num_qubits >= kernel_parallel_qubits() {
-            apply_multi_2q_subcube_par_slice(state, num_qubits, gates, &plan);
+            apply_multi_2q_subcube_par_slice(state, num_qubits, gates, &plan, pinned);
             return;
         }
-        apply_multi_2q_subcube_slice(state, num_qubits, gates, &plan);
+        apply_multi_2q_subcube_slice(state, num_qubits, gates, &plan, pinned);
         return;
     }
     if !tiers_keep_order(gates, num_qubits) {
         let split = multi_2q_ordered_prefix(gates, num_qubits);
         if split < gates.len() {
-            apply_multi_2q_slice(state, num_qubits, &gates[..split]);
-            apply_multi_2q_slice(state, num_qubits, &gates[split..]);
+            apply_multi_2q_slice_pinned(state, num_qubits, &gates[..split], pinned);
+            apply_multi_2q_slice_pinned(state, num_qubits, &gates[split..], pinned);
             return;
         }
     }
@@ -1113,12 +1142,42 @@ pub(crate) fn apply_multi_2q_slice(
         #[cfg(test)]
         crate::backend::statevector::sweeps::tick();
         let tile_qubits = tile_size.trailing_zeros() as usize;
-        tile_pass(state, tile_size, parallel, |tile| {
-            let n = tile.len().trailing_zeros() as usize;
-            for &(q0, q1, ref prepared) in &small_gates {
-                prepared.apply_tiled(tile, n.min(tile_qubits), q0, q1);
+        if pinned.is_empty() {
+            tile_pass(state, tile_size, parallel, |tile| {
+                let n = tile.len().trailing_zeros() as usize;
+                for &(q0, q1, ref prepared) in &small_gates {
+                    prepared.apply_tiled(tile, n.min(tile_qubits), q0, q1);
+                }
+            });
+        } else {
+            let apply_small = |(i, tile): (usize, &mut [Complex64])| {
+                if !pinned.matches_flat_tile(i * tile_size, tile_qubits) {
+                    return;
+                }
+                let n = tile.len().trailing_zeros() as usize;
+                for &(q0, q1, ref prepared) in &small_gates {
+                    prepared.apply_tiled(tile, n.min(tile_qubits), q0, q1);
+                }
+            };
+            #[cfg(feature = "parallel")]
+            if parallel {
+                state
+                    .par_chunks_mut(tile_size)
+                    .with_min_len(chunk_min_len(tile_size))
+                    .enumerate()
+                    .for_each(apply_small);
+            } else {
+                state
+                    .chunks_mut(tile_size)
+                    .enumerate()
+                    .for_each(apply_small);
             }
-        });
+            #[cfg(not(feature = "parallel"))]
+            state
+                .chunks_mut(tile_size)
+                .enumerate()
+                .for_each(apply_small);
+        }
     }
 
     if !medium_gates.is_empty() {
@@ -1158,7 +1217,18 @@ impl StatevectorBackend {
     /// 17 qubits per-gate parallel passes in its place read 28% slower on
     /// `statevector/random_d10/17`.
     pub(crate) fn apply_multi_2q(&mut self, gates: &[(usize, usize, [[Complex64; 4]; 4])]) {
-        apply_multi_2q_slice(&mut self.state, self.num_qubits, gates);
+        let moved = gates.iter().fold(0u64, |acc, &(q0, q1, _)| {
+            let mut m = acc;
+            if q0 < 64 {
+                m |= 1u64 << q0;
+            }
+            if q1 < 64 {
+                m |= 1u64 << q1;
+            }
+            m
+        });
+        self.pinned.unpin(moved);
+        apply_multi_2q_slice_pinned(&mut self.state, self.num_qubits, gates, self.pinned);
     }
 }
 

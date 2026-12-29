@@ -1052,6 +1052,58 @@ fn test_smoke_stabilizer_rank() {
     assert_probs_match(BackendKind::StabilizerRank, &circuit, &sv_probs, 1e-6);
 }
 
+// Past the statevector cap `Auto` settles a template on a truncated MPS, while
+// `simulate` contracts shallow observables exactly.
+#[test]
+fn prepared_expectations_past_the_cap_match_simulate() {
+    let n = 40;
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    let partner = |q: usize| n / 2 + (7 * q + 3) % (n / 2);
+    for q in 0..n {
+        circuit.add_gate(Gate::Rzz(0.5 + 0.01 * q as f64), &[q, (q + 1) % n]);
+    }
+    for q in 0..n / 2 {
+        circuit.add_gate(Gate::Rzz(0.7 - 0.01 * q as f64), &[q, partner(q)]);
+    }
+    for q in 0..n {
+        circuit.add_gate(Gate::Rx(0.4 + 0.01 * q as f64), &[q]);
+    }
+    let observable = PauliObservable::from_terms(
+        (0..n / 2).map(|q| (1.0, vec![PauliTerm::z(q), PauliTerm::z(partner(q))])),
+    )
+    .unwrap();
+    let terms: Vec<Vec<PauliTerm>> = observable.terms().iter().map(|(_, t)| t.clone()).collect();
+    let params = crate::Parameters::all_rotations(&circuit);
+    let values = params.values(&circuit).unwrap();
+
+    let direct = simulate(&circuit)
+        .seed(42)
+        .expectation_values(&terms)
+        .unwrap();
+    let exact = simulate(&circuit)
+        .backend(BackendKind::TensorNetwork)
+        .seed(42)
+        .expectation_values(&terms)
+        .unwrap();
+    for (got, want) in direct.iter().zip(&exact) {
+        assert!((got - want).abs() < 1e-10, "{got} vs {want}");
+    }
+    let route = prepared_route(&BackendKind::Auto, &circuit, None).expect("direct route");
+    assert!(matches!(route.values, PreparedValues::Simulate));
+    let mut prepared = crate::PreparedCircuit::new(circuit, params).unwrap();
+    let bound = prepared.expectation_values(&values, &terms, 42).unwrap();
+    for (got, want) in bound.iter().zip(&direct) {
+        assert!((got - want).abs() < 1e-10, "{got} vs {want}");
+    }
+    let weighted = prepared
+        .observable_expectation(&values, &observable, 42)
+        .unwrap();
+    assert!((weighted.mean - direct.iter().sum::<f64>()).abs() < 1e-10);
+}
+
 // The prepared expectation terminals exist to skip dispatch and fusion per
 // binding. A settle that declined everywhere would still pass every agreement
 // test against `simulate`, so pin who answers.

@@ -29,6 +29,12 @@ impl<'c> Simulate<'c, Seeded> {
     /// marginal of the exact mixture, which needs the density-matrix backend.
     pub fn reduced_density_matrix(self, qubits: &[usize]) -> Result<ReducedDensityMatrix> {
         self.reject_saves("reduced_density_matrix")?;
+        if let Some(named) = self.named_clifford() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .reduced_density_matrix(qubits);
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         crate::backend::schmidt::validate_qubit_set(qubits, self.circuit.num_qubits)?;
@@ -158,6 +164,12 @@ impl<'c> Simulate<'c, Seeded> {
     /// has no Schmidt decomposition.
     pub fn entanglement_entropy(self, subsystem: &[usize]) -> Result<EntropyResult> {
         self.reject_saves("entanglement_entropy")?;
+        if let Some(named) = self.named_clifford() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .entanglement_entropy(subsystem);
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let diagnostic = Diagnostic::Entropy;
@@ -303,6 +315,12 @@ impl<'c> Simulate<'c, Seeded> {
         num_snapshots: usize,
     ) -> Result<shadow::ClassicalShadow> {
         self.reject_saves("classical_shadows")?;
+        if let Some(named) = self.named_clifford() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .classical_shadows(ensemble, num_snapshots);
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         validate_kind_parameters(&self.kind)?;

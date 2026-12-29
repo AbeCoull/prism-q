@@ -105,10 +105,10 @@ impl Backend for DistributedStatevectorBackend {
         let ready = if self.gpu_context.is_some() && self.context.rank() != 0 {
             self.inner.init_gpu_zeros(local_qubits, num_classical_bits)
         } else {
-            self.inner.init(local_qubits, num_classical_bits)
+            self.inner.init_unpinned(local_qubits, num_classical_bits)
         };
         #[cfg(not(feature = "gpu"))]
-        let ready = self.inner.init(local_qubits, num_classical_bits);
+        let ready = self.inner.init_unpinned(local_qubits, num_classical_bits);
         self.fail_together_local(ready)?;
 
         // inner.init seeds index 0 on every rank; only rank 0 owns |0...0>.
@@ -141,7 +141,9 @@ impl Backend for DistributedStatevectorBackend {
         let num_qubits = amplitudes.len().trailing_zeros() as usize;
         let local_qubits = self.prepare_shard(num_qubits, num_classical_bits)?;
         if self.is_single_rank() {
-            return self.inner.init_from_state(amplitudes, num_classical_bits);
+            let res = self.inner.init_from_state(amplitudes, num_classical_bits);
+            self.inner.pinned.disable();
+            return res;
         }
         let len = 1usize << local_qubits;
         let start = self.context.rank() * len;
@@ -150,9 +152,10 @@ impl Backend for DistributedStatevectorBackend {
             let ready = self
                 .inner
                 .init_from_state(amplitudes[start..start + len].to_vec(), num_classical_bits);
+            self.inner.pinned.disable();
             return self.fail_together_local(ready);
         }
-        let ready = self.inner.init(local_qubits, num_classical_bits);
+        let ready = self.inner.init_unpinned(local_qubits, num_classical_bits);
         self.fail_together_local(ready)?;
         self.inner
             .state

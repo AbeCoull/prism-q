@@ -14,7 +14,15 @@ impl<'c> Simulate<'c, Seeded> {
     /// different distributions; `shots` and `sample_counts` apply it.
     #[inline]
     pub fn run(self) -> Result<RunOutcome> {
+        if let Some(named) = self.named_clifford() {
+            return self.over(&named).seed(self.seed_value()).run();
+        }
         validate_kind_parameters(&self.kind)?;
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            return self.over(&conj).seed(self.seed_value()).run();
+        }
         if self.noise_model.is_some() {
             self.reject_saves("a noisy run")?;
         }
@@ -124,15 +132,26 @@ impl<'c> Simulate<'c, Seeded> {
                     limits,
                 )
             }
-            ShotDecision::Noisy(route) => execute_noisy_shots(
-                self.kind,
-                self.circuit,
-                self.noise_model.expect("Noisy requires noise"),
-                route,
-                num_shots,
-                seed,
-                limits,
-            ),
+            ShotDecision::Noisy(route) => {
+                let mut limits = *limits;
+                // The low-bond trial repeats on the statevector below its floor, so a floor
+                // of one keeps the result exact.
+                if self.require_exact
+                    && self.kind.is_auto()
+                    && self.circuit.num_qubits <= limits.statevector_qubits.value
+                {
+                    limits.min_fidelity_estimate = Some(1.0);
+                }
+                execute_noisy_shots(
+                    self.kind,
+                    self.circuit,
+                    self.noise_model.expect("Noisy requires noise"),
+                    route,
+                    num_shots,
+                    seed,
+                    &limits,
+                )
+            }
             ShotDecision::InitialState(_) => shots_from_initial_state(
                 &self.kind,
                 self.circuit,
@@ -164,6 +183,14 @@ impl<'c> Simulate<'c, Seeded> {
     #[inline]
     pub fn shots(self, num_shots: usize) -> Result<ShotsResult> {
         self.reject_saves("shots")?;
+        if let Some(named) = self.named_clifford() {
+            return self.over(&named).seed(self.seed_value()).shots(num_shots);
+        }
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            return self.over(&conj).seed(self.seed_value()).shots(num_shots);
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let require_exact = self.require_exact;
@@ -194,6 +221,20 @@ impl<'c> Simulate<'c, Seeded> {
     #[inline]
     pub fn sample_counts(self, num_shots: usize) -> Result<CountsResult> {
         self.reject_saves("sample_counts")?;
+        if let Some(named) = self.named_clifford() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .sample_counts(num_shots);
+        }
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            return self
+                .over(&conj)
+                .seed(self.seed_value())
+                .sample_counts(num_shots);
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let require_exact = self.require_exact;
@@ -231,6 +272,14 @@ impl<'c> Simulate<'c, Seeded> {
     #[inline]
     pub fn marginals(self) -> Result<MarginalsResult> {
         self.reject_saves("marginals")?;
+        if let Some(named) = self.named_clifford() {
+            return self.over(&named).seed(self.seed_value()).marginals();
+        }
+        if let Some(mask) = self.s_gauge_real_mask() {
+            let conj =
+                crate::backend::real_statevector::conjugate_circuit_by_s_gauge(self.circuit, mask);
+            return self.over(&conj).seed(self.seed_value()).marginals();
+        }
         let seed = self.seed_value();
         let limits = &self.resolved_limits()?;
         let req = self.route_request(limits);
@@ -344,6 +393,12 @@ impl<'c> Simulate<'c, Seeded> {
     /// `BackendUnsupported` naming itself.
     pub fn probabilities_of(self, qubits: &[usize]) -> Result<Vec<f64>> {
         self.reject_saves("probabilities_of")?;
+        if let Some(named) = self.named_clifford() {
+            return self
+                .over(&named)
+                .seed(self.seed_value())
+                .probabilities_of(qubits);
+        }
         crate::backend::schmidt::validate_qubit_set(qubits, self.circuit.num_qubits)?;
         if let BackendKind::PauliPath { epsilon, max_terms } = self.kind {
             if let Some(model) = self.noise_model {

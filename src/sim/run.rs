@@ -664,3 +664,28 @@ pub(super) fn analyze_independence(circuit: &Circuit) -> (Option<Decomposition>,
 pub(super) fn auto_clifford_t_count(circuit: &Circuit) -> Option<usize> {
     (circuit.is_clifford_plus_t() && circuit.has_t_gates()).then(|| circuit.t_count())
 }
+
+/// The named-gate form of a Clifford circuit that spells some gate as a matrix or an
+/// angle, `U(pi/2, 0, pi)` or `Rz(pi/2)`. `None` when every gate is named already or
+/// some gate is not Clifford, and on the narrow circuits `Auto` keeps on a dense run, by
+/// the width rule its Clifford+T register follows.
+///
+/// Equal to `circuit` up to a global phase, so only a caller whose answer cannot show
+/// one may run it in place of `circuit`.
+pub(super) fn named_clifford_form(circuit: &Circuit, limits: &ResolvedLimits) -> Option<Circuit> {
+    let n = circuit.num_qubits;
+    if n < MIN_AUTO_CLIFFORD_REGISTER_QUBITS && n <= limits.statevector_qubits.value {
+        return None;
+    }
+    if circuit.is_clifford_only() || !circuit.is_clifford_plus_t() || circuit.has_t_gates() {
+        return None;
+    }
+    // The lowering reads a matrix as unitary and nothing before it checks that one is, so
+    // a scaled matrix would lose its scale here.
+    if crate::circuit::any_gate(&circuit.instructions, &mut |gate| !gate.has_unitary_2x2()) {
+        return None;
+    }
+    crate::engines::stabilizer_rank::lower_clifford_t_circuit(circuit)
+        .ok()
+        .map(std::borrow::Cow::into_owned)
+}

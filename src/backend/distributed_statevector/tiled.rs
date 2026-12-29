@@ -313,7 +313,7 @@ impl TiledStatevector {
             .map_err(|e| storage_error(&path, "create tile file", &e))?;
 
         let mut inner = StatevectorBackend::with_limits(seed, &limits);
-        inner.init(w, 0)?;
+        inner.init_unpinned(w, 0)?;
         let mut state = Self {
             num_qubits,
             window_qubits: w,

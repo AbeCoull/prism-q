@@ -68,6 +68,7 @@ getters! {
     max_tn_slices: usize,
     auto_mps_bond_dim: usize,
     max_qec_reference_qubits: usize,
+    max_amplitude_branches: usize,
     min_fidelity_estimate: f64,
 }
 

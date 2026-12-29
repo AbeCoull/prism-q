@@ -1265,7 +1265,7 @@ dependencies = [
 
 [[package]]
 name = "prism-q"
-version = "0.40.0"
+version = "0.41.0"
 dependencies = [
  "criterion",
  "cudarc",
@@ -1284,7 +1284,7 @@ dependencies = [
 
 [[package]]
 name = "prism-q-py"
-version = "0.40.0"
+version = "0.41.0"
 dependencies = [
  "num-complex",
  "numpy",

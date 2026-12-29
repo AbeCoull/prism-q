@@ -53,6 +53,9 @@ Before opening a pull request, run `scripts/pre_pr.sh`. It runs the gate at `par
 then whichever CI checks the branch's diff against `origin/main` reaches: the doc build,
 the public API snapshot, semver, the Python parity manifest, `--no-default-features` and
 cross-target clippy. `--plan` lists what it would run and why.
+It runs each test binary in one process, several times faster on Windows than nextest's
+process per test. `--isolated` uses nextest, as CI does; try it when a test fails only
+in the shared process.
 
 `--all-features` adds `distributed-mpi`, which needs a system MPI installation and
 libclang for its bindgen step. Run it when a change touches the MPI surface or the
@@ -71,8 +74,8 @@ Integration tests are modules of one binary, `tests/integration/main.rs`: add a 
 there, declare it with `mod`, and select it with a filter such as
 `cargo nextest run --features parallel -E 'test(/^backend_matrix::/)'`. A file that sets
 an environment variable, builds the global Rayon pool, or calls `set_default_limits`
-stays its own `tests/<name>.rs` binary, since `cargo test` runs a binary's tests in one
-process.
+stays its own `tests/<name>.rs` binary, since `cargo test` and `scripts/pre_pr.sh` run a
+binary's tests in one process.
 
 The GPU golden tests (`--test golden_gpu --test golden_gpu_density_matrix` under
 `--features "parallel gpu"`) fail without a CUDA device. On a host without a card, set
@@ -171,6 +174,12 @@ gate runs the same A/B through `scripts/bench_ci.sh`.
 
 ## PR guidelines
 
+- Comment on the linked issue or open a
+  [discussion](https://github.com/AbeCoull/prism-q/discussions) before starting
+  non-trivial changes so scope and design are aligned up front.
+- AI-assisted pull requests are welcome when the author has run the required checks
+  locally and can answer questions about the diff. Unverified changes, or edits to hot
+  paths without benchmark numbers, may be closed without review.
 - Include before/after benchmark numbers for performance-sensitive changes.
 - Tests, clippy, fmt and the doc build all pass.
 - Fixed seeds: `42` for tests, `0xDEAD_BEEF` for benchmark circuits.
@@ -182,6 +191,10 @@ gate runs the same A/B through `scripts/bench_ci.sh`.
 `.github/workflows/release.yml` runs on manual dispatch. It reads the conventional
 commits since the last tag, resolves a bump level, and hands that level to
 `cargo release --no-confirm --execute`, which publishes to crates.io.
+
+The release first builds and tests the wheel for every platform, and publishes only if all
+of them pass and the `CI` workflow is green on the commit. If a hosted runner fails, rerun
+the failed jobs from the same run. A dry run skips both checks.
 
 The level comes from `scripts/release_bump_level.sh` in two stages:
 
@@ -220,10 +233,13 @@ version promises, which feature flags are part of the surface, and the MSRV pin 
 ## CI
 
 PRs run formatting, clippy, nextest, doctests, doc build, coverage, the release
-bump-level check, aarch64 cross-compile, macOS ARM64 tests, and `cargo-deny`
-(security advisories and license audit). The GPU job compiles the `gpu` feature without
-a CUDA toolkit and runs the kernel name registry test, which needs no device. The device
-suites run only through `scripts/test-gpu.ps1` on a host with a card.
+bump-level check, aarch64 cross-compile, and `cargo-deny` (security advisories and
+license audit). The macOS ARM64 tests run on pushes to `main` instead, because hosted
+macOS runners are often unavailable. To run them on a branch first, dispatch the `CI`
+workflow on it. `CI result` fails when a job never gets a runner; rerun that job to clear
+it. The GPU job compiles the `gpu` feature without a CUDA toolkit and runs the kernel name
+registry test, which needs no device. The device suites run only through
+`scripts/test-gpu.ps1` on a host with a card.
 
 ## Hot-path rules
 
@@ -329,6 +345,10 @@ match its comment density and voice.
 5. Update `docs/architecture/engine.md` with the backend's position in the dispatch tree,
    and `docs/architecture/backends.md` with its description.
 
-## Questions
+## Community and ideas
 
-Open an issue or start a discussion on the repo.
+Open an [issue](https://github.com/AbeCoull/prism-q/issues) for bugs or start a thread in
+[discussions](https://github.com/AbeCoull/prism-q/discussions) for questions, benchmarks,
+and feature ideas. Ideas and workflow requests are welcome even without an implementation
+plan or pull request. If PRISM-Q is useful for your work, starring the repository or
+sharing what you are simulating in discussions helps others find it.

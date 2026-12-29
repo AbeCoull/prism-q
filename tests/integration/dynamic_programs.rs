@@ -1311,6 +1311,11 @@ fn runtime_angles_on_standard_1q_and_2q_gates_match_static_circuits() {
             "h q[1]; h q[2]; crz(1.1) q[1], q[2]; h q[1]; h q[2];",
         ),
         (
+            "builtin_u",
+            "ry(0.5) q[1]; U(a, b, d) q[1]; h q[1];",
+            "ry(0.5) q[1]; U(1.1, 0.7, 0.4) q[1]; h q[1];",
+        ),
+        (
             "cu",
             "h q[1]; ry(0.5) q[2]; cu(a, b, d, 0.3) q[1], q[2]; h q[1]; h q[2];",
             "h q[1]; ry(0.5) q[2]; cu(1.1, 0.7, 0.4, 0.3) q[1], q[2]; h q[1]; h q[2];",

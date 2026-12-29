@@ -698,12 +698,34 @@ pub(crate) fn prepared_route_with_params(
     })
 }
 
+/// Whether an expectation query on a prepared template pays for each observable on its
+/// own, so asking for fewer costs less. A held state answers any number of them from one
+/// evolution, except the tensor network, which contracts per support. `StochasticPauli`
+/// stays out because its samples depend on the query.
+pub(super) fn evaluates_terms_apart(
+    kind: &BackendKind,
+    route: Option<&PreparedRoute>,
+    tensor_chosen: bool,
+) -> bool {
+    match kind {
+        BackendKind::TensorNetwork | BackendKind::DeterministicPauli { .. } => true,
+        BackendKind::Auto => match route.map(|route| route.values) {
+            None | Some(PreparedValues::Simulate) => true,
+            Some(PreparedValues::TensorFirst) => tensor_chosen,
+            Some(PreparedValues::Held) => false,
+        },
+        _ => false,
+    }
+}
+
 /// Settle which expectation terminals the held backend `probe` answers the
 /// way `Simulate` answers them.
 ///
 /// Both decline a template the terminals reject, whose error `Simulate`
 /// reports, and a Clifford template under `Auto` or a stabilizer kind, which
-/// `Simulate` propagates through the Pauli route rather than a backend. The
+/// `Simulate` propagates through the Pauli route rather than a backend. They also
+/// decline where `Auto` settled on MPS past the statevector cap: `Simulate` weighs
+/// the scalar tensor network against it per query, and that MPS truncates. The
 /// weighted observable takes the grouped evaluator wherever `Simulate` would,
 /// so its variance survives, and declines when the held backend is not the
 /// statevector that evaluator reads.
@@ -715,14 +737,18 @@ pub(super) fn prepared_expectations(
 ) -> (PreparedValues, PreparedObservable) {
     let clifford_route =
         (kind.is_auto() || kind.is_stabilizer_family()) && template.is_clifford_only();
+    let fits_dense = template.num_qubits <= limits.statevector_qubits.value;
+    let mps_past_dense = kind.is_auto()
+        && !fits_dense
+        && matches!(probe.backend_ref(), crate::backend::BackendRef::Mps(_));
     if draws_randomness(template)
         || template.save_count() > 0
         || clifford_route
+        || mps_past_dense
         || !probe.supports_pauli_expectation()
     {
         return (PreparedValues::Simulate, PreparedObservable::Simulate);
     }
-    let fits_dense = template.num_qubits <= limits.statevector_qubits.value;
     let values = if kind.is_auto() && fits_dense && template.num_qubits >= TENSOR_ROUTE_MIN_QUBITS {
         PreparedValues::TensorFirst
     } else {
@@ -813,6 +839,10 @@ pub(super) fn run_batch_entry(
     held: &mut HeldBackend,
     limits: &ResolvedLimits,
 ) -> Result<RunOutcome> {
+    let named = (kind.is_auto() && circuit.save_count() == 0)
+        .then(|| named_clifford_form(circuit, limits))
+        .flatten();
+    let circuit = named.as_ref().unwrap_or(circuit);
     let Some(plan) = batch_plan(kind, circuit, limits) else {
         *held = None;
         return run_with_internal(kind.clone(), circuit, seed, SimOptions::default(), limits);

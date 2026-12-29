@@ -42,6 +42,7 @@ pub(crate) fn env_limits() -> &'static EnvLimits {
         limits.max_tn_peak_qubits = qubits("PRISM_MAX_TN_PEAK_QUBITS");
         limits.max_tn_slices = crate::env_knobs::usize_override("PRISM_MAX_TN_SLICES", 1);
         limits.max_qec_reference_qubits = qubits("PRISM_MAX_QEC_REFERENCE_QUBITS");
+        limits.max_amplitude_branches = qubits("PRISM_MAX_AMPLITUDE_BRANCHES");
         EnvLimits {
             limits,
             dense_outcome_bits: qubits("PRISM_MAX_DENSE_OUTCOME_BITS"),

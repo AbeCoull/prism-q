@@ -1032,3 +1032,157 @@ fn real_parallel_prob_measure_and_promote_match_statevector_16q() {
         crate::test_support::assert_amps_close(&exported, &expected, 1e-12);
     }
 }
+
+#[test]
+fn s_gauge_detection_and_conjugation_rules() {
+    // Rx + Cz is S-gauge real on every qubit.
+    let mut rx_cz = Circuit::new(4, 0);
+    for q in 0..4 {
+        rx_cz.add_gate(Gate::Rx(0.25 * (q + 1) as f64), &[q]);
+    }
+    for q in 0..3 {
+        rx_cz.add_gate(Gate::Cz, &[q, q + 1]);
+    }
+    assert_eq!(detect_s_gauge_real(&rx_cz), Some(0b1111));
+    let conj = conjugate_circuit_by_s_gauge(&rx_cz, 0b1111);
+    assert!(circuit_is_real(&conj));
+
+    // Mixed Rx on control, Ry on target of CX: only control qubits need S-gauge.
+    let mut mixed = Circuit::new(3, 0);
+    mixed.add_gate(Gate::Rx(0.3), &[0]);
+    mixed.add_gate(Gate::Ry(0.4), &[1]);
+    mixed.add_gate(Gate::Cx, &[0, 1]);
+    mixed.add_gate(Gate::Cz, &[1, 2]);
+    assert_eq!(detect_s_gauge_real(&mixed), Some(0b001));
+
+    // Already real circuit returns None (no gauge transform needed).
+    let mut already_real = Circuit::new(3, 0);
+    already_real.add_gate(Gate::Ry(0.3), &[0]);
+    already_real.add_gate(Gate::Cz, &[0, 1]);
+    assert_eq!(detect_s_gauge_real(&already_real), None);
+
+    // Rx on CX target conflicts with target needing to stay out of S-gauge.
+    let mut conflict_cx = Circuit::new(2, 0);
+    conflict_cx.add_gate(Gate::Rx(0.3), &[1]);
+    conflict_cx.add_gate(Gate::Cx, &[0, 1]);
+    assert_eq!(detect_s_gauge_real(&conflict_cx), None);
+
+    // Rx and H on same qubit conflict.
+    let mut conflict_h = Circuit::new(2, 0);
+    conflict_h.add_gate(Gate::Rx(0.3), &[0]);
+    conflict_h.add_gate(Gate::H, &[0]);
+    conflict_h.add_gate(Gate::Cz, &[0, 1]);
+    assert_eq!(detect_s_gauge_real(&conflict_h), None);
+}
+
+#[test]
+fn s_gauge_conjugated_probabilities_and_paulis_match_complex_statevector() {
+    let n = 6;
+    let mut c = Circuit::new(n, 0);
+    for layer in 0..2 {
+        for q in 0..n {
+            c.add_gate(Gate::Rx(0.21 * (q + 1) as f64 + 0.37 * layer as f64), &[q]);
+        }
+        c.add_gate(Gate::Y, &[1]);
+        for q in (layer % 2..n - 1).step_by(2) {
+            c.add_gate(Gate::Cz, &[q, q + 1]);
+        }
+        c.add_gate(Gate::Swap, &[0, 2]);
+    }
+    let mask = detect_s_gauge_real(&c).expect("Rx+Y+Cz+Swap circuit is S-gauge real");
+    let conj = conjugate_circuit_by_s_gauge(&c, mask);
+
+    let mut sv = StatevectorBackend::new(42);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&c.instructions).unwrap();
+    let mut rsv = RealStatevectorBackend::new(42);
+    rsv.run_circuit(&conj).unwrap();
+
+    let probs_c = sv.probabilities().unwrap();
+    let probs_r = rsv.probabilities().unwrap();
+    crate::test_support::assert_probs_close(&probs_r, &probs_c, 1e-12);
+
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::z(0), PauliTerm::z(3)],
+        vec![PauliTerm::x(1)],
+        vec![PauliTerm::y(2)],
+        vec![PauliTerm::x(0), PauliTerm::y(1)],
+        vec![PauliTerm::y(0), PauliTerm::y(3)],
+        vec![PauliTerm::x(2), PauliTerm::z(4)],
+    ];
+    let want = sv.pauli_expectations(&obs).unwrap();
+    let (mapped, signs): (Vec<_>, Vec<_>) = obs
+        .iter()
+        .map(|o| conjugate_pauli_by_s_gauge(o, mask))
+        .unzip();
+    let got_raw = rsv.pauli_expectations(&mapped).unwrap();
+    for (k, (&w, (&g, &s))) in want.iter().zip(got_raw.iter().zip(&signs)).enumerate() {
+        assert!(
+            (w - g * s).abs() < 1e-12,
+            "obs[{k}]: want={w}, got={}",
+            g * s
+        );
+    }
+}
+
+#[test]
+fn s_gauge_auto_promotes_rx_cz_ising_at_20q() {
+    use crate::{BackendKind, PauliObservable, ResolvedBackend, simulate};
+
+    let n = 20;
+    let mut c = Circuit::new(n, 0);
+    for layer in 0..4 {
+        for q in 0..n {
+            c.add_gate(Gate::Rx(0.13 * (q + 1) as f64 + 0.29 * layer as f64), &[q]);
+        }
+        let stride = if layer % 2 == 0 { 1 } else { 5 };
+        for q in 0..n {
+            c.add_gate(Gate::Cz, &[q, (q + stride) % n]);
+        }
+    }
+    let obs = vec![
+        vec![PauliTerm::z(0), PauliTerm::z(1)],
+        vec![PauliTerm::y(2)],
+        vec![PauliTerm::x(3), PauliTerm::y(4)],
+    ];
+    let run_auto = simulate(&c)
+        .backend(BackendKind::Auto)
+        .seed(42)
+        .run()
+        .unwrap();
+    assert_eq!(run_auto.metadata.backend, ResolvedBackend::RealStatevector);
+
+    let auto = simulate(&c)
+        .backend(BackendKind::Auto)
+        .seed(42)
+        .expectation_values_reported(&obs)
+        .unwrap();
+    assert_eq!(auto.metadata.backend, ResolvedBackend::RealStatevector);
+
+    let complex = simulate(&c)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .expectation_values(&obs)
+        .unwrap();
+    for (k, (&a, &b)) in auto.values.iter().zip(&complex).enumerate() {
+        assert!((a - b).abs() < 1e-11, "20q obs[{k}]: auto={a} complex={b}");
+    }
+
+    let ham = PauliObservable::from_terms([
+        (0.7, vec![PauliTerm::z(0), PauliTerm::z(1)]),
+        (-0.5, vec![PauliTerm::y(2)]),
+    ])
+    .unwrap();
+    let auto_ham = simulate(&c)
+        .backend(BackendKind::Auto)
+        .seed(42)
+        .observable_expectation(&ham)
+        .unwrap();
+    let complex_ham = simulate(&c)
+        .backend(BackendKind::Statevector)
+        .seed(42)
+        .observable_expectation(&ham)
+        .unwrap();
+    assert!((auto_ham.mean - complex_ham.mean).abs() < 1e-11);
+}

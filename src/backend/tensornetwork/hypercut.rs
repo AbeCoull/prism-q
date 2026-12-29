@@ -4,7 +4,6 @@
 use std::cmp::Reverse;
 use std::collections::BinaryHeap;
 
-use rand::RngExt;
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
 use smallvec::SmallVec;
@@ -12,24 +11,20 @@ use smallvec::SmallVec;
 #[cfg(feature = "parallel")]
 use rayon::prelude::*;
 
+use super::partition::{PartitionScratch, TrialConfig, bipartition_multilevel};
 use super::plan::{ContractionPlan, TensorMeta, contract_meta};
+#[cfg(debug_assertions)]
+use super::reconf::debug_assert_valid_plan;
+use super::reconf::{
+    CoreTree, LEAF_EXACT_LIMIT, contract_subset_exact_or_greedy,
+    contract_subset_exact_or_greedy_with_scratch, emit_tree_pairs, is_better_cost,
+    merge_roots_greedy, reconfigure_tree,
+};
+use super::treesa::{TREESA_PEAK_THRESHOLD, build_min_fill_core_tree, optimize_component_treesa};
 
 const LOG_SCALE: f64 = 1024.0;
-const LEAF_EXACT_LIMIT: usize = 8;
-const COARSE_TARGET: usize = 24;
-const MAX_FM_PASSES: usize = 6;
-const FM_NO_IMPROVE_LIMIT: usize = 12;
-const RECONF_MAX_LEAVES: usize = 8;
-const RECONF_HOT_NODES: usize = 64;
-const RECONF_SWEEPS: usize = 2;
 const RECONF_TOP_TREES: usize = 4;
 const HYPERCUT_SEED: u64 = 0x517C_C1B7_2722_0A95;
-
-#[derive(Clone, Copy)]
-struct TrialConfig {
-    imbalance: f64,
-    ext_mode: u8,
-}
 
 const TRIALS: [(f64, u8, u64); 16] = [
     (0.03, 0, 0),
@@ -50,22 +45,209 @@ const TRIALS: [(f64, u8, u64); 16] = [
     (0.30, 0, 15),
 ];
 
+/// Deferred TreeSA state carried past the HyperCut first stage so callers
+/// comparing plain against fused networks run TreeSA once on the winning network only.
+pub(super) struct PendingTreeSa {
+    simplified: SimplifiedNetwork,
+    components: Vec<ComponentStage1>,
+    greedy_peak: u128,
+    greedy_total: u128,
+}
+
+#[derive(Clone)]
+struct ComponentStage1 {
+    refined: Vec<CoreTree>,
+    best_idx: usize,
+}
+
 /// Plan a contraction tree via non-expanding simplification, multi-level
-/// recursive bipartitioning, and bounded subtree reconfiguration.
+/// recursive bipartitioning, weighted Min-Fill, bounded subtree
+/// reconfiguration, and TreeSA when the peak clears [`TREESA_PEAK_THRESHOLD`].
 ///
 /// Returns `None` when the network is too small to benefit or violates the
 /// degree-2 pairwise-leg invariant.
+#[cfg(test)]
 pub(super) fn plan_hypercut_reconf(
     metas: &[TensorMeta],
     greedy: &ContractionPlan,
 ) -> Option<ContractionPlan> {
-    if metas.len() <= 2 {
+    let simplified = simplify_metas(metas)?;
+    let (plan, pending) = plan_hypercut_reconf_from_simplified(metas, simplified, greedy);
+    if let Some(pending) = pending
+        && let Some(improved) = finish_pending_treesa(metas, pending)
+    {
+        return Some(improved);
+    }
+    Some(plan)
+}
+
+/// First stage of HyperCut starting from a precomputed [`SimplifiedNetwork`].
+pub(super) fn plan_hypercut_reconf_from_simplified(
+    metas: &[TensorMeta],
+    simplified: SimplifiedNetwork,
+    greedy: &ContractionPlan,
+) -> (ContractionPlan, Option<PendingTreeSa>) {
+    let components = connected_components(&simplified);
+    let mut stage1: Vec<ComponentStage1> = Vec::with_capacity(components.len());
+    for comp in components {
+        if comp.len() < 2 {
+            continue;
+        }
+        stage1.push(plan_component_stage1(&simplified, &comp, greedy));
+    }
+    emit_stage1(metas, simplified, stage1, greedy)
+}
+
+/// Run the HyperCut first stage once for two networks whose [`SimplifiedNetwork`]s are
+/// structurally identical, emitting plans and deferred TreeSA states for both.
+pub(super) fn plan_hypercut_reconf_shared_pair(
+    metas_a: &[TensorMeta],
+    simp_a: SimplifiedNetwork,
+    greedy_a: &ContractionPlan,
+    metas_b: &[TensorMeta],
+    simp_b: SimplifiedNetwork,
+    greedy_b: &ContractionPlan,
+) -> (
+    (ContractionPlan, Option<PendingTreeSa>),
+    (ContractionPlan, Option<PendingTreeSa>),
+) {
+    debug_assert!(simp_a.structurally_eq(&simp_b));
+    let components = connected_components(&simp_a);
+    let mut stage1_a: Vec<ComponentStage1> = Vec::with_capacity(components.len());
+    let mut stage1_b: Vec<ComponentStage1> = Vec::with_capacity(components.len());
+    for comp in components {
+        if comp.len() < 2 {
+            continue;
+        }
+        let comp_a = plan_component_stage1(&simp_a, &comp, greedy_a);
+        let best_b = select_best_refined(&comp_a.refined, greedy_b);
+        stage1_b.push(ComponentStage1 {
+            refined: comp_a.refined.clone(),
+            best_idx: best_b,
+        });
+        stage1_a.push(comp_a);
+    }
+    let out_a = emit_stage1(metas_a, simp_a, stage1_a, greedy_a);
+    let out_b = emit_stage1(metas_b, simp_b, stage1_b, greedy_b);
+    (out_a, out_b)
+}
+
+fn emit_stage1(
+    metas: &[TensorMeta],
+    mut simplified: SimplifiedNetwork,
+    stage1: Vec<ComponentStage1>,
+    greedy: &ContractionPlan,
+) -> (ContractionPlan, Option<PendingTreeSa>) {
+    let needs_treesa = stage1
+        .iter()
+        .any(|c| c.refined[c.best_idx].peak >= TREESA_PEAK_THRESHOLD);
+
+    let mut pairs = if needs_treesa {
+        simplified.simp_pairs.clone()
+    } else {
+        std::mem::take(&mut simplified.simp_pairs)
+    };
+    let mut peak = simplified.simp_peak;
+    let mut total = simplified.simp_total;
+    let mut next_slot = metas.len() + pairs.len();
+
+    for comp in &stage1 {
+        let tree = &comp.refined[comp.best_idx];
+        emit_tree_pairs(
+            tree,
+            tree.root,
+            &simplified.core_slots,
+            &mut pairs,
+            &mut next_slot,
+            &mut peak,
+            &mut total,
+        );
+    }
+
+    let plan = ContractionPlan {
+        pairs,
+        peak: peak.min(usize::MAX as u128) as usize,
+        total: total.min(usize::MAX as u128) as usize,
+    };
+    #[cfg(debug_assertions)]
+    debug_assert_valid_plan(metas, &plan);
+
+    let pending = needs_treesa.then_some(PendingTreeSa {
+        simplified,
+        components: stage1,
+        greedy_peak: greedy.peak as u128,
+        greedy_total: greedy.total as u128,
+    });
+    (plan, pending)
+}
+
+/// Complete deferred TreeSA optimization on `pending`, returning `Some(plan)`
+/// only when TreeSA strictly improves at least one component without losing
+/// the greedy beat property.
+pub(super) fn finish_pending_treesa(
+    metas: &[TensorMeta],
+    mut pending: PendingTreeSa,
+) -> Option<ContractionPlan> {
+    let mut any_improved = false;
+    let mut trees: Vec<CoreTree> = Vec::with_capacity(pending.components.len());
+
+    for comp in pending.components {
+        let best = &comp.refined[comp.best_idx];
+        let best_beats_greedy =
+            (best.peak, best.total) < (pending.greedy_peak, pending.greedy_total);
+        if best.peak >= TREESA_PEAK_THRESHOLD
+            && let Some(improved) =
+                optimize_component_treesa(&comp.refined, best, &pending.simplified.leg_dim)
+            && !(best_beats_greedy
+                && (improved.peak, improved.total) >= (pending.greedy_peak, pending.greedy_total))
+        {
+            any_improved = true;
+            trees.push(improved);
+        } else {
+            trees.push(
+                comp.refined
+                    .into_iter()
+                    .nth(comp.best_idx)
+                    .expect("at least one tree"),
+            );
+        }
+    }
+
+    if !any_improved {
         return None;
     }
 
+    let mut pairs = std::mem::take(&mut pending.simplified.simp_pairs);
+    let mut peak = pending.simplified.simp_peak;
+    let mut total = pending.simplified.simp_total;
+    let mut next_slot = metas.len() + pairs.len();
+
+    for tree in &trees {
+        emit_tree_pairs(
+            tree,
+            tree.root,
+            &pending.simplified.core_slots,
+            &mut pairs,
+            &mut next_slot,
+            &mut peak,
+            &mut total,
+        );
+    }
+
+    let plan = ContractionPlan {
+        pairs,
+        peak: peak.min(usize::MAX as u128) as usize,
+        total: total.min(usize::MAX as u128) as usize,
+    };
+    #[cfg(debug_assertions)]
+    debug_assert_valid_plan(metas, &plan);
+    Some(plan)
+}
+
+#[cfg(test)]
+pub(super) fn plan_with_forced_treesa_for_test(metas: &[TensorMeta]) -> Option<ContractionPlan> {
     let mut simplified = simplify_network(metas)?;
     let components = connected_components(&simplified);
-
     let mut pairs = std::mem::take(&mut simplified.simp_pairs);
     let mut peak = simplified.simp_peak;
     let mut total = simplified.simp_total;
@@ -75,7 +257,10 @@ pub(super) fn plan_hypercut_reconf(
         if comp.len() < 2 {
             continue;
         }
-        let tree = plan_component(&simplified, &comp, greedy);
+        let mf = build_min_fill_core_tree(&simplified, &comp);
+        let gr = build_greedy_core_tree(&simplified, &comp);
+        let seeds = [mf.clone(), gr];
+        let tree = optimize_component_treesa(&seeds, &mf, &simplified.leg_dim).unwrap_or(mf);
         emit_tree_pairs(
             &tree,
             tree.root,
@@ -99,16 +284,35 @@ pub(super) fn plan_hypercut_reconf(
 
 /// Core network after absorbing degree-1, non-expanding degree-2, and small
 /// parallel-edge contractions.
-struct SimplifiedNetwork {
+pub(super) struct SimplifiedNetwork {
     simp_pairs: Vec<(usize, usize)>,
     simp_peak: u128,
     simp_total: u128,
     core_slots: Vec<usize>,
-    core_legs: Vec<SmallVec<[usize; 8]>>,
-    core_elems: Vec<u128>,
-    leg_dim: Vec<usize>,
-    leg_weight: Vec<i64>,
-    leg_holders: Vec<[usize; 2]>,
+    pub(super) core_legs: Vec<SmallVec<[usize; 8]>>,
+    pub(super) core_elems: Vec<u128>,
+    pub(super) leg_dim: Vec<usize>,
+    pub(super) leg_weight: Vec<i64>,
+    pub(super) leg_holders: Vec<[usize; 2]>,
+}
+
+impl SimplifiedNetwork {
+    /// Exact structural equality of the simplified core graph passed into HyperCut.
+    pub(super) fn structurally_eq(&self, other: &Self) -> bool {
+        self.core_legs == other.core_legs
+            && self.core_elems == other.core_elems
+            && self.leg_dim == other.leg_dim
+            && self.leg_holders == other.leg_holders
+    }
+}
+
+/// Simplify `metas` into a core network when it has more than two tensors and
+/// obeys the degree-2 pairwise-leg invariant.
+pub(super) fn simplify_metas(metas: &[TensorMeta]) -> Option<SimplifiedNetwork> {
+    if metas.len() <= 2 {
+        return None;
+    }
+    simplify_network(metas)
 }
 
 fn meta_elems_u128(meta: &TensorMeta) -> u128 {
@@ -310,197 +514,77 @@ fn connected_components(net: &SimplifiedNetwork) -> Vec<Vec<usize>> {
     components
 }
 
-#[derive(Clone)]
-struct TreeNode {
-    children: Option<(usize, usize)>,
-    parent: usize,
-    leaf_count: usize,
-    core_leaf: usize,
-    elems: u128,
-    flops: f64,
-    legs: SmallVec<[usize; 8]>,
-}
-
-#[derive(Clone)]
-struct CoreTree {
-    nodes: Vec<TreeNode>,
-    root: usize,
-    peak: u128,
-    flops: f64,
-    total: u128,
-}
-
-impl CoreTree {
-    fn from_leaves(net: &SimplifiedNetwork, comp: &[usize]) -> Self {
-        let mut nodes = Vec::with_capacity(comp.len() * 2);
-        for &core_idx in comp {
-            nodes.push(TreeNode {
-                children: None,
-                parent: usize::MAX,
-                leaf_count: 1,
-                core_leaf: core_idx,
-                elems: net.core_elems[core_idx],
-                flops: 0.0,
-                legs: net.core_legs[core_idx].clone(),
-            });
-        }
-        Self {
-            nodes,
-            root: 0,
-            peak: 0,
-            flops: 0.0,
-            total: 0,
-        }
-    }
-
-    fn push_internal(&mut self, left: usize, right: usize, leg_dim: &[usize]) -> usize {
-        let id = self.nodes.len();
-        let node = make_internal_node(&self.nodes[left], &self.nodes[right], left, right, leg_dim);
-        self.nodes[left].parent = id;
-        self.nodes[right].parent = id;
-        self.nodes.push(node);
-        id
-    }
-
-    fn recompute_stats(&mut self) {
-        let mut peak = 0u128;
-        let mut flops = 0.0f64;
-        let mut total = 0u128;
-        for node in &self.nodes {
-            if node.children.is_some() {
-                peak = peak.max(node.elems);
-                flops += node.flops;
-                total = total.saturating_add(node.elems);
-            }
-        }
-        self.peak = peak;
-        self.flops = flops;
-        self.total = total;
-    }
-}
-
-fn make_internal_node(
-    a: &TreeNode,
-    b: &TreeNode,
-    left: usize,
-    right: usize,
-    leg_dim: &[usize],
-) -> TreeNode {
-    let mut legs: SmallVec<[usize; 8]> = SmallVec::new();
-    let mut elems = 1u128;
-    let mut log_elems = 0.0f64;
-    let mut shared_f64 = 1.0f64;
-    let mut shared_log = 0.0f64;
-
-    let (mut ia, mut ib) = (0usize, 0usize);
-    while ia < a.legs.len() && ib < b.legs.len() {
-        let la = a.legs[ia];
-        let lb = b.legs[ib];
-        if la == lb {
-            let dim = leg_dim[la];
-            shared_f64 *= dim as f64;
-            shared_log += (dim.max(1) as f64).log2();
-            ia += 1;
-            ib += 1;
-        } else if la < lb {
-            let dim = leg_dim[la];
-            legs.push(la);
-            elems = elems.saturating_mul(dim as u128);
-            log_elems += (dim.max(1) as f64).log2();
-            ia += 1;
+fn select_best_refined(refined: &[CoreTree], greedy: &ContractionPlan) -> usize {
+    let greedy_peak = greedy.peak as u128;
+    let greedy_total = greedy.total as u128;
+    let mut best_idx = 0usize;
+    for i in 1..refined.len() {
+        let a = &refined[i];
+        let b = &refined[best_idx];
+        let a_beats_greedy = (a.peak, a.total) < (greedy_peak, greedy_total);
+        let b_beats_greedy = (b.peak, b.total) < (greedy_peak, greedy_total);
+        let better = if a.peak != b.peak {
+            a.peak < b.peak
+        } else if a_beats_greedy != b_beats_greedy {
+            a_beats_greedy
         } else {
-            let dim = leg_dim[lb];
-            legs.push(lb);
-            elems = elems.saturating_mul(dim as u128);
-            log_elems += (dim.max(1) as f64).log2();
-            ib += 1;
+            is_better_cost(a.peak, a.flops, a.total, b.peak, b.flops, b.total)
+        };
+        if better {
+            best_idx = i;
         }
     }
-    for &la in &a.legs[ia..] {
-        let dim = leg_dim[la];
-        legs.push(la);
-        elems = elems.saturating_mul(dim as u128);
-        log_elems += (dim.max(1) as f64).log2();
-    }
-    for &lb in &b.legs[ib..] {
-        let dim = leg_dim[lb];
-        legs.push(lb);
-        elems = elems.saturating_mul(dim as u128);
-        log_elems += (dim.max(1) as f64).log2();
-    }
-
-    let flops = if elems < u128::MAX && shared_log < 900.0 {
-        (elems as f64) * shared_f64
-    } else {
-        (log_elems + shared_log).exp2()
-    };
-
-    TreeNode {
-        children: Some((left, right)),
-        parent: usize::MAX,
-        leaf_count: a.leaf_count + b.leaf_count,
-        core_leaf: usize::MAX,
-        elems,
-        flops,
-        legs,
-    }
+    best_idx
 }
 
-#[inline(always)]
-fn is_better_cost(
-    a_peak: u128,
-    a_flops: f64,
-    a_total: u128,
-    b_peak: u128,
-    b_flops: f64,
-    b_total: u128,
-) -> bool {
-    if a_peak != b_peak {
-        return a_peak < b_peak;
-    }
-    if a_flops < b_flops * (1.0 - 1e-12) {
-        return true;
-    }
-    if b_flops < a_flops * (1.0 - 1e-12) {
-        return false;
-    }
-    a_total < b_total
-}
-
-fn plan_component(net: &SimplifiedNetwork, comp: &[usize], greedy: &ContractionPlan) -> CoreTree {
+fn plan_component_stage1(
+    net: &SimplifiedNetwork,
+    comp: &[usize],
+    greedy: &ContractionPlan,
+) -> ComponentStage1 {
     if comp.len() <= LEAF_EXACT_LIMIT {
-        let mut tree = CoreTree::from_leaves(net, comp);
+        let mut tree = CoreTree::from_leaves(comp, &net.core_elems, &net.core_legs);
         let leaves: Vec<usize> = (0..comp.len()).collect();
         tree.root = contract_subset_exact_or_greedy(&mut tree, &leaves, &net.leg_dim);
         tree.recompute_stats();
-        return tree;
+        return ComponentStage1 {
+            refined: vec![tree],
+            best_idx: 0,
+        };
     }
 
-    let core_greedy = build_greedy_core_tree(net, comp);
-
-    let run_trial = |idx: usize| -> CoreTree {
-        let (imbalance, ext_mode, seed_offset) = TRIALS[idx];
-        let cfg = TrialConfig {
-            imbalance,
-            ext_mode,
-        };
-        let seed = HYPERCUT_SEED ^ (seed_offset << 32) ^ (comp.len() as u64);
-        let mut rng = ChaCha8Rng::seed_from_u64(seed);
-        build_hypercut_tree(net, comp, cfg, &mut rng)
+    // Dispatch weighted Min-Fill (index 0) and core greedy (index 1) inside
+    // the same Rayon pool as the HyperCut trials to hide Min-Fill latency.
+    let total_tasks = TRIALS.len() + 2;
+    let run_task = |task_idx: usize| -> CoreTree {
+        match task_idx {
+            0 => build_min_fill_core_tree(net, comp),
+            1 => build_greedy_core_tree(net, comp),
+            _ => {
+                let (imbalance, ext_mode, seed_offset) = TRIALS[task_idx - 2];
+                let cfg = TrialConfig {
+                    imbalance,
+                    ext_mode,
+                };
+                let seed = HYPERCUT_SEED ^ (seed_offset << 32) ^ (comp.len() as u64);
+                let mut rng = ChaCha8Rng::seed_from_u64(seed);
+                build_hypercut_tree(net, comp, cfg, &mut rng)
+            }
+        }
     };
 
     #[cfg(feature = "parallel")]
-    let mut candidates: Vec<CoreTree> = if crate::backend::serial_kernels() {
-        (0..TRIALS.len()).map(run_trial).collect()
+    let candidates: Vec<CoreTree> = if crate::backend::serial_kernels() {
+        (0..total_tasks).map(run_task).collect()
     } else {
-        (0..TRIALS.len()).into_par_iter().map(run_trial).collect()
+        (0..total_tasks).into_par_iter().map(run_task).collect()
     };
     #[cfg(not(feature = "parallel"))]
-    let mut candidates: Vec<CoreTree> = (0..TRIALS.len()).map(run_trial).collect();
+    let candidates: Vec<CoreTree> = (0..total_tasks).map(run_task).collect();
 
-    candidates.push(core_greedy);
-
-    let mut ranked: Vec<usize> = (0..candidates.len()).collect();
+    // Rank HyperCut and greedy candidates first so Min-Fill never evicts a
+    // HyperCut tree whose peak drops below Min-Fill after reconfiguration.
+    let mut ranked: Vec<usize> = (1..candidates.len()).collect();
     ranked.sort_by(|&a, &b| {
         let ta = &candidates[a];
         let tb = &candidates[b];
@@ -511,21 +595,31 @@ fn plan_component(net: &SimplifiedNetwork, comp: &[usize], greedy: &ContractionP
             .then_with(|| a.cmp(&b))
     });
 
-    let mut selected_indices: Vec<usize> = Vec::with_capacity(RECONF_TOP_TREES);
+    let is_dup_tree = |cand: &CoreTree, kept_indices: &[usize]| -> bool {
+        kept_indices.iter().any(|&kept| {
+            let t = &candidates[kept];
+            t.peak == cand.peak
+                && t.total == cand.total
+                && (t.flops - cand.flops).abs() <= t.flops.max(1.0) * 1e-12
+        })
+    };
+
+    let mut selected_indices: Vec<usize> = Vec::with_capacity(RECONF_TOP_TREES + 1);
     for &idx in &ranked {
         if selected_indices.len() >= RECONF_TOP_TREES {
             break;
         }
         let cand = &candidates[idx];
-        let dup = selected_indices.iter().any(|&kept| {
-            let t = &candidates[kept];
-            t.peak == cand.peak
-                && t.total == cand.total
-                && (t.flops - cand.flops).abs() <= t.flops.max(1.0) * 1e-12
-        });
-        if !dup || selected_indices.is_empty() {
+        if !is_dup_tree(cand, &selected_indices) || selected_indices.is_empty() {
             selected_indices.push(idx);
         }
+    }
+    let best_base_peak = selected_indices
+        .first()
+        .map_or(u128::MAX, |&i| candidates[i].peak);
+    let mf = &candidates[0];
+    if mf.peak <= best_base_peak.saturating_mul(4) && !is_dup_tree(mf, &selected_indices) {
+        selected_indices.push(0);
     }
 
     let selected: Vec<CoreTree> = selected_indices
@@ -547,33 +641,12 @@ fn plan_component(net: &SimplifiedNetwork, comp: &[usize], greedy: &ContractionP
     #[cfg(not(feature = "parallel"))]
     let refined: Vec<CoreTree> = selected.into_iter().map(refine).collect();
 
-    let greedy_peak = greedy.peak as u128;
-    let greedy_total = greedy.total as u128;
-    let mut best_idx = 0usize;
-    for i in 1..refined.len() {
-        let a = &refined[i];
-        let b = &refined[best_idx];
-        let a_beats_greedy = (a.peak, a.total) < (greedy_peak, greedy_total);
-        let b_beats_greedy = (b.peak, b.total) < (greedy_peak, greedy_total);
-        let better = if a.peak != b.peak {
-            a.peak < b.peak
-        } else if a_beats_greedy != b_beats_greedy {
-            a_beats_greedy
-        } else {
-            is_better_cost(a.peak, a.flops, a.total, b.peak, b.flops, b.total)
-        };
-        if better {
-            best_idx = i;
-        }
-    }
-    refined
-        .into_iter()
-        .nth(best_idx)
-        .expect("at least one tree")
+    let best_idx = select_best_refined(&refined, greedy);
+    ComponentStage1 { refined, best_idx }
 }
 
 fn build_greedy_core_tree(net: &SimplifiedNetwork, comp: &[usize]) -> CoreTree {
-    let mut tree = CoreTree::from_leaves(net, comp);
+    let mut tree = CoreTree::from_leaves(comp, &net.core_elems, &net.core_legs);
     let leaves: Vec<usize> = (0..comp.len()).collect();
     tree.root = merge_roots_greedy(&mut tree, &leaves, &net.leg_dim);
     tree.recompute_stats();
@@ -586,13 +659,19 @@ fn build_hypercut_tree(
     cfg: TrialConfig,
     rng: &mut ChaCha8Rng,
 ) -> CoreTree {
-    let mut tree = CoreTree::from_leaves(net, comp);
+    let mut tree = CoreTree::from_leaves(comp, &net.core_elems, &net.core_legs);
     let all_nodes: Vec<usize> = (0..comp.len()).collect();
-    let roots = recurse_bipartition(net, &mut tree, &all_nodes, cfg, rng);
+    let mut scratch = PartitionScratch::new(net.core_slots.len());
+    let roots = recurse_bipartition(net, &mut tree, &all_nodes, cfg, rng, &mut scratch);
     tree.root = if roots.len() == 1 {
         roots[0]
     } else {
-        contract_subset_exact_or_greedy(&mut tree, &roots, &net.leg_dim)
+        contract_subset_exact_or_greedy_with_scratch(
+            &mut tree,
+            &roots,
+            &net.leg_dim,
+            &mut scratch.dp,
+        )
     };
     tree.recompute_stats();
     tree
@@ -604,32 +683,44 @@ fn recurse_bipartition(
     subset: &[usize],
     cfg: TrialConfig,
     rng: &mut ChaCha8Rng,
+    scratch: &mut PartitionScratch,
 ) -> Vec<usize> {
     if subset.len() <= 1 {
         return subset.to_vec();
     }
 
-    let sub_comps = induced_components(net, tree, subset);
-    if sub_comps.len() > 1 {
+    let disconnected = induced_components_if_split(net, tree, subset, scratch);
+    let should_partition = disconnected.is_none() && subset.len() > LEAF_EXACT_LIMIT;
+    if should_partition {
+        build_induced_graph(net, tree, subset, scratch);
+    }
+    for &node_id in subset {
+        scratch.pos[tree.nodes[node_id].core_leaf] = usize::MAX;
+    }
+
+    if let Some(sub_comps) = disconnected {
         let mut roots = Vec::with_capacity(sub_comps.len());
         for sub in sub_comps {
-            let sub_roots = recurse_bipartition(net, tree, &sub, cfg, rng);
+            let sub_roots = recurse_bipartition(net, tree, &sub, cfg, rng, scratch);
             debug_assert_eq!(sub_roots.len(), 1);
             roots.push(sub_roots[0]);
         }
         return roots;
     }
-
-    if subset.len() <= LEAF_EXACT_LIMIT {
-        return vec![contract_subset_exact_or_greedy(tree, subset, &net.leg_dim)];
+    if !should_partition {
+        return vec![contract_subset_exact_or_greedy_with_scratch(
+            tree,
+            subset,
+            &net.leg_dim,
+            &mut scratch.dp,
+        )];
     }
 
-    let graph = build_induced_graph(net, tree, subset);
-    let sides = bipartition_multilevel(&graph, cfg, rng);
+    let sides = bipartition_multilevel(scratch, cfg, rng);
 
     let mut left = Vec::with_capacity(subset.len());
     let mut right = Vec::with_capacity(subset.len());
-    for (&node_id, &side) in subset.iter().zip(&sides) {
+    for (&node_id, &side) in subset.iter().zip(sides) {
         if side == 0 {
             left.push(node_id);
         } else {
@@ -638,54 +729,95 @@ fn recurse_bipartition(
     }
     if left.is_empty() || right.is_empty() {
         let mid = subset.len() / 2;
-        left = subset[..mid].to_vec();
-        right = subset[mid..].to_vec();
+        left.clear();
+        left.extend_from_slice(&subset[..mid]);
+        right.clear();
+        right.extend_from_slice(&subset[mid..]);
     }
 
-    let mut roots = recurse_bipartition(net, tree, &left, cfg, rng);
-    let right_roots = recurse_bipartition(net, tree, &right, cfg, rng);
+    let mut roots = recurse_bipartition(net, tree, &left, cfg, rng, scratch);
+    let right_roots = recurse_bipartition(net, tree, &right, cfg, rng, scratch);
     roots.extend(right_roots);
 
     if roots.len() == 2 {
         vec![tree.push_internal(roots[0], roots[1], &net.leg_dim)]
     } else {
-        vec![contract_subset_exact_or_greedy(tree, &roots, &net.leg_dim)]
+        vec![contract_subset_exact_or_greedy_with_scratch(
+            tree,
+            &roots,
+            &net.leg_dim,
+            &mut scratch.dp,
+        )]
     }
 }
 
-fn induced_components(
+/// Populate `scratch.pos[tree.nodes[node_id].core_leaf] = idx` for `subset` and
+/// return `None` when the induced subgraph is connected (avoiding allocations),
+/// or `Some(components)` when it splits into multiple components.
+fn induced_components_if_split(
     net: &SimplifiedNetwork,
     tree: &CoreTree,
     subset: &[usize],
-) -> Vec<Vec<usize>> {
+    scratch: &mut PartitionScratch,
+) -> Option<Vec<Vec<usize>>> {
     let n_sub = subset.len();
-    let mut pos = vec![usize::MAX; net.core_slots.len()];
     for (idx, &node_id) in subset.iter().enumerate() {
-        pos[tree.nodes[node_id].core_leaf] = idx;
+        scratch.pos[tree.nodes[node_id].core_leaf] = idx;
     }
 
-    let mut visited = vec![false; n_sub];
-    let mut stack = Vec::new();
-    let mut comps = Vec::new();
-    for start in 0..n_sub {
-        if visited[start] {
+    scratch.ic_visited.clear();
+    scratch.ic_visited.resize(n_sub, false);
+    scratch.ic_stack.clear();
+
+    scratch.ic_visited[0] = true;
+    scratch.ic_stack.push(0);
+    let mut reached = 0usize;
+    while let Some(i) = scratch.ic_stack.pop() {
+        reached += 1;
+        let core_u = tree.nodes[subset[i]].core_leaf;
+        for &leg in &net.core_legs[core_u] {
+            let [h0, h1] = net.leg_holders[leg];
+            let other_core = if h0 == core_u { h1 } else { h0 };
+            if other_core != usize::MAX {
+                let other_idx = scratch.pos[other_core];
+                if other_idx != usize::MAX && !scratch.ic_visited[other_idx] {
+                    scratch.ic_visited[other_idx] = true;
+                    scratch.ic_stack.push(other_idx);
+                }
+            }
+        }
+    }
+    if reached == n_sub {
+        return None;
+    }
+
+    let mut first = Vec::with_capacity(reached);
+    for (i, &vis) in scratch.ic_visited[..n_sub].iter().enumerate() {
+        if vis {
+            first.push(subset[i]);
+        }
+    }
+    first.sort_unstable();
+    let mut comps = vec![first];
+
+    for start in 1..n_sub {
+        if scratch.ic_visited[start] {
             continue;
         }
-        visited[start] = true;
-        stack.push(start);
+        scratch.ic_visited[start] = true;
+        scratch.ic_stack.push(start);
         let mut comp = Vec::new();
-        while let Some(i) = stack.pop() {
-            let node_id = subset[i];
-            comp.push(node_id);
-            let core_u = tree.nodes[node_id].core_leaf;
+        while let Some(i) = scratch.ic_stack.pop() {
+            comp.push(subset[i]);
+            let core_u = tree.nodes[subset[i]].core_leaf;
             for &leg in &net.core_legs[core_u] {
                 let [h0, h1] = net.leg_holders[leg];
                 let other_core = if h0 == core_u { h1 } else { h0 };
                 if other_core != usize::MAX {
-                    let other_idx = pos[other_core];
-                    if other_idx != usize::MAX && !visited[other_idx] {
-                        visited[other_idx] = true;
-                        stack.push(other_idx);
+                    let other_idx = scratch.pos[other_core];
+                    if other_idx != usize::MAX && !scratch.ic_visited[other_idx] {
+                        scratch.ic_visited[other_idx] = true;
+                        scratch.ic_stack.push(other_idx);
                     }
                 }
             }
@@ -693,74 +825,26 @@ fn induced_components(
         comp.sort_unstable();
         comps.push(comp);
     }
-    comps
-}
-
-struct WeightedGraph {
-    n: usize,
-    node_weight: Vec<u32>,
-    ext_weight: Vec<i64>,
-    adj_start: Vec<usize>,
-    adj_to: Vec<usize>,
-    adj_w: Vec<i64>,
-}
-
-impl WeightedGraph {
-    fn from_edge_lists(
-        node_weight: Vec<u32>,
-        ext_weight: Vec<i64>,
-        edges: Vec<Vec<(usize, i64)>>,
-    ) -> Self {
-        let n = node_weight.len();
-        let mut adj_start = Vec::with_capacity(n + 1);
-        let mut total_edges = 0usize;
-        for list in &edges {
-            adj_start.push(total_edges);
-            total_edges += list.len();
-        }
-        adj_start.push(total_edges);
-        let mut adj_to = Vec::with_capacity(total_edges);
-        let mut adj_w = Vec::with_capacity(total_edges);
-        for list in edges {
-            for (to, w) in list {
-                adj_to.push(to);
-                adj_w.push(w);
-            }
-        }
-        Self {
-            n,
-            node_weight,
-            ext_weight,
-            adj_start,
-            adj_to,
-            adj_w,
-        }
-    }
-
-    #[inline]
-    fn neighbors(&self, u: usize) -> impl Iterator<Item = (usize, i64)> + '_ {
-        let range = self.adj_start[u]..self.adj_start[u + 1];
-        self.adj_to[range.clone()]
-            .iter()
-            .copied()
-            .zip(self.adj_w[range].iter().copied())
-    }
+    Some(comps)
 }
 
 fn build_induced_graph(
     net: &SimplifiedNetwork,
     tree: &CoreTree,
     subset: &[usize],
-) -> WeightedGraph {
+    scratch: &mut PartitionScratch,
+) {
     let n = subset.len();
-    let mut core_pos = vec![usize::MAX; net.core_slots.len()];
-    for (idx, &node_id) in subset.iter().enumerate() {
-        core_pos[tree.nodes[node_id].core_leaf] = idx;
+    scratch.root_graph.node_weight.clear();
+    scratch.root_graph.node_weight.resize(n, 1);
+    scratch.root_graph.ext_weight.clear();
+    scratch.root_graph.ext_weight.resize(n, 0);
+    if scratch.adj_tmp.len() < n {
+        scratch.adj_tmp.resize_with(n, SmallVec::new);
     }
-
-    let node_weight = vec![1u32; n];
-    let mut ext_weight = vec![0i64; n];
-    let mut adj: Vec<Vec<(usize, i64)>> = vec![Vec::new(); n];
+    for list in &mut scratch.adj_tmp[..n] {
+        list.clear();
+    }
 
     for (u, &node_id) in subset.iter().enumerate() {
         let core_u = tree.nodes[node_id].core_leaf;
@@ -769,1133 +853,22 @@ fn build_induced_graph(
             let [h0, h1] = net.leg_holders[leg];
             let other_core = if h0 == core_u { h1 } else { h0 };
             let other_u = if other_core != usize::MAX {
-                core_pos[other_core]
+                scratch.pos[other_core]
             } else {
                 usize::MAX
             };
             if other_u == usize::MAX {
-                ext_weight[u] += w;
-            } else if let Some(entry) = adj[u].iter_mut().find(|e| e.0 == other_u) {
+                scratch.root_graph.ext_weight[u] += w;
+            } else if let Some(entry) = scratch.adj_tmp[u].iter_mut().find(|e| e.0 == other_u) {
                 entry.1 += w;
             } else {
-                adj[u].push((other_u, w));
+                scratch.adj_tmp[u].push((other_u, w));
             }
         }
-        adj[u].sort_unstable_by_key(|&(v, _)| v);
-    }
-
-    WeightedGraph::from_edge_lists(node_weight, ext_weight, adj)
-}
-
-#[inline(always)]
-fn partition_objective(cut: i64, ext0: i64, ext1: i64, ext_mode: u8) -> i64 {
-    match ext_mode {
-        0 => (cut + ext0.max(ext1)) * 8 + cut,
-        1 => (cut + ext0.max(ext1)) * 8 + (ext0 - ext1).abs() * 2 + cut,
-        _ => cut * 8 + ext0.max(ext1),
-    }
-}
-
-fn balance_bounds(total_w: u32, imbalance: f64) -> (u32, u32) {
-    let half = (total_w as f64) * 0.5;
-    let max_w =
-        ((half * (1.0 + imbalance)).ceil() as u32).clamp(1, total_w.saturating_sub(1).max(1));
-    let min_w = total_w.saturating_sub(max_w).max(1);
-    (min_w.min(max_w), max_w)
-}
-
-fn bipartition_multilevel(
-    root_graph: &WeightedGraph,
-    cfg: TrialConfig,
-    rng: &mut ChaCha8Rng,
-) -> Vec<u8> {
-    let total_w: u32 = root_graph.node_weight.iter().sum();
-    let (min_w, max_w) = balance_bounds(total_w, cfg.imbalance);
-    let max_super_w = (total_w / 6).max(2).min((max_w / 2).max(1));
-
-    let mut levels: Vec<WeightedGraph> = Vec::new();
-    let mut maps: Vec<Vec<usize>> = Vec::new();
-
-    if root_graph.n > COARSE_TARGET {
-        loop {
-            let cur_ref = levels.last().unwrap_or(root_graph);
-            let Some((next_g, map)) = coarsen_graph(cur_ref, max_super_w, rng) else {
-                break;
-            };
-            let next_n = next_g.n;
-            maps.push(map);
-            levels.push(next_g);
-            if next_n <= COARSE_TARGET {
-                break;
-            }
+        if scratch.adj_tmp[u].len() > 1 {
+            scratch.adj_tmp[u].sort_unstable_by_key(|&(v, _)| v);
         }
     }
 
-    let coarsest = levels.last().unwrap_or(root_graph);
-    let mut sides = initial_bipartition(coarsest, min_w, max_w, cfg.ext_mode, rng);
-    fm_refine(coarsest, &mut sides, min_w, max_w, cfg.ext_mode);
-
-    while levels.pop().is_some() {
-        let map = maps.pop().expect("map matches level");
-        let fine = levels.last().unwrap_or(root_graph);
-        let mut fine_sides = vec![0u8; fine.n];
-        for (u, &coarse_u) in map.iter().enumerate() {
-            fine_sides[u] = sides[coarse_u];
-        }
-        fm_refine(fine, &mut fine_sides, min_w, max_w, cfg.ext_mode);
-        sides = fine_sides;
-    }
-
-    sides
-}
-
-fn coarsen_graph(
-    g: &WeightedGraph,
-    max_super_w: u32,
-    rng: &mut ChaCha8Rng,
-) -> Option<(WeightedGraph, Vec<usize>)> {
-    let mut order: Vec<usize> = (0..g.n).collect();
-    for i in (1..g.n).rev() {
-        let j = rng.random_range(0..=i);
-        order.swap(i, j);
-    }
-
-    let mut map = vec![usize::MAX; g.n];
-    let mut coarse_n = 0usize;
-    for &u in &order {
-        if map[u] != usize::MAX {
-            continue;
-        }
-        let wu = g.node_weight[u];
-        let mut best_v = usize::MAX;
-        let mut best_score = i64::MIN;
-        for (v, w) in g.neighbors(u) {
-            if map[v] != usize::MAX {
-                continue;
-            }
-            let combined = wu + g.node_weight[v];
-            if combined > max_super_w {
-                continue;
-            }
-            let score = (w.max(1) * 1024) / (combined as i64);
-            if score > best_score || (score == best_score && v < best_v) {
-                best_score = score;
-                best_v = v;
-            }
-        }
-        let cid = coarse_n;
-        coarse_n += 1;
-        map[u] = cid;
-        if best_v != usize::MAX {
-            map[best_v] = cid;
-        }
-    }
-
-    if coarse_n * 100 > g.n * 85 {
-        return None;
-    }
-
-    let mut c_weight = vec![0u32; coarse_n];
-    let mut c_ext = vec![0i64; coarse_n];
-    let mut c_adj: Vec<Vec<(usize, i64)>> = vec![Vec::new(); coarse_n];
-    for u in 0..g.n {
-        let cu = map[u];
-        c_weight[cu] += g.node_weight[u];
-        c_ext[cu] += g.ext_weight[u];
-        for (v, w) in g.neighbors(u) {
-            let cv = map[v];
-            if cu != cv {
-                c_adj[cu].push((cv, w));
-            }
-        }
-    }
-
-    for list in &mut c_adj {
-        list.sort_unstable_by_key(|&(v, _)| v);
-        let mut write = 0usize;
-        for read in 0..list.len() {
-            if write > 0 && list[write - 1].0 == list[read].0 {
-                list[write - 1].1 += list[read].1;
-            } else {
-                list[write] = list[read];
-                write += 1;
-            }
-        }
-        list.truncate(write);
-    }
-
-    Some((WeightedGraph::from_edge_lists(c_weight, c_ext, c_adj), map))
-}
-
-fn bfs_distances(g: &WeightedGraph, start: usize) -> Vec<u32> {
-    let mut dist = vec![u32::MAX; g.n];
-    let mut queue = Vec::with_capacity(g.n);
-    dist[start] = 0;
-    queue.push(start);
-    let mut head = 0usize;
-    while head < queue.len() {
-        let u = queue[head];
-        head += 1;
-        let next_d = dist[u] + 1;
-        for (v, _) in g.neighbors(u) {
-            if dist[v] == u32::MAX {
-                dist[v] = next_d;
-                queue.push(v);
-            }
-        }
-    }
-    dist
-}
-
-fn farthest_vertex(dist: &[u32]) -> usize {
-    let mut best = 0usize;
-    let mut best_d = 0u32;
-    for (v, &d) in dist.iter().enumerate() {
-        if d != u32::MAX && d > best_d {
-            best_d = d;
-            best = v;
-        }
-    }
-    best
-}
-
-fn best_prefix_partition(
-    g: &WeightedGraph,
-    order: &[usize],
-    min_w: u32,
-    max_w: u32,
-    ext_mode: u8,
-) -> Vec<u8> {
-    let total_w: u32 = g.node_weight.iter().sum();
-    let total_ext: i64 = g.ext_weight.iter().sum();
-    let mut in_left = vec![false; g.n];
-    let mut w0 = 0u32;
-    let mut ext0 = 0i64;
-    let mut cut = 0i64;
-
-    let mut best_k = 1usize;
-    let mut best_balanced = false;
-    let mut best_obj = i64::MAX;
-    let mut best_imbalance = u32::MAX;
-
-    for (idx, &u) in order.iter().enumerate() {
-        if idx + 1 == g.n {
-            break;
-        }
-        in_left[u] = true;
-        w0 += g.node_weight[u];
-        ext0 += g.ext_weight[u];
-        for (v, w) in g.neighbors(u) {
-            if in_left[v] {
-                cut -= w;
-            } else {
-                cut += w;
-            }
-        }
-        let ext1 = total_ext - ext0;
-        let balanced = w0 >= min_w && w0 <= max_w;
-        let obj = partition_objective(cut, ext0, ext1, ext_mode);
-        let imb = w0.abs_diff(total_w / 2);
-        let better = if balanced != best_balanced {
-            balanced
-        } else if balanced {
-            obj < best_obj
-        } else {
-            imb < best_imbalance || (imb == best_imbalance && obj < best_obj)
-        };
-        if better {
-            best_balanced = balanced;
-            best_obj = obj;
-            best_imbalance = imb;
-            best_k = idx + 1;
-        }
-    }
-
-    let mut sides = vec![1u8; g.n];
-    for &u in &order[..best_k] {
-        sides[u] = 0;
-    }
-    sides
-}
-
-fn greedy_graph_growing(
-    g: &WeightedGraph,
-    seed: usize,
-    min_w: u32,
-    max_w: u32,
-    ext_mode: u8,
-) -> Vec<u8> {
-    let total_w: u32 = g.node_weight.iter().sum();
-    let total_ext: i64 = g.ext_weight.iter().sum();
-    let mut in_left = vec![false; g.n];
-    let mut deg_left = vec![0i64; g.n];
-    let mut deg_right = vec![0i64; g.n];
-    for (u, dr) in deg_right.iter_mut().enumerate() {
-        for (_, w) in g.neighbors(u) {
-            *dr += w;
-        }
-    }
-
-    let mut order = Vec::with_capacity(g.n);
-    let mut w0 = 0u32;
-    let mut ext0 = 0i64;
-    let mut cut = 0i64;
-
-    let add_vertex = |u: usize,
-                      in_left: &mut [bool],
-                      deg_left: &mut [i64],
-                      deg_right: &mut [i64],
-                      w0: &mut u32,
-                      ext0: &mut i64,
-                      cut: &mut i64| {
-        in_left[u] = true;
-        *w0 += g.node_weight[u];
-        *ext0 += g.ext_weight[u];
-        *cut += deg_right[u] - deg_left[u];
-        for (v, w) in g.neighbors(u) {
-            deg_left[v] += w;
-            deg_right[v] -= w;
-        }
-    };
-
-    add_vertex(
-        seed,
-        &mut in_left,
-        &mut deg_left,
-        &mut deg_right,
-        &mut w0,
-        &mut ext0,
-        &mut cut,
-    );
-    order.push(seed);
-
-    let mut best_k = 1usize;
-    let mut best_balanced = w0 >= min_w && w0 <= max_w;
-    let mut best_obj = partition_objective(cut, ext0, total_ext - ext0, ext_mode);
-    let mut best_imb = w0.abs_diff(total_w / 2);
-
-    while order.len() + 1 < g.n && w0 < max_w {
-        let mut best_v = usize::MAX;
-        let mut best_has_edge = false;
-        let mut best_v_obj = i64::MAX;
-        for v in 0..g.n {
-            if in_left[v] {
-                continue;
-            }
-            let has_edge = deg_left[v] > 0;
-            if best_has_edge && !has_edge {
-                continue;
-            }
-            let ncut = cut + deg_right[v] - deg_left[v];
-            let next0 = ext0 + g.ext_weight[v];
-            let nobj = partition_objective(ncut, next0, total_ext - next0, ext_mode);
-            if (!best_has_edge && has_edge) || nobj < best_v_obj {
-                best_has_edge = has_edge;
-                best_v_obj = nobj;
-                best_v = v;
-            }
-        }
-        if best_v == usize::MAX {
-            break;
-        }
-        add_vertex(
-            best_v,
-            &mut in_left,
-            &mut deg_left,
-            &mut deg_right,
-            &mut w0,
-            &mut ext0,
-            &mut cut,
-        );
-        order.push(best_v);
-
-        let balanced = w0 >= min_w && w0 <= max_w;
-        let obj = partition_objective(cut, ext0, total_ext - ext0, ext_mode);
-        let imb = w0.abs_diff(total_w / 2);
-        let better = if balanced != best_balanced {
-            balanced
-        } else if balanced {
-            obj < best_obj
-        } else {
-            imb < best_imb || (imb == best_imb && obj < best_obj)
-        };
-        if better {
-            best_balanced = balanced;
-            best_obj = obj;
-            best_imb = imb;
-            best_k = order.len();
-        }
-    }
-
-    let mut sides = vec![1u8; g.n];
-    for &u in &order[..best_k] {
-        sides[u] = 0;
-    }
-    sides
-}
-
-fn evaluate_partition(
-    g: &WeightedGraph,
-    sides: &[u8],
-    min_w: u32,
-    max_w: u32,
-    ext_mode: u8,
-) -> (bool, i64, i64) {
-    let mut w0 = 0u32;
-    let mut ext0 = 0i64;
-    let mut ext1 = 0i64;
-    let mut cut_twice = 0i64;
-    for u in 0..g.n {
-        if sides[u] == 0 {
-            w0 += g.node_weight[u];
-            ext0 += g.ext_weight[u];
-        } else {
-            ext1 += g.ext_weight[u];
-        }
-        for (v, w) in g.neighbors(u) {
-            if sides[u] != sides[v] {
-                cut_twice += w;
-            }
-        }
-    }
-    let cut = cut_twice / 2;
-    let balanced = w0 >= min_w && w0 <= max_w;
-    let obj = partition_objective(cut, ext0, ext1, ext_mode);
-    (balanced, obj, cut)
-}
-
-fn initial_bipartition(
-    g: &WeightedGraph,
-    min_w: u32,
-    max_w: u32,
-    ext_mode: u8,
-    rng: &mut ChaCha8Rng,
-) -> Vec<u8> {
-    let d0 = bfs_distances(g, 0);
-    let s = farthest_vertex(&d0);
-    let ds = bfs_distances(g, s);
-    let t = farthest_vertex(&ds);
-    let dt = bfs_distances(g, t);
-
-    let mut sweep1: Vec<usize> = (0..g.n).collect();
-    sweep1.sort_by_key(|&v| {
-        let a = if ds[v] == u32::MAX {
-            i64::MAX / 4
-        } else {
-            ds[v] as i64
-        };
-        let b = if dt[v] == u32::MAX {
-            i64::MAX / 4
-        } else {
-            dt[v] as i64
-        };
-        (a - b, a, v)
-    });
-
-    let mid_seed = (0..g.n)
-        .max_by_key(|&v| {
-            let a = if ds[v] == u32::MAX { 0 } else { ds[v] };
-            let b = if dt[v] == u32::MAX { 0 } else { dt[v] };
-            (a.min(b), Reverse(v))
-        })
-        .unwrap_or(0);
-    let dm = bfs_distances(g, mid_seed);
-    let s2 = farthest_vertex(&dm);
-    let ds2 = bfs_distances(g, s2);
-    let mut sweep2: Vec<usize> = (0..g.n).collect();
-    sweep2.sort_by_key(|&v| (ds2[v], v));
-
-    let r_seed = rng.random_range(0..g.n);
-    let mut rand_order: Vec<usize> = (0..g.n).collect();
-    for i in (1..g.n).rev() {
-        let j = rng.random_range(0..=i);
-        rand_order.swap(i, j);
-    }
-
-    let mut candidates = [
-        best_prefix_partition(g, &sweep1, min_w, max_w, ext_mode),
-        best_prefix_partition(g, &sweep2, min_w, max_w, ext_mode),
-        greedy_graph_growing(g, s, min_w, max_w, ext_mode),
-        greedy_graph_growing(g, r_seed, min_w, max_w, ext_mode),
-        best_prefix_partition(g, &rand_order, min_w, max_w, ext_mode),
-    ];
-
-    let mut best_idx = 0usize;
-    let mut best_eval = (false, i64::MAX, i64::MAX);
-    for (idx, cand) in candidates.iter_mut().enumerate() {
-        fm_refine(g, cand, min_w, max_w, ext_mode);
-        let eval = evaluate_partition(g, cand, min_w, max_w, ext_mode);
-        let better = if eval.0 != best_eval.0 {
-            eval.0
-        } else {
-            (eval.1, eval.2) < (best_eval.1, best_eval.2)
-        };
-        if idx == 0 || better {
-            best_eval = eval;
-            best_idx = idx;
-        }
-    }
-    std::mem::take(&mut candidates[best_idx])
-}
-
-struct FmState {
-    w0: u32,
-    ext0: i64,
-    ext1: i64,
-    cut: i64,
-    deg_same: Vec<i64>,
-    deg_other: Vec<i64>,
-}
-
-impl FmState {
-    fn new(g: &WeightedGraph, sides: &[u8]) -> Self {
-        let mut w0 = 0u32;
-        let mut ext0 = 0i64;
-        let mut ext1 = 0i64;
-        let mut deg_same = vec![0i64; g.n];
-        let mut deg_other = vec![0i64; g.n];
-        let mut cut_twice = 0i64;
-
-        for u in 0..g.n {
-            if sides[u] == 0 {
-                w0 += g.node_weight[u];
-                ext0 += g.ext_weight[u];
-            } else {
-                ext1 += g.ext_weight[u];
-            }
-            for (v, w) in g.neighbors(u) {
-                if sides[u] == sides[v] {
-                    deg_same[u] += w;
-                } else {
-                    deg_other[u] += w;
-                    cut_twice += w;
-                }
-            }
-        }
-        Self {
-            w0,
-            ext0,
-            ext1,
-            cut: cut_twice / 2,
-            deg_same,
-            deg_other,
-        }
-    }
-
-    fn flip(&mut self, g: &WeightedGraph, sides: &mut [u8], u: usize) {
-        let wu = g.node_weight[u];
-        let eu = g.ext_weight[u];
-        if sides[u] == 0 {
-            sides[u] = 1;
-            self.w0 -= wu;
-            self.ext0 -= eu;
-            self.ext1 += eu;
-        } else {
-            sides[u] = 0;
-            self.w0 += wu;
-            self.ext0 += eu;
-            self.ext1 -= eu;
-        }
-        self.cut += self.deg_same[u] - self.deg_other[u];
-        std::mem::swap(&mut self.deg_same[u], &mut self.deg_other[u]);
-        let new_side = sides[u];
-        for (v, w) in g.neighbors(u) {
-            if sides[v] == new_side {
-                self.deg_same[v] += w;
-                self.deg_other[v] -= w;
-            } else {
-                self.deg_same[v] -= w;
-                self.deg_other[v] += w;
-            }
-        }
-    }
-}
-
-fn fm_refine(g: &WeightedGraph, sides: &mut [u8], min_w: u32, max_w: u32, ext_mode: u8) {
-    if g.n <= 2 {
-        return;
-    }
-    let total_w = g.node_weight.iter().sum::<u32>();
-    let total_ext = g.ext_weight.iter().sum::<i64>();
-    let mut state = FmState::new(g, sides);
-    let mut locked = vec![false; g.n];
-    let max_moves = if g.n > 64 { 64 } else { g.n };
-    let mut moves = Vec::with_capacity(max_moves);
-
-    for _ in 0..MAX_FM_PASSES {
-        locked.fill(false);
-        moves.clear();
-
-        let mut best_balanced = state.w0 >= min_w && state.w0 <= max_w;
-        let mut best_obj = partition_objective(state.cut, state.ext0, state.ext1, ext_mode);
-        let mut best_cut = state.cut;
-        let mut best_step = 0usize;
-        let mut no_improve = 0usize;
-
-        for _ in 0..max_moves {
-            let cur_balanced = state.w0 >= min_w && state.w0 <= max_w;
-            let cur_imb = min_w
-                .saturating_sub(state.w0)
-                .max(state.w0.saturating_sub(max_w));
-
-            let mut pick = usize::MAX;
-            let mut pick_obj = i64::MAX;
-            let mut pick_cut = i64::MAX;
-
-            for v in 0..g.n {
-                if locked[v] {
-                    continue;
-                }
-                if g.n > 64 && cur_balanced && state.deg_other[v] == 0 && g.ext_weight[v] == 0 {
-                    continue;
-                }
-                let wv = g.node_weight[v];
-                let nw0 = if sides[v] == 0 {
-                    state.w0 - wv
-                } else {
-                    state.w0 + wv
-                };
-                if nw0 == 0 || nw0 == total_w {
-                    continue;
-                }
-                if cur_balanced {
-                    if nw0 < min_w || nw0 > max_w {
-                        continue;
-                    }
-                } else {
-                    let nimb = min_w.saturating_sub(nw0).max(nw0.saturating_sub(max_w));
-                    if nimb >= cur_imb {
-                        continue;
-                    }
-                }
-
-                let ncut = state.cut + state.deg_same[v] - state.deg_other[v];
-                let next0 = if sides[v] == 0 {
-                    state.ext0 - g.ext_weight[v]
-                } else {
-                    state.ext0 + g.ext_weight[v]
-                };
-                let nobj = partition_objective(ncut, next0, total_ext - next0, ext_mode);
-                if (nobj, ncut) < (pick_obj, pick_cut) {
-                    pick = v;
-                    pick_obj = nobj;
-                    pick_cut = ncut;
-                }
-            }
-
-            if pick == usize::MAX {
-                break;
-            }
-            state.flip(g, sides, pick);
-            locked[pick] = true;
-            moves.push(pick);
-
-            let now_balanced = state.w0 >= min_w && state.w0 <= max_w;
-            let cur_obj = partition_objective(state.cut, state.ext0, state.ext1, ext_mode);
-            let improved = if now_balanced != best_balanced {
-                now_balanced
-            } else {
-                (cur_obj, state.cut) < (best_obj, best_cut)
-            };
-            if improved {
-                best_balanced = now_balanced;
-                best_obj = cur_obj;
-                best_cut = state.cut;
-                best_step = moves.len();
-                no_improve = 0;
-            } else {
-                no_improve += 1;
-                if no_improve >= FM_NO_IMPROVE_LIMIT && now_balanced {
-                    break;
-                }
-            }
-        }
-
-        for &u in moves[best_step..].iter().rev() {
-            state.flip(g, sides, u);
-        }
-        if best_step == 0 {
-            break;
-        }
-    }
-}
-
-struct ExactDpResult {
-    peak: u128,
-    flops: f64,
-    total: u128,
-    split: [u8; 256],
-}
-
-fn solve_exact_dp(tree: &CoreTree, leaves: &[usize], leg_dim: &[usize]) -> Option<ExactDpResult> {
-    let k = leaves.len();
-    debug_assert!((2..=8).contains(&k));
-
-    let mut tagged: SmallVec<[(usize, u8); 64]> = SmallVec::new();
-    for (idx, &node_id) in leaves.iter().enumerate() {
-        for &leg in &tree.nodes[node_id].legs {
-            tagged.push((leg, idx as u8));
-        }
-    }
-    tagged.sort_unstable_by_key(|&(leg, _)| leg);
-
-    let mut ext_prod = [1u128; 8];
-    let mut ext_log = [0.0f64; 8];
-    let mut pair_shared = [[1u128; 8]; 8];
-    let mut pair_log = [[0.0f64; 8]; 8];
-    let mut adj_mask = [0u8; 8];
-
-    let mut p = 0usize;
-    while p < tagged.len() {
-        let (leg, i) = tagged[p];
-        let dim = leg_dim[leg];
-        let lg = (dim.max(1) as f64).log2();
-        if p + 1 < tagged.len() && tagged[p + 1].0 == leg {
-            let j = tagged[p + 1].1 as usize;
-            let iu = i as usize;
-            pair_shared[iu][j] = pair_shared[iu][j].saturating_mul(dim as u128);
-            pair_shared[j][iu] = pair_shared[iu][j];
-            pair_log[iu][j] += lg;
-            pair_log[j][iu] = pair_log[iu][j];
-            adj_mask[iu] |= 1u8 << j;
-            adj_mask[j] |= 1u8 << iu;
-            p += 2;
-        } else {
-            let iu = i as usize;
-            ext_prod[iu] = ext_prod[iu].saturating_mul(dim as u128);
-            ext_log[iu] += lg;
-            p += 1;
-        }
-    }
-
-    let n_masks = 1usize << k;
-    let mut adj_union = [0u8; 256];
-    let mut ext_m = [1u128; 256];
-    let mut ext_log_m = [0.0f64; 256];
-    let mut out_elems = [1u128; 256];
-    let mut out_log = [0.0f64; 256];
-    let mut out_f64 = [1.0f64; 256];
-
-    for mask in 1..n_masks {
-        let lsb = mask & mask.wrapping_neg();
-        let bit = lsb.trailing_zeros() as usize;
-        let prev = mask ^ lsb;
-        adj_union[mask] = adj_union[prev] | adj_mask[bit];
-        ext_m[mask] = ext_m[prev].saturating_mul(ext_prod[bit]);
-        ext_log_m[mask] = ext_log_m[prev] + ext_log[bit];
-
-        let mut elems = ext_m[mask];
-        let mut lg = ext_log_m[mask];
-        let mut rem = mask;
-        while rem != 0 {
-            let i = rem.trailing_zeros() as usize;
-            rem &= rem - 1;
-            let mut cross = (adj_mask[i] as usize) & !mask;
-            while cross != 0 {
-                let j = cross.trailing_zeros() as usize;
-                cross &= cross - 1;
-                elems = elems.saturating_mul(pair_shared[i][j]);
-                lg += pair_log[i][j];
-            }
-        }
-        out_elems[mask] = elems;
-        out_log[mask] = lg;
-        out_f64[mask] = if elems < u128::MAX {
-            elems as f64
-        } else {
-            lg.exp2()
-        };
-    }
-
-    let mut dp_peak = [u128::MAX; 256];
-    let mut dp_flops = [f64::INFINITY; 256];
-    let mut dp_total = [u128::MAX; 256];
-    let mut dp_split = [0u8; 256];
-
-    for i in 0..k {
-        let m = 1usize << i;
-        dp_peak[m] = 0;
-        dp_flops[m] = 0.0;
-        dp_total[m] = 0;
-    }
-
-    for mask in 1..n_masks {
-        if mask.count_ones() < 2 {
-            continue;
-        }
-        let mut best_peak = u128::MAX;
-        let mut best_flops = f64::INFINITY;
-        let mut best_total = u128::MAX;
-        let mut best_sub = 0u8;
-
-        let mut sub = (mask - 1) & mask;
-        while sub > 0 {
-            let other = mask ^ sub;
-            if sub < other
-                && dp_peak[sub] != u128::MAX
-                && dp_peak[other] != u128::MAX
-                && (adj_union[sub] & (other as u8)) != 0
-            {
-                let cand_peak = dp_peak[sub].max(dp_peak[other]).max(out_elems[mask]);
-                let step_flops = if out_log[sub] + out_log[other] + out_log[mask] < 900.0 {
-                    (out_f64[sub] * out_f64[other] * out_f64[mask]).sqrt()
-                } else {
-                    (0.5 * (out_log[sub] + out_log[other] + out_log[mask])).exp2()
-                };
-                let cand_flops = dp_flops[sub] + dp_flops[other] + step_flops;
-                let cand_total = dp_total[sub]
-                    .saturating_add(dp_total[other])
-                    .saturating_add(out_elems[mask]);
-                if is_better_cost(
-                    cand_peak, cand_flops, cand_total, best_peak, best_flops, best_total,
-                ) {
-                    best_peak = cand_peak;
-                    best_flops = cand_flops;
-                    best_total = cand_total;
-                    best_sub = sub as u8;
-                }
-            }
-            sub = (sub - 1) & mask;
-        }
-
-        dp_peak[mask] = best_peak;
-        dp_flops[mask] = best_flops;
-        dp_total[mask] = best_total;
-        dp_split[mask] = best_sub;
-    }
-
-    let full = n_masks - 1;
-    if dp_peak[full] == u128::MAX {
-        return None;
-    }
-    Some(ExactDpResult {
-        peak: dp_peak[full],
-        flops: dp_flops[full],
-        total: dp_total[full],
-        split: dp_split,
-    })
-}
-
-fn build_from_dp_new(
-    tree: &mut CoreTree,
-    leaves: &[usize],
-    split: &[u8; 256],
-    mask: usize,
-    leg_dim: &[usize],
-) -> usize {
-    if mask.count_ones() == 1 {
-        return leaves[mask.trailing_zeros() as usize];
-    }
-    let left_mask = split[mask] as usize;
-    let right_mask = mask ^ left_mask;
-    let left = build_from_dp_new(tree, leaves, split, left_mask, leg_dim);
-    let right = build_from_dp_new(tree, leaves, split, right_mask, leg_dim);
-    tree.push_internal(left, right, leg_dim)
-}
-
-fn contract_subset_exact_or_greedy(
-    tree: &mut CoreTree,
-    roots: &[usize],
-    leg_dim: &[usize],
-) -> usize {
-    if roots.len() == 1 {
-        return roots[0];
-    }
-    if roots.len() == 2 {
-        return tree.push_internal(roots[0], roots[1], leg_dim);
-    }
-    if roots.len() <= LEAF_EXACT_LIMIT
-        && let Some(dp) = solve_exact_dp(tree, roots, leg_dim)
-    {
-        let full = (1usize << roots.len()) - 1;
-        return build_from_dp_new(tree, roots, &dp.split, full, leg_dim);
-    }
-    merge_roots_greedy(tree, roots, leg_dim)
-}
-
-fn merge_roots_greedy(tree: &mut CoreTree, roots: &[usize], leg_dim: &[usize]) -> usize {
-    type GreedyHeap = BinaryHeap<Reverse<(u128, u64, Reverse<usize>, Reverse<usize>)>>;
-
-    let mut leg_holders = vec![[usize::MAX; 2]; leg_dim.len()];
-    let mut live = vec![false; tree.nodes.len() + roots.len()];
-    let mut heap: GreedyHeap = BinaryHeap::new();
-
-    let enqueue_node = |nid: usize,
-                        tree: &CoreTree,
-                        live: &[bool],
-                        leg_holders: &mut [[usize; 2]],
-                        heap: &mut GreedyHeap| {
-        let node = &tree.nodes[nid];
-        let mut others: SmallVec<[(usize, u128); 8]> = SmallVec::new();
-        for &leg in &node.legs {
-            let dim = leg_dim[leg] as u128;
-            let holders = &mut leg_holders[leg];
-            let mut placed = false;
-            for h in holders.iter_mut() {
-                if *h != nid && *h < live.len() && live[*h] {
-                    if let Some(entry) = others.iter_mut().find(|e| e.0 == *h) {
-                        entry.1 = entry.1.saturating_mul(dim);
-                    } else {
-                        others.push((*h, dim));
-                    }
-                } else if !placed {
-                    *h = nid;
-                    placed = true;
-                }
-            }
-        }
-        for (other, shared) in others {
-            let out = (node.elems / shared.max(1))
-                .saturating_mul(tree.nodes[other].elems / shared.max(1));
-            let flops = (out as f64) * (shared as f64);
-            let (lo, hi) = if nid < other {
-                (nid, other)
-            } else {
-                (other, nid)
-            };
-            heap.push(Reverse((out, flops.to_bits(), Reverse(hi), Reverse(lo))));
-        }
-    };
-
-    for &nid in roots {
-        live[nid] = true;
-        enqueue_node(nid, tree, &live, &mut leg_holders, &mut heap);
-    }
-
-    let mut last_root = roots[0];
-    while let Some(Reverse((_, _, Reverse(hi), Reverse(lo)))) = heap.pop() {
-        if !live[lo] || !live[hi] {
-            continue;
-        }
-        live[lo] = false;
-        live[hi] = false;
-        let merged = tree.push_internal(lo, hi, leg_dim);
-        if merged >= live.len() {
-            live.resize(merged + 1, false);
-        }
-        live[merged] = true;
-        last_root = merged;
-        enqueue_node(merged, tree, &live, &mut leg_holders, &mut heap);
-    }
-    last_root
-}
-
-fn reconfigure_tree(tree: &mut CoreTree, leg_dim: &[usize]) {
-    let mut order: Vec<(u128, f64, usize)> = Vec::new();
-    for sweep in 0..RECONF_SWEEPS {
-        order.clear();
-        for (id, node) in tree.nodes.iter().enumerate() {
-            if let Some((l, r)) = node.children
-                && node.leaf_count >= 3
-            {
-                let local_peak = node.elems.max(tree.nodes[l].elems).max(tree.nodes[r].elems);
-                order.push((local_peak, node.flops, id));
-            }
-        }
-        order.sort_by(|a, b| {
-            b.0.cmp(&a.0)
-                .then_with(|| b.1.total_cmp(&a.1))
-                .then_with(|| a.2.cmp(&b.2))
-        });
-
-        let mut improved_any = false;
-        for (rank, &(_, _, root)) in order.iter().enumerate() {
-            let max_k = if rank < RECONF_HOT_NODES {
-                RECONF_MAX_LEAVES
-            } else if sweep == 0 {
-                RECONF_MAX_LEAVES - 1
-            } else {
-                continue;
-            };
-            if reconfigure_subtree_at(tree, root, max_k, leg_dim) {
-                improved_any = true;
-            }
-        }
-        if !improved_any {
-            break;
-        }
-    }
-    tree.recompute_stats();
-}
-
-fn reconfigure_subtree_at(
-    tree: &mut CoreTree,
-    root: usize,
-    max_k: usize,
-    leg_dim: &[usize],
-) -> bool {
-    if tree.nodes[root].children.is_none() || tree.nodes[root].leaf_count < 3 {
-        return false;
-    }
-
-    let mut frontier: SmallVec<[usize; 8]> = SmallVec::new();
-    let mut internals: SmallVec<[usize; 8]> = SmallVec::new();
-    frontier.push(root);
-
-    while frontier.len() < max_k {
-        let mut pick_pos = usize::MAX;
-        let mut pick_key = (0u128, -1.0f64, 0usize, usize::MAX);
-        for (pos, &nid) in frontier.iter().enumerate() {
-            let node = &tree.nodes[nid];
-            if let Some((l, r)) = node.children {
-                let score = node.elems.max(tree.nodes[l].elems).max(tree.nodes[r].elems);
-                let key = (score, node.flops, node.leaf_count, nid);
-                if pick_pos == usize::MAX
-                    || key.0 > pick_key.0
-                    || (key.0 == pick_key.0 && key.1 > pick_key.1)
-                    || (key.0 == pick_key.0 && key.1 == pick_key.1 && key.2 > pick_key.2)
-                {
-                    pick_pos = pos;
-                    pick_key = key;
-                }
-            }
-        }
-        if pick_pos == usize::MAX {
-            break;
-        }
-        let nid = frontier.swap_remove(pick_pos);
-        let (l, r) = tree.nodes[nid].children.expect("picked internal node");
-        internals.push(nid);
-        frontier.push(l);
-        frontier.push(r);
-    }
-
-    if frontier.len() < 3 {
-        return false;
-    }
-
-    let mut orig_peak = 0u128;
-    let mut orig_flops = 0.0f64;
-    let mut orig_total = 0u128;
-    for &nid in &internals {
-        let node = &tree.nodes[nid];
-        orig_peak = orig_peak.max(node.elems);
-        orig_flops += node.flops;
-        orig_total = orig_total.saturating_add(node.elems);
-    }
-
-    let Some(dp) = solve_exact_dp(tree, &frontier, leg_dim) else {
-        return false;
-    };
-    if !is_better_cost(
-        dp.peak, dp.flops, dp.total, orig_peak, orig_flops, orig_total,
-    ) {
-        return false;
-    }
-
-    // Reuse `internals[0]` (which is `root`) at the top so `root`'s parent link
-    // and every ancestor stay untouched.
-    debug_assert_eq!(internals[0], root);
-    let root_parent = tree.nodes[root].parent;
-    let full = (1usize << frontier.len()) - 1;
-    let mut recycle_cursor = 1usize;
-    let rebuilt = rebuild_from_dp_in_place(
-        tree,
-        &frontier,
-        &internals,
-        &mut recycle_cursor,
-        &dp.split,
-        full,
-        true,
-        leg_dim,
-    );
-    debug_assert_eq!(rebuilt, root);
-    debug_assert_eq!(recycle_cursor, internals.len());
-    tree.nodes[root].parent = root_parent;
-    true
-}
-
-#[allow(clippy::too_many_arguments)]
-fn rebuild_from_dp_in_place(
-    tree: &mut CoreTree,
-    leaves: &[usize],
-    internals: &[usize],
-    recycle_cursor: &mut usize,
-    split: &[u8; 256],
-    mask: usize,
-    is_root: bool,
-    leg_dim: &[usize],
-) -> usize {
-    if mask.count_ones() == 1 {
-        return leaves[mask.trailing_zeros() as usize];
-    }
-    let left_mask = split[mask] as usize;
-    let right_mask = mask ^ left_mask;
-    let left = rebuild_from_dp_in_place(
-        tree,
-        leaves,
-        internals,
-        recycle_cursor,
-        split,
-        left_mask,
-        false,
-        leg_dim,
-    );
-    let right = rebuild_from_dp_in_place(
-        tree,
-        leaves,
-        internals,
-        recycle_cursor,
-        split,
-        right_mask,
-        false,
-        leg_dim,
-    );
-    let target = if is_root {
-        internals[0]
-    } else {
-        let id = internals[*recycle_cursor];
-        *recycle_cursor += 1;
-        id
-    };
-    let node = make_internal_node(&tree.nodes[left], &tree.nodes[right], left, right, leg_dim);
-    tree.nodes[target] = node;
-    tree.nodes[left].parent = target;
-    tree.nodes[right].parent = target;
-    target
-}
-
-fn emit_tree_pairs(
-    tree: &CoreTree,
-    node_id: usize,
-    core_slots: &[usize],
-    pairs: &mut Vec<(usize, usize)>,
-    next_slot: &mut usize,
-    peak: &mut u128,
-    total: &mut u128,
-) -> usize {
-    let node = &tree.nodes[node_id];
-    let Some((left, right)) = node.children else {
-        return core_slots[node.core_leaf];
-    };
-    let slot_l = emit_tree_pairs(tree, left, core_slots, pairs, next_slot, peak, total);
-    let slot_r = emit_tree_pairs(tree, right, core_slots, pairs, next_slot, peak, total);
-    pairs.push((slot_l, slot_r));
-    let out_slot = *next_slot;
-    *next_slot += 1;
-    *peak = (*peak).max(node.elems);
-    *total = total.saturating_add(node.elems);
-    out_slot
-}
-
-#[cfg(debug_assertions)]
-fn debug_assert_valid_plan(metas: &[TensorMeta], plan: &ContractionPlan) {
-    let mut slots: Vec<Option<TensorMeta>> = metas.iter().cloned().map(Some).collect();
-    let mut peak = 0u128;
-    let mut total = 0u128;
-    for &(i, j) in &plan.pairs {
-        let a = slots[i].take().expect("planned left slot must be live");
-        let b = slots[j].take().expect("planned right slot must be live");
-        debug_assert!(
-            a.legs.iter().any(|l| b.legs.contains(l)),
-            "planned pair ({i}, {j}) shares no leg"
-        );
-        let merged = contract_meta(&a, &b);
-        let elems = meta_elems_u128(&merged);
-        peak = peak.max(elems);
-        total = total.saturating_add(elems);
-        slots.push(Some(merged));
-    }
-    debug_assert_eq!(peak.min(usize::MAX as u128) as usize, plan.peak);
-    debug_assert_eq!(total.min(usize::MAX as u128) as usize, plan.total);
+    scratch.root_graph.fill_from_edge_lists(n, &scratch.adj_tmp);
 }

@@ -173,3 +173,127 @@ pub(super) fn matrices_equal_4x4(
 ) -> bool {
     (0..4).all(|i| (0..4).all(|j| (a[i][j] - b[i][j]).norm() <= eps))
 }
+
+#[cfg(any(target_arch = "x86_64", feature = "gpu"))]
+/// Zero-entry tolerance for classifying structured 4x4 gate matrices (`|z| <= 1e-14`).
+const STRUCT_ZERO_NORM_SQR: f64 = 1e-28;
+
+#[cfg(any(target_arch = "x86_64", feature = "gpu"))]
+/// Pairing of the two 2x2 nonzero blocks in a block-diagonal 4x4 matrix.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Block2x2Pairing {
+    /// Blocks on `{0, 1}` and `{2, 3}` (e.g. `(I ⊗ U) * CX`, `Cu(hi, lo)`).
+    Low,
+    /// Blocks on `{0, 2}` and `{1, 3}` (e.g. `(U ⊗ I) * CX_rev`, `Cu(lo, hi)`).
+    High,
+    /// Blocks on `{0, 3}` and `{1, 2}` (e.g. `fSim`, `XX+YY`, excitation gates).
+    Fsim,
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "gpu"))]
+/// Structural classification of a 4x4 two-qubit gate matrix shared by CPU and GPU kernels.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum Matrix4Structure {
+    Diagonal([Complex64; 4]),
+    Monomial {
+        src: [u8; 4],
+        scale: [Complex64; 4],
+    },
+    Block2x2 {
+        pairing: Block2x2Pairing,
+        b0: [[Complex64; 2]; 2],
+        b1: [[Complex64; 2]; 2],
+    },
+    Dense,
+}
+
+#[cfg(any(target_arch = "x86_64", feature = "gpu"))]
+/// Classify `m` into its narrowest exact structural form (`|entry| <= 1e-14` treated as zero).
+pub(crate) fn classify_4x4_structure(m: &[[Complex64; 4]; 4]) -> Matrix4Structure {
+    let is_zero = |z: Complex64| z.norm_sqr() <= STRUCT_ZERO_NORM_SQR;
+    let mut src = [0u8; 4];
+    let mut scale = [Complex64::new(0.0, 0.0); 4];
+    let mut used = 0u8;
+    let mut monomial = true;
+    for (r, row) in m.iter().enumerate() {
+        let mut found: Option<(usize, Complex64)> = None;
+        for (c, &v) in row.iter().enumerate() {
+            if !is_zero(v) {
+                if found.is_some() {
+                    monomial = false;
+                    break;
+                }
+                found = Some((c, v));
+            }
+        }
+        if !monomial {
+            break;
+        }
+        let Some((c, v)) = found else {
+            monomial = false;
+            break;
+        };
+        if used & (1 << c) != 0 {
+            monomial = false;
+            break;
+        }
+        used |= 1 << c;
+        src[r] = c as u8;
+        scale[r] = v;
+    }
+    if monomial {
+        if src == [0, 1, 2, 3] {
+            return Matrix4Structure::Diagonal(scale);
+        }
+        return Matrix4Structure::Monomial { src, scale };
+    }
+    let check_pairing = |p0: (usize, usize), _p1: (usize, usize)| -> bool {
+        for (r, row) in m.iter().enumerate() {
+            let r_in_0 = r == p0.0 || r == p0.1;
+            for (c, &v) in row.iter().enumerate() {
+                let c_in_0 = c == p0.0 || c == p0.1;
+                if r_in_0 != c_in_0 && !is_zero(v) {
+                    return false;
+                }
+            }
+        }
+        true
+    };
+    let extract = |p0: (usize, usize), p1: (usize, usize)| {
+        (
+            [
+                [m[p0.0][p0.0], m[p0.0][p0.1]],
+                [m[p0.1][p0.0], m[p0.1][p0.1]],
+            ],
+            [
+                [m[p1.0][p1.0], m[p1.0][p1.1]],
+                [m[p1.1][p1.0], m[p1.1][p1.1]],
+            ],
+        )
+    };
+    if check_pairing((0, 1), (2, 3)) {
+        let (b0, b1) = extract((0, 1), (2, 3));
+        return Matrix4Structure::Block2x2 {
+            pairing: Block2x2Pairing::Low,
+            b0,
+            b1,
+        };
+    }
+    if check_pairing((0, 2), (1, 3)) {
+        let (b0, b1) = extract((0, 2), (1, 3));
+        return Matrix4Structure::Block2x2 {
+            pairing: Block2x2Pairing::High,
+            b0,
+            b1,
+        };
+    }
+    if check_pairing((0, 3), (1, 2)) {
+        let (b0, b1) = extract((0, 3), (1, 2));
+        return Matrix4Structure::Block2x2 {
+            pairing: Block2x2Pairing::Fsim,
+            b0,
+            b1,
+        };
+    }
+    Matrix4Structure::Dense
+}

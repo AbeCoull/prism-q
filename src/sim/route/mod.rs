@@ -5,10 +5,10 @@ mod shots;
 
 pub(crate) use super::thresholds::MIN_AUTO_REGISTER_EXPECTATION_QUBITS;
 pub(super) use super::thresholds::{
-    MAX_REGISTER_SUBSET_QUBITS, REGISTER_PASS_STATEVECTOR_AMPLITUDES, TENSOR_ELEMENT_MPS_COST,
-    TENSOR_PLAN_MPS_COST_PER_OBSERVABLE, TENSOR_ROUTE_MIN_QUBITS,
-    TENSOR_ROUTE_MPS_BLOCKS_PER_CONE_GATE, TENSOR_ROUTE_MPS_BLOCKS_PER_OBSERVABLE,
-    TENSOR_ROUTE_MPS_COST_PER_OBSERVABLE,
+    MAX_REGISTER_SUBSET_QUBITS, REGISTER_PASS_STATEVECTOR_AMPLITUDES, TENSOR_DEEP_MPS_COST,
+    TENSOR_ELEMENT_DEEP_MPS_COST, TENSOR_ELEMENT_MPS_COST, TENSOR_PLAN_MPS_COST_PER_OBSERVABLE,
+    TENSOR_ROUTE_MIN_QUBITS, TENSOR_ROUTE_MPS_BLOCKS_PER_CONE_GATE,
+    TENSOR_ROUTE_MPS_BLOCKS_PER_OBSERVABLE, TENSOR_ROUTE_MPS_COST_PER_OBSERVABLE,
 };
 use super::*;
 use clifford_register::RegisterExpectations;
@@ -107,6 +107,9 @@ pub(super) struct AutoWaterfallOptions<'a> {
     /// for shots, expectations, and marginals; false for dense probability or
     /// statevector terminals).
     pub(super) allow_below_cap_exact_mps: bool,
+    /// Permit [`AutoWaterfallOutcome::FermionicGaussian`]. False for a caller that needs
+    /// a buildable [`BackendPlan`], such as a trajectory loop or a Schmidt readout.
+    pub(super) allow_fermionic: bool,
     /// Observables offered to the bounded scalar tensor-network planner
     /// (`decide_tensor_expectations` below cap and
     /// `decide_tensor_over_mps_for_plan` above cap).
@@ -204,10 +207,30 @@ pub(super) fn select_auto_waterfall(
                 None,
             ));
         }
-        if !opts.decomposed
+        if opts.allow_fermionic
+            && !opts.decomposed
             && let Some(max_rank) = fermionic::auto_fermionic_rank(circuit)
         {
-            return Ok(AutoWaterfallOutcome::FermionicGaussian { max_rank });
+            // A chain proven to fit the bond cap loses nothing, where a compressed
+            // superposition can lose nearly all of the state.
+            let cap = limits.auto_mps_bond_dim.value;
+            let compresses =
+                fermionic::planned_exactness(circuit, max_rank) != PlannedExactness::Exact;
+            if compresses
+                && let Some(bound) =
+                    fingerprint::CircuitFingerprint::analyze(circuit, cap).exact_1d_mps_bond
+            {
+                return Ok(AutoWaterfallOutcome::Plan(
+                    BackendPlan::Mps {
+                        max_bond_dim: bound,
+                        exact: true,
+                    },
+                    None,
+                ));
+            }
+            if !(compresses && fermionic::auto_prefers_mps(circuit, max_rank, cap)) {
+                return Ok(AutoWaterfallOutcome::FermionicGaussian { max_rank });
+            }
         }
         if let Some(observables) = opts.tensor_observables
             && let Some(planned) =
@@ -222,7 +245,11 @@ pub(super) fn select_auto_waterfall(
             return Ok(AutoWaterfallOutcome::DecomposedFallback);
         }
         if let Some(sparse_cap) = try_scaled_sparse
-            && let Some(probe) = dispatch::sparse_support_probe(circuit, sparse_cap, limits)
+            && let Some(probe) = dispatch::sparse_support_probe(
+                circuit,
+                dispatch::sparse_cap_before_mps(circuit, fp.log2_support_bound, sparse_cap, limits),
+                limits,
+            )
         {
             return Ok(AutoWaterfallOutcome::Plan(
                 BackendPlan::Sparse,
@@ -330,6 +357,8 @@ pub(super) fn select_auto_waterfall(
     ))
 }
 
+/// The `Auto` choice among buildable backends, for callers that hold a backend's state
+/// rather than hand the whole request to an engine.
 pub(super) fn select_auto_backend_plan_with_probe(
     kind: &BackendKind,
     circuit: &Circuit,
@@ -345,20 +374,16 @@ pub(super) fn select_auto_backend_plan_with_probe(
             has_partial_independence,
             decomposed: false,
             allow_below_cap_exact_mps,
+            allow_fermionic: false,
             tensor_observables: None,
         },
     )
     .expect("tensor_observables is None so waterfall is infallible")
     {
         AutoWaterfallOutcome::Plan(plan, probe) => (plan, probe.map(|p| *p)),
-        AutoWaterfallOutcome::FermionicGaussian { .. } => (
-            BackendPlan::Mps {
-                max_bond_dim: limits.auto_mps_bond_dim.value,
-                exact: false,
-            },
-            None,
-        ),
-        AutoWaterfallOutcome::Tensor(_, _) | AutoWaterfallOutcome::DecomposedFallback => {
+        AutoWaterfallOutcome::FermionicGaussian { .. }
+        | AutoWaterfallOutcome::Tensor(_, _)
+        | AutoWaterfallOutcome::DecomposedFallback => {
             unreachable!("disabled in options")
         }
     }

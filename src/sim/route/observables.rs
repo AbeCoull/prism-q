@@ -31,6 +31,13 @@ pub(in crate::sim) fn decide_tensor_expectations(
     Some(Ok(planned.with_limits(limits)))
 }
 
+/// Planned tensor-network elements that cost as much as an MPS run of `mps_cost` units.
+fn tensor_element_budget(mps_cost: f64) -> usize {
+    let shallow = mps_cost.min(TENSOR_DEEP_MPS_COST);
+    (shallow / TENSOR_ELEMENT_MPS_COST + (mps_cost - shallow) / TENSOR_ELEMENT_DEEP_MPS_COST)
+        as usize
+}
+
 /// The scalar tensor route for an `Auto` expectation above the statevector cap,
 /// where the alternative is the MPS `Auto` resolves to rather than a dense run.
 /// `None` when `Auto` resolves to another backend, when the MPS estimate is
@@ -78,7 +85,7 @@ pub(in crate::sim) fn decide_tensor_over_mps_for_plan(
         circuit,
         observables,
         limits.tn_peak_elements(),
-        (remaining_mps_cost / TENSOR_ELEMENT_MPS_COST) as usize,
+        tensor_element_budget(remaining_mps_cost),
     )? {
         Ok(planned) => planned,
         Err(e) => return Some(Err(e)),
@@ -505,6 +512,7 @@ fn decide_auto_waterfall_expectations(
             has_partial_independence,
             decomposed: false,
             allow_below_cap_exact_mps: true,
+            allow_fermionic: true,
             tensor_observables: Some(observables),
         },
     )? {
@@ -715,6 +723,7 @@ pub(in crate::sim) fn decide_marginals_after_spd(
                 has_partial_independence,
                 decomposed,
                 allow_below_cap_exact_mps: true,
+                allow_fermionic: true,
                 tensor_observables: Some(&observables),
             },
         )? {
@@ -763,7 +772,7 @@ pub(in crate::sim) fn decide_diagnostic(
     }
     validate_explicit_backend(kind, circuit, limits)?;
     let (_, partial) = analyze_independence(circuit);
-    let mut plan = match resolve(kind, circuit, partial, limits) {
+    let mut plan = match resolve_held(kind, circuit, partial, limits) {
         ExecutionPlan::Backend(plan) => plan,
         ExecutionPlan::StabilizerRank => {
             return Err(stateless_route(kind, diagnostic, "stabilizer-rank"));

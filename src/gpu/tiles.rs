@@ -8,7 +8,10 @@ use num_complex::Complex64;
 
 use crate::circuit::Instruction;
 use crate::error::Result;
-use crate::gates::{DiagEntry, Gate, is_antidiagonal_2x2, is_diagonal_2x2};
+use crate::gates::{
+    Block2x2Pairing, DiagEntry, Gate, Matrix4Structure, classify_4x4_structure,
+    is_antidiagonal_2x2, is_diagonal_2x2,
+};
 use crate::gpu::GpuState;
 use crate::gpu::kernels::dense::{self as k, Route2q, route_2q};
 use crate::gpu::kernels::{check_pair, check_qubit};
@@ -84,6 +87,21 @@ pub(crate) enum TileOp<'a> {
         a: usize,
         b: usize,
         d: [Complex64; 4],
+    },
+    /// Monomial 4x4 (permutation + per-row scale) in the `(hi, lo)` basis.
+    Mono2q {
+        hi: usize,
+        lo: usize,
+        src: [u8; 4],
+        scale: [Complex64; 4],
+    },
+    /// Block-diagonal 2x2x2 matrix in the `(hi, lo)` basis (`Low`, `High`, or `Fsim`).
+    Block2q {
+        hi: usize,
+        lo: usize,
+        pairing: Block2x2Pairing,
+        b0: [[Complex64; 2]; 2],
+        b1: [[Complex64; 2]; 2],
     },
     /// A 4x4 in the `apply_fused_2q` basis (`hi` the high bit).
     Dense2q {
@@ -285,7 +303,9 @@ impl TileOp<'_> {
             TileOp::Cx { control, target } => (bit(control) | bit(target), bit(target)),
             TileOp::Swap { a, b } => (bit(a) | bit(b), bit(a) | bit(b)),
             TileOp::Diag2 { a, b, .. } => (bit(a) | bit(b), 0),
-            TileOp::Dense2q { hi, lo, .. } => (bit(hi) | bit(lo), bit(hi) | bit(lo)),
+            TileOp::Mono2q { hi, lo, .. }
+            | TileOp::Block2q { hi, lo, .. }
+            | TileOp::Dense2q { hi, lo, .. } => (bit(hi) | bit(lo), bit(hi) | bit(lo)),
             TileOp::PauliRot { xmask, zmask, .. } => (xmask | zmask, xmask),
             TileOp::Gate { targets, .. } => {
                 let all = targets.iter().fold(0, |m, &q| m | bit(q));
@@ -307,6 +327,8 @@ impl TileOp<'_> {
             }
             | TileOp::Swap { a, b }
             | TileOp::Diag2 { a, b, .. }
+            | TileOp::Mono2q { hi: a, lo: b, .. }
+            | TileOp::Block2q { hi: a, lo: b, .. }
             | TileOp::Dense2q { hi: a, lo: b, .. } => check_pair(n, a, b),
             TileOp::PauliRot { xmask, zmask, .. } => {
                 let support = xmask | zmask;
@@ -329,6 +351,8 @@ impl TileOp<'_> {
                 Some(if unit_axis_pair(*d).is_some() { 0 } else { 4 })
             }
             TileOp::Cx { .. } | TileOp::Swap { .. } => Some(0),
+            TileOp::Mono2q { .. } => Some(9),
+            TileOp::Block2q { .. } => Some(25),
             TileOp::Dense2q { .. } => Some(48),
             TileOp::PauliRot { .. } => Some(3),
             TileOp::Gate { .. } => None,
@@ -384,7 +408,19 @@ fn push_4x4<'a>(ops: &mut Vec<TileOp<'a>>, hi: usize, lo: usize, m: &'a [[Comple
             b: lo,
             d: scale,
         },
-        Route2q::Monomial { .. } | Route2q::Dense => TileOp::Dense2q { hi, lo, m },
+        Route2q::Monomial { src, scale } => TileOp::Mono2q { hi, lo, src, scale },
+        Route2q::Dense => match classify_4x4_structure(m) {
+            Matrix4Structure::Diagonal(d) => TileOp::Diag2 { a: hi, b: lo, d },
+            Matrix4Structure::Monomial { src, scale } => TileOp::Mono2q { hi, lo, src, scale },
+            Matrix4Structure::Block2x2 { pairing, b0, b1 } => TileOp::Block2q {
+                hi,
+                lo,
+                pairing,
+                b0,
+                b1,
+            },
+            Matrix4Structure::Dense => TileOp::Dense2q { hi, lo, m },
+        },
     });
 }
 
@@ -563,6 +599,11 @@ pub(crate) enum Step {
         qubits: [usize; 5],
         ops: Range<usize>,
     },
+    /// One 6-qubit fused cluster executed via 2-warp cooperative 3M Ozaki-II.
+    Ozaki6q {
+        qubits: [usize; 6],
+        ops: Range<usize>,
+    },
     /// One op on its own kernel.
     Single(u32),
 }
@@ -645,14 +686,14 @@ pub(crate) fn plan(ops: &[TileOp<'_>], n: usize, geometry: &Geometry, out: &mut 
     plan_with_ozaki(ops, n, geometry, false, out);
 }
 
-fn pad_mask_to_5(mut mask: u64, n: usize) -> [usize; 5] {
+fn pad_mask_to<const K: usize>(mut mask: u64, n: usize) -> [usize; K] {
     for q in 0..n {
-        if mask.count_ones() == 5 {
+        if mask.count_ones() as usize == K {
             break;
         }
         mask |= 1u64 << q;
     }
-    let mut qubits = [0usize; 5];
+    let mut qubits = [0usize; K];
     let mut idx = 0usize;
     let mut m = mask;
     while m != 0 {
@@ -661,13 +702,15 @@ fn pad_mask_to_5(mut mask: u64, n: usize) -> [usize; 5] {
         idx += 1;
         m &= m - 1;
     }
-    debug_assert_eq!(idx, 5);
+    debug_assert_eq!(idx, K);
     qubits
 }
 
 fn op_ozaki_work(op: &TileOp<'_>) -> usize {
     match op {
         TileOp::Dense2q { .. } => 15,
+        TileOp::Block2q { .. } => 8,
+        TileOp::Mono2q { .. } => 4,
         TileOp::Mat1 { m, .. } => {
             if mat1_form(m) != 0 {
                 4
@@ -711,10 +754,16 @@ pub(crate) fn plan_with_ozaki(
     } else {
         Vec::new()
     };
-    let ozaki_geom = Geometry {
+    let ozaki_geom_5 = Geometry {
         anchor: 0,
         budget: 5,
         max_ops: 256,
+        max_coefs: usize::MAX,
+    };
+    let ozaki_geom_6 = Geometry {
+        anchor: 0,
+        budget: 6,
+        max_ops: 384,
         max_coefs: usize::MAX,
     };
     let mut work_rem: usize = op_work.iter().sum();
@@ -733,40 +782,39 @@ pub(crate) fn plan_with_ozaki(
         let mut emitted_ozaki = false;
         let mut taken;
         if work_rem >= k::OZAKI_5Q_MIN_WORK {
-            planner.geometry = &ozaki_geom;
-            let grow_mask = planner.grow_weighted(&op_work);
-            let mut best_mask = grow_mask;
-            taken = std::mem::take(&mut planner.taken);
-            planner.scan(grow_mask, &mut taken, false);
-            let mut best_work: usize = taken.iter().map(|&i| op_work[i as usize]).sum();
-            let mut scratch = Vec::new();
-            if n <= 64 {
-                for start in 0..=n - 5 {
-                    let cand = 0x1Fu64 << start;
-                    if cand == grow_mask {
-                        continue;
-                    }
-                    planner.scan(cand, &mut scratch, false);
-                    let w: usize = scratch.iter().map(|&i| op_work[i as usize]).sum();
-                    if w > best_work {
-                        best_work = w;
-                        best_mask = cand;
-                        std::mem::swap(&mut taken, &mut scratch);
-                    }
-                }
-            }
+            let (best_5_mask, best_5_work, taken_5) =
+                planner.pick_ozaki_cluster(&ozaki_geom_5, &op_work, n);
+            let (best_6_mask, best_6_work, taken_6) = if n >= 6 && work_rem >= k::OZAKI_6Q_MIN_WORK
+            {
+                planner.pick_ozaki_cluster(&ozaki_geom_6, &op_work, n)
+            } else {
+                (0u64, 0usize, Vec::new())
+            };
             planner.geometry = geometry;
-            if best_work >= k::OZAKI_5Q_MIN_WORK && best_mask.count_ones() <= 5 {
+            if best_6_work >= k::OZAKI_6Q_MIN_WORK
+                && best_6_mask.count_ones() <= 6
+                && best_6_work * 10 > best_5_work * 14
+            {
+                taken = taken_6;
+                let start = out.order.len();
+                out.order.extend_from_slice(&taken);
+                out.steps.push(Step::Ozaki6q {
+                    qubits: pad_mask_to::<6>(best_6_mask, n),
+                    ops: start..out.order.len(),
+                });
+                work_rem -= best_6_work;
+                emitted_ozaki = true;
+            } else if best_5_work >= k::OZAKI_5Q_MIN_WORK && best_5_mask.count_ones() <= 5 {
+                taken = taken_5;
                 let start = out.order.len();
                 out.order.extend_from_slice(&taken);
                 out.steps.push(Step::Ozaki5q {
-                    qubits: pad_mask_to_5(best_mask, n),
+                    qubits: pad_mask_to::<5>(best_5_mask, n),
                     ops: start..out.order.len(),
                 });
-                work_rem -= best_work;
+                work_rem -= best_5_work;
                 emitted_ozaki = true;
             } else {
-                planner.taken = taken;
                 taken = Vec::new();
             }
         } else {
@@ -858,7 +906,7 @@ struct Planner<'s> {
     front: Vec<u64>,
 }
 
-impl Planner<'_> {
+impl<'s> Planner<'s> {
     /// Fill `taken` with the ops a tile over `allowed` takes from `rem`, in order: each
     /// one that fits, stays within the launch budget, and conflicts with no op skipped
     /// before it. With `front`, also collect the missing qubits of each skipped op
@@ -996,6 +1044,39 @@ impl Planner<'_> {
         self.taken = taken;
         high
     }
+
+    fn pick_ozaki_cluster(
+        &mut self,
+        ozaki_geom: &'s Geometry,
+        op_work: &[usize],
+        n: usize,
+    ) -> (u64, usize, Vec<u32>) {
+        self.geometry = ozaki_geom;
+        let k = ozaki_geom.budget as usize;
+        let grow_mask = self.grow_weighted(op_work);
+        let mut best_mask = grow_mask;
+        let mut best_taken = std::mem::take(&mut self.taken);
+        self.scan(grow_mask, &mut best_taken, false);
+        let mut best_work: usize = best_taken.iter().map(|&i| op_work[i as usize]).sum();
+        let mut scratch = Vec::new();
+        if n <= 64 && n >= k {
+            let win_mask = (1u64 << k) - 1;
+            for start in 0..=n - k {
+                let cand = win_mask << start;
+                if cand == grow_mask {
+                    continue;
+                }
+                self.scan(cand, &mut scratch, false);
+                let w: usize = scratch.iter().map(|&i| op_work[i as usize]).sum();
+                if w > best_work {
+                    best_work = w;
+                    best_mask = cand;
+                    std::mem::swap(&mut best_taken, &mut scratch);
+                }
+            }
+        }
+        (best_mask, best_work, best_taken)
+    }
 }
 
 /// Lowered gates of one window, planned and launched on [`Window::flush`].
@@ -1014,9 +1095,22 @@ impl<'a> Window<'a> {
     }
 
     /// Plan and launch every pushed op, sending each [`TileOp::Gate`] to `dispatch`.
+    #[allow(dead_code)]
     pub(crate) fn flush(
         &mut self,
         state: &mut GpuState,
+        dispatch: impl FnMut(&mut GpuState, &Gate, &[usize]) -> Result<()>,
+    ) -> Result<()> {
+        let (mut mask, mut val) = (0u64, 0u64);
+        self.flush_pinned(state, &mut mask, &mut val, dispatch)
+    }
+
+    /// Plan and launch every pushed op, tracking and exploiting pinned qubits on tile steps.
+    pub(crate) fn flush_pinned(
+        &mut self,
+        state: &mut GpuState,
+        pinned_mask: &mut u64,
+        pinned_val: &mut u64,
         mut dispatch: impl FnMut(&mut GpuState, &Gate, &[usize]) -> Result<()>,
     ) -> Result<()> {
         if self.ops.is_empty() {
@@ -1032,28 +1126,129 @@ impl<'a> Window<'a> {
             use_ozaki,
             &mut self.plan,
         );
+        let unpin = |mask: &mut u64, val: &mut u64, moved: u64| {
+            *mask &= !moved;
+            *val &= *mask;
+        };
+        for step in &self.plan.steps {
+            match step {
+                Step::Tile { qubits, ops } => {
+                    let step_moved = self.plan.order[ops.clone()]
+                        .iter()
+                        .fold(0u64, |acc, &i| acc | self.ops[i as usize].masks().1);
+                    unpin(pinned_mask, pinned_val, step_moved);
+                    let tile_ops = self.plan.order[ops.clone()]
+                        .iter()
+                        .map(|&i| &self.ops[i as usize]);
+                    k::launch_apply_mixed_tile(
+                        &ctx,
+                        state,
+                        *qubits,
+                        tile_ops,
+                        *pinned_mask,
+                        *pinned_val,
+                    )?;
+                }
+                Step::Ozaki5q { qubits, ops } => {
+                    let step_moved = self.plan.order[ops.clone()]
+                        .iter()
+                        .fold(0u64, |acc, &i| acc | self.ops[i as usize].masks().1);
+                    unpin(pinned_mask, pinned_val, step_moved);
+                    let tile_ops = self.plan.order[ops.clone()]
+                        .iter()
+                        .map(|&i| &self.ops[i as usize]);
+                    k::launch_apply_ozaki_5q(&ctx, state, *qubits, tile_ops)?;
+                }
+                Step::Ozaki6q { qubits, ops } => {
+                    let step_moved = self.plan.order[ops.clone()]
+                        .iter()
+                        .fold(0u64, |acc, &i| acc | self.ops[i as usize].masks().1);
+                    unpin(pinned_mask, pinned_val, step_moved);
+                    let tile_ops = self.plan.order[ops.clone()]
+                        .iter()
+                        .map(|&i| &self.ops[i as usize]);
+                    k::launch_apply_ozaki_6q(&ctx, state, *qubits, tile_ops)?;
+                }
+                Step::Single(i) => {
+                    let op = &self.ops[*i as usize];
+                    unpin(pinned_mask, pinned_val, op.masks().1);
+                    match *op {
+                        TileOp::Gate { gate, targets } => dispatch(state, gate, targets)?,
+                        op => launch_single(&ctx, state, &op)?,
+                    }
+                }
+            }
+        }
+        self.ops.clear();
+        Ok(())
+    }
+
+    /// Plan and launch every pushed op over `batch_count` contiguous device states of
+    /// `num_qubits` qubits each using `gridDim.y = batch_count` in `apply_mixed_tile_aux`.
+    ///
+    /// Returns `Ok(false)` without launching if any pushed op cannot run inside a mixed tile.
+    pub(crate) fn flush_batched(
+        &mut self,
+        ctx: &crate::gpu::GpuContext,
+        buffer: &mut crate::gpu::GpuBuffer<f64>,
+        num_qubits: usize,
+        batch_count: usize,
+    ) -> Result<bool> {
+        if self.ops.is_empty() {
+            return Ok(true);
+        }
+        if self.ops.iter().any(|op| op.coefs().is_none()) || num_qubits < 11 {
+            return Ok(false);
+        }
+        plan_with_ozaki(
+            &self.ops,
+            num_qubits,
+            &k::MIXED_TILE_GEOMETRY,
+            false,
+            &mut self.plan,
+        );
+        let batch_u32 =
+            u32::try_from(batch_count).map_err(|_| crate::error::PrismError::InvalidParameter {
+                message: format!("batch_count={batch_count} exceeds u32"),
+            })?;
         for step in &self.plan.steps {
             match step {
                 Step::Tile { qubits, ops } => {
                     let tile_ops = self.plan.order[ops.clone()]
                         .iter()
                         .map(|&i| &self.ops[i as usize]);
-                    k::launch_apply_mixed_tile(&ctx, state, *qubits, tile_ops)?;
+                    k::launch_apply_mixed_tile_batched(
+                        ctx,
+                        buffer.raw_mut(),
+                        num_qubits,
+                        *qubits,
+                        tile_ops,
+                        0,
+                        0,
+                        batch_u32,
+                    )?;
                 }
-                Step::Ozaki5q { qubits, ops } => {
-                    let tile_ops = self.plan.order[ops.clone()]
-                        .iter()
-                        .map(|&i| &self.ops[i as usize]);
-                    k::launch_apply_ozaki_5q(&ctx, state, *qubits, tile_ops)?;
+                Step::Single(i) => {
+                    let op = &self.ops[*i as usize];
+                    let tile_mask = k::MIXED_TILE_GEOMETRY.anchor | op.masks().0;
+                    k::launch_apply_mixed_tile_batched(
+                        ctx,
+                        buffer.raw_mut(),
+                        num_qubits,
+                        tile_mask,
+                        std::iter::once(op),
+                        0,
+                        0,
+                        batch_u32,
+                    )?;
                 }
-                Step::Single(i) => match self.ops[*i as usize] {
-                    TileOp::Gate { gate, targets } => dispatch(state, gate, targets)?,
-                    op => launch_single(&ctx, state, &op)?,
-                },
+                Step::Ozaki5q { .. } | Step::Ozaki6q { .. } => {
+                    unreachable!("batched planner disables Ozaki steps")
+                }
             }
         }
         self.ops.clear();
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -1077,6 +1272,34 @@ fn launch_single(
                 m[r][r] = v;
             }
             k::launch_apply_matrix_2q(ctx, state, a, b, &m)
+        }
+        TileOp::Mono2q { hi, lo, src, scale } => {
+            let mut m = [[zero; 4]; 4];
+            for r in 0..4 {
+                m[r][src[r] as usize] = scale[r];
+            }
+            k::launch_apply_matrix_2q(ctx, state, hi, lo, &m)
+        }
+        TileOp::Block2q {
+            hi,
+            lo,
+            pairing,
+            b0,
+            b1,
+        } => {
+            let mut m = [[zero; 4]; 4];
+            let (p0, p1) = match pairing {
+                Block2x2Pairing::Low => ([0, 1], [2, 3]),
+                Block2x2Pairing::High => ([0, 2], [1, 3]),
+                Block2x2Pairing::Fsim => ([0, 3], [1, 2]),
+            };
+            for r in 0..2 {
+                for c in 0..2 {
+                    m[p0[r]][p0[c]] = b0[r][c];
+                    m[p1[r]][p1[c]] = b1[r][c];
+                }
+            }
+            k::launch_apply_matrix_2q(ctx, state, hi, lo, &m)
         }
         TileOp::Dense2q { hi, lo, m } => k::launch_apply_matrix_2q(ctx, state, hi, lo, m),
         TileOp::PauliRot {

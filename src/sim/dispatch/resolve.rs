@@ -170,6 +170,7 @@ pub(in crate::sim) fn resolve_with_probe(
                 has_partial_independence,
                 decomposed: false,
                 allow_below_cap_exact_mps: false,
+                allow_fermionic: true,
                 tensor_observables: None,
             },
         )
@@ -399,13 +400,37 @@ pub(in crate::sim) fn initial_state_plan(
     }
 }
 
+/// [`resolve`] for a caller that reads or steps a backend's state. `Auto` always answers
+/// with [`ExecutionPlan::Backend`], passing over the engines [`resolve`] may name; an
+/// explicit engine kind still resolves to its engine, for the caller to decline.
+pub(in crate::sim) fn resolve_held(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    has_partial_independence: bool,
+    limits: &ResolvedLimits,
+) -> ExecutionPlan {
+    if !kind.is_auto() {
+        return resolve(kind, circuit, has_partial_independence, limits);
+    }
+    let (plan, _) = crate::sim::route::select_auto_backend_plan_with_probe(
+        kind,
+        circuit,
+        has_partial_independence,
+        false,
+        limits,
+    );
+    ExecutionPlan::Backend(plan)
+}
+
+/// The backend [`resolve_held`] picks, for a caller that has already handled every
+/// explicit engine kind.
 pub(in crate::sim) fn resolve_backend(
     kind: &BackendKind,
     circuit: &Circuit,
     has_partial_independence: bool,
     limits: &ResolvedLimits,
 ) -> BackendPlan {
-    match resolve(kind, circuit, has_partial_independence, limits) {
+    match resolve_held(kind, circuit, has_partial_independence, limits) {
         ExecutionPlan::Backend(plan) => plan,
         _ => unreachable!("non-backend dispatch should be handled by caller"),
     }

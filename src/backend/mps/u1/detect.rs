@@ -29,3 +29,16 @@ pub(super) struct U1Plan {
     pub(super) layers: Vec<U1Layer>,
     pub(super) post_diag: Vec<(usize, [Complex64; 2])>,
 }
+
+/// Qubit placement a plan starts from; the two maps are inverses.
+#[derive(Clone, Copy)]
+pub(super) struct SiteMap<'a> {
+    pub(super) logical_to_site: &'a [usize],
+    pub(super) site_to_logical: &'a [usize],
+}
+
+impl SiteMap<'_> {
+    pub(super) fn len(&self) -> usize {
+        self.logical_to_site.len()
+    }
+}

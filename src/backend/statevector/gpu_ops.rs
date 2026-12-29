@@ -71,6 +71,7 @@ impl StatevectorBackend {
         self.state.clear();
         self.classical_bits = vec![false; num_classical_bits];
         self.pending_norm = 1.0;
+        self.pinned.disable();
         self.measure_defer = None;
         if let Some(existing) = self.gpu_state.as_mut()
             && existing.num_qubits() == num_qubits
@@ -90,6 +91,7 @@ impl StatevectorBackend {
 
     #[cfg(feature = "gpu")]
     pub(crate) fn gpu_buffer_mut(&mut self) -> Option<&mut crate::gpu::GpuBuffer<f64>> {
+        self.pinned.clear();
         self.gpu_state.as_mut().map(|g| g.buffer_mut())
     }
 
@@ -187,6 +189,12 @@ impl StatevectorBackend {
             u,
             classical_bit.is_none(),
         )?;
+        if classical_bit.is_none() {
+            self.pinned.pin(qubit, false);
+        } else {
+            self.pinned
+                .unpin(if qubit < 64 { 1u64 << qubit } else { 0 });
+        }
         if self
             .measure_defer
             .as_ref()
@@ -221,6 +229,10 @@ impl StatevectorBackend {
 
     #[cfg(feature = "gpu")]
     pub(super) fn dispatch_gate_gpu(&mut self, gate: &Gate, targets: &[usize]) -> Result<()> {
+        if matches!(gate, Gate::Cx) && self.pinned.is_pinned_zero(targets[0]) {
+            return Ok(());
+        }
+        self.pinned.unpin(pinned::gate_moved_mask(gate, targets));
         let gpu = self
             .gpu_state
             .as_mut()
@@ -258,7 +270,8 @@ impl StatevectorBackend {
             .gpu_state
             .as_mut()
             .expect("flush_window called without gpu_state");
-        window.flush(gpu, Self::dispatch_gate_on_device)
+        let (pm, pv) = self.pinned.raw_parts_mut();
+        window.flush_pinned(gpu, pm, pv, Self::dispatch_gate_on_device)
     }
 
     #[cfg(feature = "gpu")]
@@ -385,6 +398,7 @@ impl StatevectorBackend {
         let inv_sqrt = crate::backend::measurement_inv_norm(outcome, prob_one);
         gpu.scale_pending_norm(inv_sqrt);
         gpu.fold_pending_norm_if_large()?;
+        self.pinned.pin(qubit, outcome);
         Ok(())
     }
 
@@ -415,6 +429,7 @@ impl StatevectorBackend {
         if outcome {
             self.dispatch_gate_gpu(&Gate::X, &[qubit])?;
         }
+        self.pinned.pin(qubit, false);
         Ok(())
     }
 
@@ -436,7 +451,10 @@ impl StatevectorBackend {
         if is_diagonal {
             k::launch_apply_diagonal_1q(&ctx, gpu, qubit, matrix[0][0], matrix[1][1])
         } else {
-            k::launch_apply_gate_1q(&ctx, gpu, qubit, *matrix)
+            let res = k::launch_apply_gate_1q(&ctx, gpu, qubit, *matrix);
+            self.pinned
+                .unpin(if qubit < 64 { 1u64 << qubit } else { 0 });
+            res
         }
     }
 
@@ -474,6 +492,7 @@ impl StatevectorBackend {
             gpu.scale_pending_norm(1.0 / prob.sqrt());
             gpu.fold_pending_norm_if_large()?;
         }
+        self.pinned.pin(qubit, outcome);
         Ok(prob)
     }
 
@@ -493,6 +512,7 @@ impl StatevectorBackend {
         k::measure_collapse(&ctx, gpu, qubit, outcome)?;
         gpu.scale_pending_norm(crate::backend::measurement_inv_norm(outcome, prob_one));
         gpu.fold_pending_norm_if_large()?;
+        self.pinned.pin(qubit, outcome);
         Ok(outcome)
     }
 
@@ -546,6 +566,7 @@ impl StatevectorBackend {
         pending_norm: f64,
     ) -> Result<()> {
         self.measure_defer = None;
+        self.pinned.clear();
         let gpu = self
             .gpu_state
             .as_mut()
@@ -578,6 +599,7 @@ impl StatevectorBackend {
         self.state.clear();
         self.classical_bits.clear();
         self.pending_norm = 1.0;
+        self.pinned.disable();
         self.measure_defer = None;
         self.gpu_context = Some(ctx);
         self.gpu_state = Some(gpu);

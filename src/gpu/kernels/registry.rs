@@ -53,6 +53,7 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "apply_diagonal_batch",
     "apply_multi_fused_tiled",
     "apply_mixed_tile",
+    "apply_mixed_tile_aux",
     // Stabilizer tableau kernels.
     "stab_set_initial_tableau",
     "stab_apply_word_grouped",
@@ -104,9 +105,11 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "dm_pauli_expect_finalize",
     "dm_partial_trace",
     "dm_partial_trace_wide",
-    // Guarded 3M Ozaki-II 5-qubit kernels.
+    // Guarded 3M Ozaki-II 5-qubit and 6-qubit kernels.
     "ozaki_pack_5q_3m",
     "ozaki_apply_5q_3m",
+    "ozaki_pack_6q_3m",
+    "ozaki_apply_6q_3m",
     // Real f64 dense statevector kernels.
     "real_set_initial_state",
     "real_scale_state",
@@ -165,6 +168,10 @@ pub(crate) const KERNEL_NAMES: &[&str] = &[
     "spectral_pauli_partials",
     "spectral_build_lambda_and_value",
     "spectral_accum_gen_grad",
+    // Super-site bond compression kernels.
+    "supersite_gram_crt_dd",
+    "supersite_scale_cols",
+    "supersite_expand",
     // Real-symmetric spectral density-matrix kernels.
     "spectral_real_set_initial_state",
     "spectral_real_to_complex",

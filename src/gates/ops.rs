@@ -965,6 +965,15 @@ impl Gate {
         None
     }
 
+    /// False when the 2x2 matrix a `Fused` or `Cu` gate carries is not unitary, which
+    /// construction does not check.
+    pub(crate) fn has_unitary_2x2(&self) -> bool {
+        let (Gate::Fused(mat) | Gate::Cu(mat)) = self else {
+            return true;
+        };
+        super::validate::check_unitary_2x2(mat).is_ok()
+    }
+
     /// True for the named Clifford variants; a Clifford carried as a matrix or an
     /// angle (`Fused`, `Rz(π/2)`) reports false.
     #[inline]

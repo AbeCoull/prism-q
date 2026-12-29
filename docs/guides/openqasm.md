@@ -29,7 +29,8 @@ let result = simulate(&circuit).seed(42).run().unwrap();
 | `parse_braket` | A `BraketProgram`: circuit, parameters, result requests and noise (see [Amazon Braket Programs](./braket.md)) |
 
 `Dialect::Native`, the default, reads `gpi`, `gpi2` and `ms` angles in turns;
-`Dialect::Braket` reads them in radians and accepts `#pragma braket` lines.
+`Dialect::Braket` reads them in radians and accepts `#pragma braket` lines. The two also
+differ in the phase of the built-in `U` (see [Supported gates](#supported-gates)).
 
 ## Exporting
 
@@ -66,7 +67,10 @@ cx q[0], q[1];
 c[0] = measure q[0]; // OQ3 measurement
 ```
 
-OpenQASM 2.0 `qreg q[3];`, `creg c[3];` and `measure q[0] -> c[0];` also work.
+OpenQASM 2.0 `qreg q[3];`, `creg c[3];` and `measure q[0] -> c[0];` also work. Under an
+`OPENQASM 2.0;` header the angles of a gate call follow that version: every number is a
+real, so `rx(1/2)` turns by 0.5, and `^` is a power. Under 3.0, or with no header, `1/2` is
+the integer 0 and `^` is exclusive or.
 
 A `bit` declaration may take a value: `bit b = measure q[0];` measures into it, and
 `bit[2] f = "00";` or `bit b = 0;` spell out the cleared register it starts as anyway. Bit
@@ -286,6 +290,10 @@ A `box[d]` whose delays run past `d` is a `Parse` error.
   cu1, cu3, u0, u1, u2, u3/u/U, c3sqrtx. The legacy `qelib1.inc` names follow that file's
   definitions: `cu1` is `cp`, `cu3(θ, φ, λ)` is `cu(θ, φ, λ, 0)`, `u0` is the identity
   and `c3sqrtx` is `sx` under three controls.
+- The built-in `U(θ, φ, λ)` is the specification's: `u3(θ, φ, λ)` times `e^(iθ/2)`. The
+  factor is a global phase until a control makes it a phase on the control qubit, so
+  `ctrl @ U(θ, φ, λ)` is `cu(θ, φ, λ, θ/2)`. Qiskit and Amazon Braket leave the factor
+  out: `Dialect::Braket` reads `U` that way, and `u` and `u3` never carry it.
 - Braket spellings: si, ti, v, vi, phaseshift, cphaseshift, cphaseshift00,
   cphaseshift01, cphaseshift10, cv, ccnot, prx, pswap, xy, xx, yy, zz. Most name a gate
   the list above carries; `cphaseshift00/01/10`, `pswap` and `xy` are their own matrices.
@@ -540,7 +548,8 @@ emitted as the rotations it equals, global phase included:
 
 | Call | Emitted |
 |---|---|
-| `U(theta, phi, lam)`, `u3`, `u2`, `u1` | `p(lam)`, `ry(theta)`, `p(phi)` |
+| `u3(theta, phi, lam)`, `u2`, `u1` | `p(lam)`, `ry(theta)`, `p(phi)` |
+| `U(theta, phi, lam)` | `p(lam)`, `p(theta)` between basis changes, `p(phi)` |
 | `r(theta, phi)`, `prx` | `rz(-phi)`, `rx(theta)`, `rz(phi)` |
 | `cp(lam) a, b`, `cphase`, `cphaseshift` | `p(lam / 2) a`, `rz(lam / 2) b`, `rzz(-lam / 2) a, b` |
 | `crz(theta) c, t` | `rz(theta / 2) t`, `rzz(-theta / 2) c, t` |
@@ -788,6 +797,7 @@ the specific mistake: `UndefinedRegister`, `InvalidQubit`, `InvalidClassicalBit`
 | `#pragma braket ...`, `pragma braket ...` | Parses under `Dialect::Braket` | Any other dialect, a `braket` pragma inside a braced body, or one this crate does not read: `UnsupportedConstruct` naming it |
 | Any other pragma, and annotations (`@ns.tag ...`) | Ignored, as the language asks of a pass that does not read them | |
 | A gate name the crate does not implement | Declines | `UnsupportedConstruct` naming it |
+| A gate call with the wrong number of angles, `rx q[0];` or `h(0.3) q[0];` | Declines | `InvalidParameter` naming a built-in gate, the count it takes, and what it got; `Parse` for a user `gate` |
 | A gate call at the wrong width | Declines | `GateArity` naming the gate, the arity it wanted, and what it got |
 | A gate call naming one qubit twice, as written (`cx q[1], q[1];`) or after register broadcast (`cx q, q;`) | Declines | `Parse` naming the gate and the qubit |
 

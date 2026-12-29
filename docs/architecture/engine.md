@@ -340,7 +340,7 @@ no variance.
 `expectation_gradient` runs the adjoint method on the statevector at a cost independent
 of the parameter count. `expectation_gradient_shift` runs `1 + 2 * links` forward
 evaluations on any backend with an observable path, the density matrix and noise models
-included. Both read the links a `Parameters` table records. The algorithms, the gate set
+included, unless `Auto` can compile the noiseless gradient to Pauli DAGs for less. Both read the links a `Parameters` table records. The algorithms, the gate set
 and the binding they share are on [Parameters, Binding and Gradients](./parameters.md).
 
 ## Backend dispatch variants
@@ -369,5 +369,6 @@ even where the full-state tree would choose MPS.
 
 Gradient queries carry their Hamiltonian and parameter links. Parameter shift plans reuse
 the prepared family decision when execution does, and report each evaluation in baseline,
-plus, minus order. Deterministic differences between shifted evaluations are not reported
-as runtime fallbacks.
+plus, minus order, leaving out links no term of the Hamiltonian can see. Deterministic differences between shifted evaluations are not reported
+as runtime fallbacks. A shift gradient that compiles reports `DeterministicPauli` and one
+evaluation.

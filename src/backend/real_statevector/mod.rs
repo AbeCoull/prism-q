@@ -57,7 +57,10 @@ use crate::limits::ResolvedLimits;
 pub(crate) use crate::gates::{REAL_EPS, SPECIALIZE_EPS, c_to_real, mat2_to_real, mat4_to_real};
 
 use snap::*;
-pub(crate) use snap::{circuit_is_real, gate_is_structurally_real};
+pub(crate) use snap::{
+    circuit_is_real, conjugate_circuit_by_s_gauge, conjugate_pauli_by_s_gauge, detect_s_gauge_real,
+    gate_is_structurally_real,
+};
 
 /// Real `f64` statevector backend.
 pub struct RealStatevectorBackend {

@@ -1,6 +1,8 @@
 //! A circuit held across many parameter bindings, reusing the fusion plan its
 //! structure implies.
 
+use std::sync::Arc;
+
 use num_complex::Complex64;
 
 use crate::circuit::Circuit;
@@ -11,6 +13,8 @@ use crate::circuit::replay::FusionPlan;
 use crate::engines::surrogate::{
     SurrogateOptions, TrigonometricSurrogate, compile_prepared_surrogate,
 };
+use crate::engines::unified_pauli::CompiledPauliGradient;
+use crate::engines::unified_pauli::quotient::{CompiledPauliQuotient, PauliQuotientOptions};
 use crate::error::{PrismError, Result};
 use crate::limits::{Limits, ResolvedLimits};
 use crate::observable::{
@@ -18,7 +22,7 @@ use crate::observable::{
 };
 use crate::pauli::PauliTerm;
 use crate::sim::gradient::{
-    self, ExpectationGradient, ExpectationJacobian, ExpectationVjp, PreparedAdjoint,
+    self, ExpectationGradient, ExpectationJacobian, ExpectationVjp, PreparedAdjoint, ShiftReuse,
 };
 use crate::sim::{
     BackendKind, CountsResult, ExpectationResult, PreparedRoute, PreparedTerminalShots, RunOutcome,
@@ -28,6 +32,23 @@ use crate::sim::{
 struct CachedAdjoint {
     terms: Vec<(f64, Vec<PauliTerm>)>,
     adjoint: PreparedAdjoint,
+}
+
+/// The compiled shift gradient of one Hamiltonian, or the verdict that running the
+/// shifted evaluations is cheaper.
+#[derive(Clone)]
+struct CachedShift {
+    terms: Vec<(f64, Vec<PauliTerm>)>,
+    compiled: Option<Arc<CompiledPauliGradient>>,
+}
+
+/// One observable's quotient compile, or the limit it ran into. Both follow from the
+/// template, the observable and the options alone.
+#[derive(Clone)]
+struct CachedQuotient {
+    terms: Vec<(f64, Vec<PauliTerm>)>,
+    options: PauliQuotientOptions,
+    outcome: Result<Arc<CompiledPauliQuotient>>,
 }
 
 /// A parameter template plus the fusion and dispatch work its structure
@@ -62,6 +83,10 @@ pub struct PreparedCircuit {
     /// Cached adjoint handle reused across repeated `expectation_gradient` calls with the
     /// same Hamiltonian.
     cached_adjoint: Option<CachedAdjoint>,
+    /// Same for repeated `expectation_gradient_shift` calls.
+    cached_shift: Option<CachedShift>,
+    /// Same for repeated `compile_pauli_quotient` calls.
+    cached_quotient: Option<CachedQuotient>,
     /// Persistent worker copies reused across parallel batch calls.
     #[cfg(feature = "parallel")]
     workers: Vec<PreparedCircuit>,
@@ -87,6 +112,8 @@ impl Clone for PreparedCircuit {
             fused: self.fused.clone(),
             fused_off_plan: self.fused_off_plan,
             cached_adjoint: None,
+            cached_shift: self.cached_shift.clone(),
+            cached_quotient: self.cached_quotient.clone(),
             #[cfg(feature = "parallel")]
             workers: Vec::new(),
         }
@@ -231,6 +258,8 @@ impl PreparedCircuit {
             fused,
             fused_off_plan: false,
             cached_adjoint: None,
+            cached_shift: None,
+            cached_quotient: None,
             #[cfg(feature = "parallel")]
             workers: Vec::new(),
         }
@@ -303,6 +332,7 @@ impl PreparedCircuit {
     /// backend reports.
     pub fn run(&mut self, values: &[f64], seed: u64) -> Result<RunOutcome> {
         let fused = self.bind_for_route(values)?;
+        let named = self.bound_request().named_clifford().is_some();
         let Self {
             kind,
             limits,
@@ -313,10 +343,14 @@ impl PreparedCircuit {
             fused: fused_circuit,
             ..
         } = self;
-        let circuit = if fused { &*fused_circuit } else { &*bound };
+        let circuit = if fused && !named {
+            &*fused_circuit
+        } else {
+            &*bound
+        };
         match route {
-            Some(route) => route.run(circuit, seed),
-            None => request(
+            Some(route) if !named => route.run(circuit, seed),
+            _ => request(
                 circuit,
                 kind,
                 *limits,
@@ -336,12 +370,14 @@ impl PreparedCircuit {
     /// terminal reports.
     pub fn shots(&mut self, values: &[f64], num_shots: usize, seed: u64) -> Result<ShotsResult> {
         self.params.check_values(values)?;
-        if let Some(terminal) = self.terminal_shots.as_mut()
+        self.params.write_angles(&mut self.bound, values);
+        let named = self.bound_request().named_clifford().is_some();
+        if !named
+            && let Some(terminal) = self.terminal_shots.as_mut()
             && let Some(result) = terminal.shots(values, num_shots, seed)
         {
             return result;
         }
-        self.params.write_angles(&mut self.bound, values);
         request(
             &self.bound,
             &self.kind,
@@ -366,12 +402,14 @@ impl PreparedCircuit {
         seed: u64,
     ) -> Result<CountsResult> {
         self.params.check_values(values)?;
-        if let Some(terminal) = self.terminal_shots.as_mut()
+        self.params.write_angles(&mut self.bound, values);
+        let named = self.bound_request().named_clifford().is_some();
+        if !named
+            && let Some(terminal) = self.terminal_shots.as_mut()
             && let Some(result) = terminal.sample_counts(values, num_shots, seed)
         {
             return result;
         }
-        self.params.write_angles(&mut self.bound, values);
         request(
             &self.bound,
             &self.kind,
@@ -438,6 +476,7 @@ impl PreparedCircuit {
     ) -> Result<Vec<f64>> {
         validate_observables(observables, self.template.num_qubits)?;
         let fused = self.bind_shifted_for_route(values, shift)?;
+        let named = self.bound_request().named_clifford().is_some();
         let Self {
             kind,
             limits,
@@ -449,7 +488,7 @@ impl PreparedCircuit {
             ..
         } = self;
         let applied = if fused { &*fused_circuit } else { &*bound };
-        if let Some(result) = route.as_mut().and_then(|route| {
+        if let Some(result) = route.as_mut().filter(|_| !named).and_then(|route| {
             route.expectation_values(bound, applied, observables, seed, require_exact)
         }) {
             return result;
@@ -483,6 +522,7 @@ impl PreparedCircuit {
     ) -> Result<ObservableExpectation> {
         validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
         let fused = self.bind_for_route(values)?;
+        let named = self.bound_request().named_clifford_past_dense().is_some();
         let Self {
             kind,
             limits,
@@ -496,6 +536,7 @@ impl PreparedCircuit {
         let applied = if fused { &*fused_circuit } else { &*bound };
         if let Some(result) = route
             .as_mut()
+            .filter(|_| !named)
             .and_then(|route| route.observable_expectation(bound, applied, observable, seed))
         {
             return result;
@@ -766,7 +807,8 @@ impl PreparedCircuit {
     /// Bind `values` and compute `⟨H⟩` and its gradient by the parameter-shift rule, as
     /// [`Simulate::expectation_gradient_shift`](crate::sim::Simulate::expectation_gradient_shift)
     /// does on the bound circuit with the held parameters. Every shifted evaluation
-    /// reuses the held route and fusion plan.
+    /// reuses the held route and fusion plan. Where `Auto` compiles the gradient instead,
+    /// later calls with the same observable reuse the compiled form.
     ///
     /// # Errors
     /// Same arity and finiteness conditions as [`Parameters::bind`], plus whatever that
@@ -777,6 +819,9 @@ impl PreparedCircuit {
         observable: &PauliObservable,
         seed: u64,
     ) -> Result<ExpectationGradient> {
+        if let Some(compiled) = self.compiled_shift(observable)? {
+            return self.evaluate_compiled_shift(&compiled, values);
+        }
         let split = self.splits_runs();
         self.shift_gradient(values, observable, seed, split)
     }
@@ -851,6 +896,73 @@ impl PreparedCircuit {
         )
     }
 
+    /// Compile `observable` to a graph over the parameters by Pauli quotient propagation.
+    ///
+    /// The graph answers any binding exactly and without this circuit. The latest one is
+    /// held, so asking again for the same observable and options costs no compile, and a
+    /// compile that ran into a limit reports it again without repeating the work. The
+    /// backend this circuit was prepared for plays no part.
+    ///
+    /// # Errors
+    /// The errors of [`CompiledPauliQuotient::compile`], and
+    /// [`PrismError::IncompatibleBackend`] under a noise model or a start state.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use prism_q::engines::unified_pauli::quotient::PauliQuotientOptions;
+    /// use prism_q::{CircuitBuilder, PauliObservable, PauliTerm, PreparedCircuit};
+    ///
+    /// let mut b = CircuitBuilder::new(2);
+    /// b.ry(0.0, 0).param(0).cx(0, 1);
+    /// let (template, params) = b.build_parametric();
+    /// let h = PauliObservable::from_terms([(1.0, vec![PauliTerm::z(1)])])?;
+    ///
+    /// let mut prepared = PreparedCircuit::new(template, params)?;
+    /// let compiled = prepared.compile_pauli_quotient(&h, &PauliQuotientOptions::default())?;
+    /// let (value, gradient) = compiled.eval_and_grad(&[0.3])?;
+    /// assert!((value - 0.3_f64.cos()).abs() < 1e-12);
+    /// assert!((gradient[0] + 0.3_f64.sin()).abs() < 1e-12);
+    /// # Ok::<(), prism_q::PrismError>(())
+    /// ```
+    pub fn compile_pauli_quotient(
+        &mut self,
+        observable: &PauliObservable,
+        options: &PauliQuotientOptions,
+    ) -> Result<Arc<CompiledPauliQuotient>> {
+        let start = match (&self.noise, &self.initial_state) {
+            (Some(_), _) => Some("a noise model"),
+            (None, Some(_)) => Some("a start state"),
+            (None, None) => None,
+        };
+        if let Some(start) = start {
+            return Err(PrismError::IncompatibleBackend {
+                backend: "PauliQuotient".into(),
+                reason: format!(
+                    "Pauli quotient propagation reads the circuit from |0...0> without noise, \
+                     but this one carries {start}"
+                ),
+            });
+        }
+        if let Some(cached) = &self.cached_quotient
+            && cached.terms.as_slice() == observable.terms()
+            && cached.options == *options
+        {
+            return cached.outcome.clone();
+        }
+        let outcome =
+            CompiledPauliQuotient::compile(&self.template, observable, &self.params, options)
+                .map(Arc::new);
+        if matches!(outcome, Ok(_) | Err(PrismError::ResourceLimit(_))) {
+            self.cached_quotient = Some(CachedQuotient {
+                terms: observable.terms().to_vec(),
+                options: options.clone(),
+                outcome: outcome.clone(),
+            });
+        }
+        outcome
+    }
+
     /// [`expectation_gradient`](Self::expectation_gradient) on each binding in order,
     /// under one seed.
     ///
@@ -885,11 +997,65 @@ impl PreparedCircuit {
         observable: &PauliObservable,
         seed: u64,
     ) -> Result<Vec<ExpectationGradient>> {
+        if !bindings.is_empty()
+            && let Some(compiled) = self.compiled_shift(observable)?
+        {
+            for values in bindings {
+                self.params.check_values(values.as_ref())?;
+            }
+            let rows = compiled.evaluate_many(bindings);
+            return Ok(rows
+                .into_iter()
+                .map(|(value, gradient)| ExpectationGradient { value, gradient })
+                .collect());
+        }
         let rows = self.splits_gradient_rows() && bindings.len() > 1;
         let links = !rows && self.splits_runs();
         self.map_split_if(rows, bindings, |prepared, values| {
             prepared.shift_gradient(values.as_ref(), observable, seed, links)
         })
+    }
+
+    /// The compiled shift gradient of `observable`, settled on its first use and held
+    /// until another observable asks. `None` where the shifted evaluations run instead.
+    fn compiled_shift(
+        &mut self,
+        observable: &PauliObservable,
+    ) -> Result<Option<Arc<CompiledPauliGradient>>> {
+        if self.noise.is_some() || self.initial_state.is_some() {
+            return Ok(None);
+        }
+        let hit = self
+            .cached_shift
+            .as_ref()
+            .filter(|cached| cached.terms.as_slice() == observable.terms());
+        if let Some(cached) = hit {
+            return Ok(cached.compiled.clone());
+        }
+        validate_weighted_observable(observable.terms(), self.template.num_qubits)?;
+        let compiled = gradient::compile_shift(
+            &self.kind,
+            &self.template,
+            observable.terms(),
+            &self.params,
+            ShiftReuse::Held,
+        )
+        .map(Arc::new);
+        self.cached_shift = Some(CachedShift {
+            terms: observable.terms().to_vec(),
+            compiled: compiled.clone(),
+        });
+        Ok(compiled)
+    }
+
+    fn evaluate_compiled_shift(
+        &self,
+        compiled: &CompiledPauliGradient,
+        values: &[f64],
+    ) -> Result<ExpectationGradient> {
+        self.params.check_values(values)?;
+        let (value, gradient) = compiled.evaluate(Some(values));
+        Ok(ExpectationGradient { value, gradient })
     }
 
     fn shift_gradient(
@@ -924,6 +1090,30 @@ impl PreparedCircuit {
             seed,
             false,
             split,
+        )
+    }
+
+    /// The circuit at its latest binding, unfused.
+    pub(crate) fn bound(&self) -> &Circuit {
+        &self.bound
+    }
+
+    /// Whether an expectation query pays for each observable on its own, so asking for
+    /// fewer costs less. `tensor_chosen` is the scalar tensor route's verdict on this
+    /// template, where one was reached.
+    pub(crate) fn evaluates_terms_apart(&self, tensor_chosen: bool) -> bool {
+        super::batch::evaluates_terms_apart(&self.kind, self.route.as_ref(), tensor_chosen)
+    }
+
+    /// The request `simulate` would answer for the current binding, which leaves the held
+    /// route when `Auto` reads the binding as a Clifford circuit.
+    fn bound_request(&self) -> Simulate<'_, Unseeded> {
+        request(
+            &self.bound,
+            &self.kind,
+            self.limits,
+            self.noise.as_ref(),
+            self.initial_state.as_deref(),
         )
     }
 

@@ -3,153 +3,27 @@
 
 mod detect;
 mod detect_multi;
+mod prefix;
 mod sample;
 mod tebd;
 mod tebd_canon;
 mod tebd_multi;
 
+#[cfg(test)]
+pub(super) use prefix::{SymmetrySummary, detect_symmetry_summary};
 pub(super) use sample::SymRightChain;
 
 use super::MpsBackend;
-use crate::circuit::Instruction;
 use crate::error::Result;
-use detect_multi::{MultiLayers, MultiSymPlan, SymPlan, detect_sym_prefix};
+use detect_multi::{MultiLayers, MultiSymPlan};
 use tebd::U1WorkerScratch;
 use tebd_multi::MultiSymMps;
-
-/// Minimum chain width at which symmetry parallel TEBD runs on the global Rayon pool
-/// instead of the narrow pool on performance cores. Below this width a layer has at most
-/// 7 bonds, where stragglers on efficiency cores outweigh the extra threads.
-#[cfg(feature = "parallel")]
-const MIN_GLOBAL_POOL_U1_QUBITS: usize = 16;
 
 /// Norm floor below which unnormalized Hastings TEBD recanonicalizes to prevent
 /// floating-point underflow on deeply truncated chains.
 const RECANON_NORM_FLOOR: f64 = 1e-4;
 
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum SymmetrySummary {
-    U1Single {
-        consumed: usize,
-    },
-    U1Multi {
-        consumed: usize,
-        num_components: usize,
-    },
-    Z2 {
-        consumed: usize,
-        h_frame: bool,
-        two_sector: bool,
-    },
-}
-
-#[cfg(test)]
-pub(super) fn detect_symmetry_summary(
-    num_qubits: usize,
-    instructions: &[Instruction],
-) -> Option<SymmetrySummary> {
-    let plan = detect_sym_prefix(num_qubits, instructions)?;
-    Some(match plan {
-        SymPlan::U1Single(p) => SymmetrySummary::U1Single {
-            consumed: p.consumed,
-        },
-        SymPlan::Multi(p) => match p.payload {
-            MultiLayers::U1Multi { num_components, .. } => SymmetrySummary::U1Multi {
-                consumed: p.consumed,
-                num_components,
-            },
-            MultiLayers::Z2 {
-                h_frame,
-                ref init_frame,
-                ..
-            } => {
-                const EPS_SQ: f64 = 1e-28;
-                let two_sector = init_frame
-                    .iter()
-                    .any(|v| v[0].norm_sqr() > EPS_SQ && v[1].norm_sqr() > EPS_SQ);
-                SymmetrySummary::Z2 {
-                    consumed: p.consumed,
-                    h_frame,
-                    two_sector,
-                }
-            }
-        },
-    })
-}
-
 impl MpsBackend {
-    /// Detect a leading symmetry-conserving (`U(1)^k` or `Z_2`) prefix from a freshly
-    /// initialized `|0...0>` chain, evolve it through Hastings inversion-free block-sparse
-    /// parallel TEBD, and materialize the resulting state into `self.sites`.
-    ///
-    /// Returns `Ok(Some(consumed))` when the symmetry path executed
-    /// `instructions[..consumed]` (leaving `instructions[consumed..]` for the dense MPS
-    /// path), or `Ok(None)` when the circuit does not qualify (leaving `self` untouched).
-    pub(super) fn try_apply_u1_prefix(
-        &mut self,
-        instructions: &[Instruction],
-    ) -> Result<Option<usize>> {
-        if !self.fresh_zero {
-            return Ok(None);
-        }
-        let Some(plan) = detect_sym_prefix(self.num_qubits, instructions) else {
-            return Ok(None);
-        };
-        #[cfg(debug_assertions)]
-        debug_assert!(
-            self.is_exact_zero_state(),
-            "fresh_zero was true on a non-|0...0> MPS"
-        );
-        self.fresh_zero = false;
-
-        #[cfg(feature = "parallel")]
-        let use_narrow = self.num_qubits < MIN_GLOBAL_POOL_U1_QUBITS;
-
-        let (sites, consumed, exact_right_canon, sym_chain, final_l2s, final_s2l) = match plan {
-            SymPlan::U1Single(u1_plan) => {
-                #[cfg(feature = "parallel")]
-                let (sites, consumed, exact, sym) =
-                    crate::backend::hybrid::on_narrow_pool(use_narrow, || {
-                        self.execute_u1_plan(&u1_plan)
-                    })?;
-                #[cfg(not(feature = "parallel"))]
-                let (sites, consumed, exact, sym) = self.execute_u1_plan(&u1_plan)?;
-                (
-                    sites,
-                    consumed,
-                    exact,
-                    Some(sym),
-                    u1_plan.final_logical_to_site,
-                    u1_plan.final_site_to_logical,
-                )
-            }
-            SymPlan::Multi(multi_plan) => {
-                #[cfg(feature = "parallel")]
-                let (sites, consumed, exact, sym) =
-                    crate::backend::hybrid::on_narrow_pool(use_narrow, || {
-                        self.execute_multi_plan(&multi_plan)
-                    })?;
-                #[cfg(not(feature = "parallel"))]
-                let (sites, consumed, exact, sym) = self.execute_multi_plan(&multi_plan)?;
-                (
-                    sites,
-                    consumed,
-                    exact,
-                    sym,
-                    multi_plan.final_logical_to_site,
-                    multi_plan.final_site_to_logical,
-                )
-            }
-        };
-        self.sites = sites;
-        self.logical_to_site = final_l2s;
-        self.site_to_logical = final_s2l;
-        self.center = exact_right_canon.then_some(0);
-        self.sym_chain = sym_chain;
-        Ok(Some(consumed))
-    }
-
     fn alloc_symmetry_workspaces() -> Vec<U1WorkerScratch> {
         #[cfg(feature = "parallel")]
         let num_workers = rayon::current_num_threads().max(1);
@@ -254,16 +128,6 @@ impl MpsBackend {
     #[cfg(debug_assertions)]
     fn is_exact_zero_state(&self) -> bool {
         self.sites.len() == self.num_qubits
-            && self
-                .logical_to_site
-                .iter()
-                .enumerate()
-                .all(|(i, &s)| i == s)
-            && self
-                .site_to_logical
-                .iter()
-                .enumerate()
-                .all(|(i, &q)| i == q)
             && self.sites.iter().all(|s| {
                 s.bond_left == 1
                     && s.bond_right == 1

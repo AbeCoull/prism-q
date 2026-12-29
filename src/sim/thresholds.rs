@@ -20,6 +20,8 @@ pub(crate) struct RouteThresholds {
     pub(crate) auto_sparse_max_support: usize,
     pub(crate) auto_sparse_high_mps_cost: f64,
     pub(crate) auto_sparse_max_scaled_support: usize,
+    pub(crate) auto_sparse_max_probed_support: usize,
+    pub(crate) auto_sparse_probe_mps_share: f64,
     pub(crate) min_below_cap_sparse_qubits: usize,
     pub(crate) small_sparse_support_cap: usize,
     pub(crate) small_sparse_log2_bound: usize,
@@ -31,6 +33,7 @@ pub(crate) struct RouteThresholds {
     pub(crate) auto_pauli_path_min_damping_per_qubit: f64,
     pub(crate) auto_pauli_path_max_terms: usize,
     pub(crate) auto_pauli_path_analytic_l1_tol: f64,
+    pub(crate) shift_dag_max_terms: usize,
     pub(crate) min_decomposition_qubits: usize,
     #[cfg(feature = "parallel")]
     pub(crate) min_qubits_for_parallel_splits: usize,
@@ -49,9 +52,15 @@ pub(crate) struct RouteThresholds {
     pub(crate) tensor_route_mps_blocks_per_cone_gate: usize,
     pub(crate) tensor_plan_mps_cost_per_observable: f64,
     pub(crate) tensor_element_mps_cost: f64,
+    pub(crate) tensor_deep_mps_cost: f64,
+    pub(crate) tensor_element_deep_mps_cost: f64,
     pub(crate) causal_cone_max_sv_qubits: usize,
     pub(crate) causal_cone_sv_amplitudes_per_mps_unit: f64,
     pub(crate) causal_cone_cluster_mps_overhead: f64,
+    pub(crate) dense_mixture_entry_cost: usize,
+    pub(crate) mixture_split_planning_entries: usize,
+    #[cfg(feature = "parallel")]
+    pub(crate) max_parallel_mixture_cluster_qubits: usize,
     pub(crate) register_pass_statevector_amplitudes: f64,
     pub(crate) min_auto_register_expectation_qubits: usize,
     pub(crate) max_register_subset_qubits: usize,
@@ -88,6 +97,8 @@ impl RouteThresholds {
         auto_sparse_max_support: 128,
         auto_sparse_high_mps_cost: 5e4,
         auto_sparse_max_scaled_support: 16_384,
+        auto_sparse_max_probed_support: 1 << 20,
+        auto_sparse_probe_mps_share: 0.01,
         min_below_cap_sparse_qubits: 16,
         small_sparse_support_cap: 256,
         small_sparse_log2_bound: 8,
@@ -99,6 +110,7 @@ impl RouteThresholds {
         auto_pauli_path_min_damping_per_qubit: 0.4,
         auto_pauli_path_max_terms: 4_096,
         auto_pauli_path_analytic_l1_tol: 1e-3,
+        shift_dag_max_terms: 8_192,
         min_decomposition_qubits: 8,
         #[cfg(feature = "parallel")]
         min_qubits_for_parallel_splits: 10,
@@ -126,9 +138,15 @@ impl RouteThresholds {
         tensor_route_mps_blocks_per_cone_gate: 1,
         tensor_plan_mps_cost_per_observable: 4_000.0,
         tensor_element_mps_cost: 0.5,
+        tensor_deep_mps_cost: 1.5e6,
+        tensor_element_deep_mps_cost: 6.0,
         causal_cone_max_sv_qubits: 14,
         causal_cone_sv_amplitudes_per_mps_unit: 16.0,
         causal_cone_cluster_mps_overhead: 512.0,
+        dense_mixture_entry_cost: 8,
+        mixture_split_planning_entries: 8_192,
+        #[cfg(feature = "parallel")]
+        max_parallel_mixture_cluster_qubits: 10,
         register_pass_statevector_amplitudes: 8.0,
         min_auto_register_expectation_qubits: 12,
         max_register_subset_qubits: 10,
@@ -205,6 +223,14 @@ pub(crate) const MIN_BLOCK_FOR_FACTORED_STAB: usize = DEFAULT.min_block_for_fact
 /// Maximum exact MPS bond dimension for automatic noisy trajectory routing.
 pub(crate) const AUTO_NOISY_EXACT_MPS_MAX_BOND: usize = DEFAULT.auto_noisy_exact_mps_max_bond;
 
+/// Cap of a low-bond noisy MPS run over its bond bound. Swap routing moves sites off the
+/// layout the bound was read on, and an intermediate cut can need more.
+pub(crate) const AUTO_NOISY_MPS_CAP_HEADROOM: usize = 4;
+
+/// Fidelity below which a low-bond noisy MPS run stops and repeats on the statevector,
+/// one minus the rounding a run without truncation accumulates.
+pub(crate) const AUTO_NOISY_MPS_FIDELITY_FLOOR: f64 = 1.0 - 1e-14;
+
 /// Minimum width for low-bond MPS trajectories under Pauli noise.
 pub(crate) const MIN_NOISY_EXACT_MPS_PAULI_QUBITS: usize = DEFAULT.min_noisy_exact_mps_pauli_qubits;
 
@@ -227,6 +253,20 @@ pub(crate) const AUTO_SPARSE_HIGH_MPS_COST: f64 = DEFAULT.auto_sparse_high_mps_c
 
 /// Upper bound on the sparse support probe cap scaled by MPS cost.
 pub(crate) const AUTO_SPARSE_MAX_SCALED_SUPPORT: usize = DEFAULT.auto_sparse_max_scaled_support;
+
+/// Upper bound on the sparse support the last probe before the MPS may reach.
+pub(crate) const AUTO_SPARSE_MAX_PROBED_SUPPORT: usize = DEFAULT.auto_sparse_max_probed_support;
+
+/// Most sparse entry updates that probe may need past the scaled cap, per unit of
+/// estimated MPS work. An update costs about 10 ns and a unit about 15 ns, but the
+/// estimate can run 40 times high, so the share leaves room for that.
+/// Bracketed by `auto/sparse_support_shots` (`multiplier_8x8` against `qaoa_3reg_40`).
+pub(crate) const AUTO_SPARSE_PROBE_MPS_SHARE: f64 = DEFAULT.auto_sparse_probe_mps_share;
+
+/// Pauli strings one Hamiltonian term may spread to before a single shift gradient
+/// stops compiling and runs the shifted evaluations.
+/// Bracketed by `gradient/shift_wide` (`qaoa_3reg_40q_p2` against `hea_l2_40q`).
+pub(crate) const SHIFT_DAG_MAX_TERMS: usize = DEFAULT.shift_dag_max_terms;
 
 /// Minimum qubit count for below-cap automatic routing to the sparse backend.
 pub(crate) const MIN_BELOW_CAP_SPARSE_QUBITS: usize = DEFAULT.min_below_cap_sparse_qubits;
@@ -328,6 +368,15 @@ pub(crate) const TENSOR_PLAN_MPS_COST_PER_OBSERVABLE: f64 =
 /// Bracketed by `auto/expectation_above_cap` (`brickwork_d8_local/128` against `brickwork_d10_zz/48`).
 pub(crate) const TENSOR_ELEMENT_MPS_COST: f64 = DEFAULT.tensor_element_mps_cost;
 
+/// `mps_apply_cost` from which its units run several times faster, on wide bonds where the
+/// SVD and GEMM kernels fork. Units past it buy planned elements at
+/// [`TENSOR_ELEMENT_DEEP_MPS_COST`]. Bracketed by `brickwork_circuit(48, d)` under eight
+/// two-local `Z` observables (the tensor network wins at 11 layers and loses at 12).
+pub(crate) const TENSOR_DEEP_MPS_COST: f64 = DEFAULT.tensor_deep_mps_cost;
+
+/// Units past [`TENSOR_DEEP_MPS_COST`] that one planned tensor-network element costs.
+pub(crate) const TENSOR_ELEMENT_DEEP_MPS_COST: f64 = DEFAULT.tensor_element_deep_mps_cost;
+
 /// Maximum cluster width (in qubits) for causal cone clustering on exact 1D MPS circuits.
 pub(crate) const CAUSAL_CONE_MAX_SV_QUBITS: usize = DEFAULT.causal_cone_max_sv_qubits;
 
@@ -339,6 +388,20 @@ pub(crate) const CAUSAL_CONE_SV_AMPLITUDES_PER_MPS_UNIT: f64 =
 /// Fixed per-cluster setup overhead in `mps_apply_cost` units for causal cone clustering
 /// on exact 1D MPS circuits.
 pub(crate) const CAUSAL_CONE_CLUSTER_MPS_OVERHEAD: f64 = DEFAULT.causal_cone_cluster_mps_overhead;
+
+/// Cost of one density matrix entry update on the dense engine, below
+/// [`MIN_PTM_CPU_QUBITS`], in entry updates of the Pauli transfer engine.
+pub(crate) const DENSE_MIXTURE_ENTRY_COST: usize = DEFAULT.dense_mixture_entry_cost;
+
+/// Density matrix entry updates per gate and observable that a merged noisy cone must cost
+/// before a split into narrower cones is planned, which bounds planning to a few percent.
+/// Bracketed by `expectation/causal_cone_prepass` (`noisy_dm_split_zz4` against `noisy_dm_merged_zz3` and `noisy_dm_merged_xyz6`).
+pub(crate) const MIXTURE_SPLIT_PLANNING_ENTRIES: usize = DEFAULT.mixture_split_planning_entries;
+
+/// Widest noisy cone cluster evaluated concurrently with its siblings.
+#[cfg(feature = "parallel")]
+pub(crate) const MAX_PARALLEL_MIXTURE_CLUSTER_QUBITS: usize =
+    DEFAULT.max_parallel_mixture_cluster_qubits;
 
 /// Ratio of statevector amplitudes to Clifford register units used to decide register vs
 /// dense sampling.

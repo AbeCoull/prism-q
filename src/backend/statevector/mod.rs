@@ -51,6 +51,7 @@
 //! (`negate_slice`, `swap_slices`, `norm_sqr_sum`, `zero_slice`).
 
 pub(crate) mod kernels;
+pub(crate) mod pinned;
 pub(crate) mod schedule;
 #[cfg(any(test, feature = "bench-internal"))]
 pub(crate) mod sweeps;
@@ -134,6 +135,7 @@ pub struct StatevectorBackend {
     pub(crate) pending_norm: f64,
     pub(crate) batch_tables: kernels::BatchTableScratch,
     pub(crate) limits: ResolvedLimits,
+    pub(crate) pinned: pinned::PinnedBasis,
     schedule: schedule::Schedule,
     #[cfg(feature = "gpu")]
     gpu_context: Option<Arc<GpuContext>>,
@@ -172,6 +174,7 @@ impl StatevectorBackend {
             pending_norm: 1.0,
             batch_tables: kernels::BatchTableScratch::default(),
             limits: *limits,
+            pinned: pinned::PinnedBasis::default(),
             schedule: schedule::Schedule::default(),
             #[cfg(feature = "gpu")]
             gpu_context: None,

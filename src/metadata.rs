@@ -403,6 +403,7 @@ pub enum LimitKnob {
     MpsWorkspaceQubits,
     TnPeakQubits,
     QecReferenceQubits,
+    AmplitudeBranches,
 }
 
 impl LimitKnob {
@@ -419,6 +420,7 @@ impl LimitKnob {
             LimitKnob::MpsWorkspaceQubits => "max_mps_workspace_qubits",
             LimitKnob::TnPeakQubits => "max_tn_peak_qubits",
             LimitKnob::QecReferenceQubits => "max_qec_reference_qubits",
+            LimitKnob::AmplitudeBranches => "max_amplitude_branches",
         }
     }
 
@@ -436,6 +438,7 @@ impl LimitKnob {
             LimitKnob::MpsWorkspaceQubits => "PRISM_MAX_MPS_WORKSPACE_QUBITS",
             LimitKnob::TnPeakQubits => "PRISM_MAX_TN_PEAK_QUBITS",
             LimitKnob::QecReferenceQubits => "PRISM_MAX_QEC_REFERENCE_QUBITS",
+            LimitKnob::AmplitudeBranches => "PRISM_MAX_AMPLITUDE_BRANCHES",
         }
     }
 }

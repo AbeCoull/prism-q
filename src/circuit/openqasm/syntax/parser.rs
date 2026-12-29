@@ -213,6 +213,7 @@ fn version<'a>(stream: &mut Stream<'_, 'a>) -> Result<StmtKind<'a>> {
     }
     stream.advance();
     stream.expect(Kind::Semicolon)?;
+    stream.set_legacy(token.text.split('.').next() == Some("2"));
     Ok(StmtKind::Version(token.text))
 }
 
@@ -1033,7 +1034,7 @@ fn call_or_assignment<'a>(stream: &mut Stream<'_, 'a>) -> Result<StmtKind<'a>> {
     let modifiers = modifier_chain(stream)?;
     let name = stream.expect_ident()?;
     let params = if stream.eat(Kind::LParen) {
-        call_arguments(stream)?
+        stream.angles(call_arguments)?
     } else {
         SmallVec::new()
     };
@@ -1253,7 +1254,7 @@ fn argument<'a>(stream: &mut Stream<'_, 'a>) -> Result<Argument<'a>> {
         || (stream.kind() == Kind::Ident && stream.peek_at(1).kind == Kind::LBracket)
     {
         let mark = stream.mark();
-        if let Ok(operand) = operand(stream)
+        if let Ok(operand) = stream.integers(operand)
             && matches!(stream.kind(), Kind::Comma | Kind::RParen)
         {
             return Ok(Argument::Operand(operand));

@@ -77,6 +77,8 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
         r: f64,
     ) -> Option<Result<()>> {
         let gpu = self.gpu_state.as_mut()?;
+        self.pinned
+            .unpin(if qubit < 64 { 1u64 << qubit } else { 0 });
         let ctx = gpu.context().clone();
         Some(crate::gpu::kernels::dense::noise_damping(
             &ctx,
@@ -124,6 +126,8 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
         r: f64,
     ) -> Option<Result<()>> {
         let gpu = self.gpu_state.as_mut()?;
+        self.pinned
+            .unpin(if qubit < 64 { 1u64 << qubit } else { 0 });
         let ctx = gpu.context().clone();
         Some(crate::gpu::kernels::dense::noise_thermal(
             &ctx, gpu, qubit, branches, r,
@@ -146,6 +150,9 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
         }
         let r_unit: f64 = rand::RngExt::random(rng);
         let ctx = gpu.context().clone();
+        self.pinned
+            .unpin(if qubit < 64 { 1u64 << qubit } else { 0 });
+        let gpu = self.gpu_state.as_mut()?;
         Some(dense::noise_kraus(&ctx, gpu, qubit, kraus, r_unit))
     }
 
@@ -235,6 +242,7 @@ impl Backend for StatevectorBackend {
 
         self.num_qubits = num_qubits;
         self.pending_norm = 1.0;
+        self.pinned = pinned::PinnedBasis::all_zero(num_qubits);
         crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
         #[cfg(feature = "gpu")]
         {
@@ -591,6 +599,8 @@ impl Backend for StatevectorBackend {
         if is_diagonal {
             self.apply_diagonal_gate(qubit, matrix[0][0], matrix[1][1]);
         } else {
+            self.pinned
+                .unpin(if qubit < 64 { 1u64 << qubit } else { 0 });
             self.apply_single_gate(qubit, *matrix);
         }
         Ok(())

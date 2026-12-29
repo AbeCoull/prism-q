@@ -1,6 +1,6 @@
 [package]
 name = "prism-q"
-version = "0.40.0"
+version = "0.41.0"
 edition.workspace = true
 rust-version.workspace = true
 authors.workspace = true
@@ -201,6 +201,10 @@ required-features = ["gpu"]
 
 [[test]]
 name = "golden_gpu_spectral_dm"
+required-features = ["gpu"]
+
+[[test]]
+name = "golden_gpu_supersite"
 required-features = ["gpu"]
 
 [[test]]

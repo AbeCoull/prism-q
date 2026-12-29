@@ -104,6 +104,7 @@ fn make_clifford_circuit() -> Circuit {
     c
 }
 
+mod named_clifford;
 mod noise_validation;
 mod routing;
 mod shots_export;

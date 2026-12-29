@@ -66,6 +66,8 @@ feature set is not worth the disk.
 | `statevector/depth_sweep_12q` | 12-qubit random circuits, depth 5 to 100 |
 | `statevector/entanglement_16q_d10` | Sparse vs dense entanglement, 16 qubits |
 | `statevector/dense_unitary/k{3,4}/{20,24}` | Two layers of seeded Haar-random 3- and 4-qubit `Gate::Unitary` blocks tiling the register: the dense gather-scatter kernel |
+| `maxcut/{compile,correlations,gradient}/cubic_2000_p{3,4}` | Causal cone engine on a random cubic graph with 2000 vertices: grouping and planning, every edge correlation at one set of angles, and the mean cut with its gradient |
+| `maxcut/{spectral_starts,anneal_100_sweeps,forest_100_updates,upper_bound_d60}/cubic_2000` | The stages of the MaxCut search on the same graph, one candidate each, and the certified bound at degree 60 |
 | `product/expectation/{pauli,marginals}/{64,128,256,512}` | Product-state Pauli evaluation after 10 layers of seeded rotations: `Z` on every qubit and `XX` on every bond, and the per-qubit `Z` marginal route |
 | `product/noisy_trajectory/{64,128,256,512}` | The same circuit measured, 100 shots of 1% depolarizing trajectories on the product backend |
 | `noisy_sampling/trajectory_{amplitude,phase}_damping/hea_12q_g1e-3_1000` | 1000 shots of a measured three-layer hardware-efficient ansatz at 12 qubits, amplitude or phase damping at `gamma = 1e-3` on every gate target: one statevector trajectory per shot, with a probability read and a no-jump pass per event. `trajectory_pauli/hea_12q_p1e-3_1000` runs the same circuit under depolarizing noise, whose shots share one simulation per error pattern |
@@ -76,7 +78,7 @@ feature set is not worth the disk.
 | `tn/scalar_hea_l2` | Tensor-network scalar contraction, hardware-efficient ansatz, 2 layers, 20 to 50 qubits (`bench-internal`) |
 | `tn/scalar_depth_20q` | Same contraction at 20 qubits, 4 to 7 layers, where intermediates grow large enough to reach the parallel contraction arms (`bench-internal`) |
 | `tn/scalar_hea_l6` | Same contraction at 6 layers, 20 to 50 qubits, the only rows where qubit count drives how many contractions reach the faer arm (`bench-internal`) |
-| `tn/scalar_hea_l7` | Same contraction at 7 layers, 30 to 50 qubits; the rows that measure contraction tree quality. The plain greedy tree peaks at 16.8M elements at 30 and 50 qubits, and the restarts and fused plan bring it to 1.05M, 1.05M and 2.1M (`bench-internal`) |
+| `tn/scalar_hea_l7` | Same contraction at 7 layers, 30 to 50 qubits; the rows that measure contraction tree quality. The plain greedy tree peaks at 4.2M elements, and the refined plan brings it to 524k or less (`bench-internal`) |
 | `tn/rdm_chain` | Single-qubit reduced density matrix on CZ chains at 40 and 60 qubits, query-shaped rows past the dense ceiling; depth 4 weighs per-contraction overhead, depth 8 the arithmetic |
 | `tn/midmeasure_chain` | CZ chain with one measurement and one reset at half depth, 16 and 20 qubits, where measurement path cost lands mid-run |
 | `tn/noisy_chain` | Depolarizing trajectories on the measured CZ chain at 16 qubits, 100 shots; moves with the measurement path as much as the noise machinery |
@@ -512,7 +514,7 @@ the mean. A round whose two invocations of one variant disagree by more than the
 threshold on the median row is dropped as disturbed and replaced, up to half as many
 rounds again. That test never compares A with B, so it cannot bias the change.
 
-A row reports the median over the undisturbed rounds, 16 at most, with a 95% interval
+A row reports the median over the undisturbed rounds, 8 at most, with a 95% interval
 from the order statistics. From the sixth undisturbed round on, verdicts are computed
 after every round, and the run stops once each filter interval lies wholly on one side
 of the threshold, each control median sits inside half the threshold, and no control
@@ -526,11 +528,11 @@ the threshold reads wide, and forces a RERUN only when some filter row's |change
 under three times the control's half-width: a 45% effect with a one-point interval
 stands on its own.
 
-Two same-code runs of six `circuits` rows took 17 minutes each and held every interval
-within -3.6% to +2.9%, the widest on the 180 us row. A 94 us busy wait injected into
-`statevector/random_d10/16` (7.9% of its 1.19 ms) read +9.4%, interval +5.7% to +11.0%,
-and failed the gate, while the five rows it did not reach and a control row read flat.
-The same filter through `bench_ab.sh` costs two builds of about 7 minutes each before
+Two same-code runs of six `circuits` rows took 17 minutes each at 16 rounds and held
+every interval within -3.6% to +2.9%, the widest on the 180 us row. A 94 us busy wait
+injected into `statevector/random_d10/16` (7.9% of its 1.19 ms) read +9.4%, interval
++5.7% to +11.0%, and failed the gate, while the five rows it did not reach and a control
+row read flat. The same filter through `bench_ab.sh` costs two builds of about 7 minutes each before
 its passes.
 
 Use `bench_ab.sh` for anything a switch cannot express: a change spread across many

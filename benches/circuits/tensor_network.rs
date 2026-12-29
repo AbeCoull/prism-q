@@ -150,10 +150,8 @@ fn bench_tn_scalar_tree_quality(_c: &mut Criterion) {}
 
 /// The rows where contraction tree quality is the variable.
 ///
-/// At seven layers the plain greedy tree is non-monotonic in width, peaking at
-/// 16.8M elements at 30 and 50 qubits against 1.05M at 40. The noisy restarts
-/// and the fused-circuit plan bring the tree these rows contract to 1.05M
-/// elements at 30 and 40 qubits and 2.1M at 50. A planner change moves these
+/// At seven layers the plain greedy tree peaks at 4.2M elements at every width, and
+/// the refined plan brings the tree these rows contract to 524k or less. A planner change moves these
 /// rows through the tree it picks, not through kernel arithmetic, which the
 /// depth and width sweeps above already cover.
 #[cfg(feature = "bench-internal")]
@@ -167,6 +165,35 @@ fn bench_tn_scalar_tree_quality(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
             b.iter(|| {
                 black_box(scalar_expectation(circ, &observable).unwrap());
+            });
+        });
+    }
+    group.finish();
+}
+
+/// Deep 16-qubit circuits contracted to full probabilities, where greedy
+/// ordering by result size peaks at `2^18` while ordering by net size change
+/// stays at `2^16`.
+fn bench_tn_deep_probs(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/deep_probs");
+    configure_group(&mut group);
+
+    let cases = [
+        ("brick_16q_d8", circuits::brickwork_circuit(16, 8, SEED)),
+        (
+            "hea_16q_l8",
+            circuits::hardware_efficient_ansatz(16, 8, SEED),
+        ),
+    ];
+    for (label, circuit) in &cases {
+        let mut tn = TensorNetworkBackend::new(SEED);
+        tn.init(circuit.num_qubits, 0).unwrap();
+        for inst in &circuit.instructions {
+            tn.apply(inst).unwrap();
+        }
+        group.bench_with_input(BenchmarkId::from_parameter(label), &tn, |b, backend| {
+            b.iter(|| {
+                black_box(backend.probabilities().unwrap());
             });
         });
     }
@@ -194,13 +221,22 @@ fn bench_tn_sliced_contraction(_c: &mut Criterion) {}
 /// whole contraction's planned multiply-adds, while another set of 16 slices
 /// costs 2.7x. A change to the slice chooser moves this row through the legs
 /// it lands on.
+/// `40_cap16` caps 40 qubits at `2^16` elements (half the planned peak) and
+/// `30_l9_cap16` caps a 30 qubit, 9 layer circuit at `2^16` elements (a 32x
+/// reduction from its planned peak), exercising active slicing and interleaved
+/// subtree reconfiguration.
 #[cfg(feature = "bench-internal")]
 fn bench_tn_sliced_contraction(c: &mut Criterion) {
     let mut group = c.benchmark_group("tn/sliced_hea_l7");
     configure_group(&mut group);
 
-    for (label, n, cap) in [("50", 50, 1 << 20), ("40_cap18", 40, 1 << 18)] {
-        let circuit = circuits::hardware_efficient_ansatz(n, 7, SEED);
+    for (label, n, layers, cap) in [
+        ("50", 50, 7, 1 << 20),
+        ("40_cap18", 40, 7, 1 << 18),
+        ("40_cap16", 40, 7, 1 << 16),
+        ("30_l9_cap16", 30, 9, 1 << 16),
+    ] {
+        let circuit = circuits::hardware_efficient_ansatz(n, layers, SEED);
         let observable = [PauliTerm::z(0), PauliTerm::z(n / 2)];
         group.bench_with_input(BenchmarkId::from_parameter(label), &circuit, |b, circ| {
             b.iter(|| {
@@ -323,6 +359,30 @@ fn bench_tn_rdm_chain(c: &mut Criterion) {
                 });
             });
         }
+    }
+    group.finish();
+}
+
+/// Reduced density matrix on deep 14-qubit brickwork circuits, where fusing
+/// single-qubit rotations into adjacent diagonal two-qubit gates keeps the
+/// contraction under the HyperCut threshold.
+fn bench_tn_rdm_high_depth(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/rdm_high_depth");
+    configure_group(&mut group);
+
+    for &depth in &[28usize, 40] {
+        let circuit = circuits::brickwork_circuit(14, depth, SEED);
+        let mut tn = TensorNetworkBackend::new(SEED);
+        tn.init(14, 0).unwrap();
+        for inst in &circuit.instructions {
+            tn.apply(inst).unwrap();
+        }
+        let label = format!("brick_14q_d{depth}");
+        group.bench_with_input(BenchmarkId::from_parameter(&label), &tn, |b, backend| {
+            b.iter(|| {
+                black_box(backend.reduced_density_matrix_1q(7).unwrap());
+            });
+        });
     }
     group.finish();
 }
@@ -689,10 +749,12 @@ pub(super) fn register(c: &mut Criterion) {
     bench_tn_scalar_depth(c);
     bench_tn_scalar_wide_deep(c);
     bench_tn_scalar_tree_quality(c);
+    bench_tn_deep_probs(c);
     bench_tn_sliced_contraction(c);
     bench_tn_bounded_contraction(c);
     bench_tn_grid_expectation(c);
     bench_tn_rdm_chain(c);
+    bench_tn_rdm_high_depth(c);
     bench_tn_midmeasure_chain(c);
     bench_tn_noisy_chain(c);
     bench_tn_sample_chain(c);

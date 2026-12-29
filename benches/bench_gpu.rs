@@ -1697,6 +1697,78 @@ fn spectral_real_hea_circuit(n: usize, depth: usize) -> Circuit {
     c
 }
 
+/// Brickwork patches of `b` qubits joined by single CX gates that cycle over adjacent cuts.
+fn supersite_circuit(patches: usize, b: usize, cross: usize) -> Circuit {
+    use rand::{RngExt, SeedableRng};
+    use rand_chacha::ChaCha8Rng;
+
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let mut c = Circuit::new(patches * b, 0);
+    let mut layer = 0;
+    let mut brickwork = |c: &mut Circuit, rng: &mut ChaCha8Rng, layers: usize| {
+        for _ in 0..layers {
+            for off in (0..patches).map(|p| p * b) {
+                for q in off..off + b {
+                    c.add_gate(Gate::Rx(rng.random_range(-1.5..1.5)), &[q]);
+                    c.add_gate(Gate::Rz(rng.random_range(-1.5..1.5)), &[q]);
+                }
+                for q in (off + layer % 2..off + b - 1).step_by(2) {
+                    c.add_gate(Gate::Cx, &[q, q + 1]);
+                    c.add_gate(Gate::Rzz(rng.random_range(-0.9..0.9)), &[q, q + 1]);
+                }
+            }
+            layer += 1;
+        }
+    };
+    brickwork(&mut c, &mut rng, 5);
+    for cut in (0..patches - 1).cycle().take(cross) {
+        let qa = cut * b + rng.random_range(0..b);
+        let qb = (cut + 1) * b + rng.random_range(0..b);
+        c.add_gate(Gate::Cx, &[qa, qb]);
+        brickwork(&mut c, &mut rng, 1);
+    }
+    brickwork(&mut c, &mut rng, 5);
+    c
+}
+
+fn bench_gpu_supersite(c: &mut Criterion) {
+    use prism_q::engines::supersite::{SuperSiteOptions, SuperSiteState};
+
+    let Some(ctx) = shared_ctx() else { return };
+    let mut group = c.benchmark_group("gpu_supersite");
+    group.sampling_mode(SamplingMode::Flat);
+    group.sample_size(10);
+    group.measurement_time(Duration::from_secs(4));
+
+    let circuit = supersite_circuit(4, 16, 12);
+    group.bench_function("host/64q_4x16_12cx", |b| {
+        b.iter(|| {
+            let mut st = SuperSiteState::new(&[16; 4], SuperSiteOptions::default()).unwrap();
+            st.apply_circuit(black_box(&circuit)).unwrap();
+            black_box(st.truncation_discarded())
+        });
+    });
+    for patches in [4, 5] {
+        let circuit = supersite_circuit(patches, 16, 4 * (patches - 1));
+        let id = format!(
+            "device/{}q_{patches}x16_{}cx",
+            16 * patches,
+            4 * (patches - 1)
+        );
+        group.bench_function(id, |b| {
+            b.iter(|| {
+                let sizes = vec![16; patches];
+                let options = SuperSiteOptions::default();
+                let mut st = SuperSiteState::new_with_gpu(&sizes, options, ctx.clone()).unwrap();
+                st.apply_circuit(black_box(&circuit)).unwrap();
+                ctx.synchronize().unwrap();
+                black_box(st.truncation_discarded())
+            });
+        });
+    }
+    group.finish();
+}
+
 fn bench_gpu_spectral_dm(c: &mut Criterion) {
     use prism_q::engines::spectral_dm::{
         SpectralDmOptions, SpectralDmState, run_spectral_dm_gradient_with_gpu,
@@ -2727,6 +2799,7 @@ criterion_group! {
         bench_stab_bts_groups,
         bench_gpu_dm_groups,
         bench_gpu_spectral_dm,
+        bench_gpu_supersite,
         bench_gpu_cyclotomic,
         bench_gpu_pauli_path,
         bench_gpu_adjoint,

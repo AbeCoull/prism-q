@@ -53,6 +53,7 @@ impl StatevectorBackend {
             LimitKnob::StatevectorQubits,
         )?;
         self.pending_norm = 1.0;
+        self.pinned.clear();
         crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
         #[cfg(feature = "gpu")]
         {
@@ -99,6 +100,7 @@ impl StatevectorBackend {
     /// measurement norm first.
     pub(crate) fn state_vector_mut(&mut self) -> &mut [Complex64] {
         self.fold_pending_norm();
+        self.pinned.clear();
         &mut self.state
     }
 
@@ -122,6 +124,7 @@ impl StatevectorBackend {
     ) {
         self.num_qubits = num_qubits;
         self.pending_norm = pending_norm;
+        self.pinned.clear();
         self.state.resize(src.len(), Complex64::new(0.0, 0.0));
         self.state.copy_from_slice(src);
     }
@@ -248,6 +251,7 @@ impl StatevectorBackend {
     pub(crate) fn copy_state_from(&mut self, source: &Self) {
         self.num_qubits = source.num_qubits;
         self.pending_norm = source.pending_norm;
+        self.pinned = source.pinned;
         self.classical_bits.clone_from(&source.classical_bits);
         #[cfg(feature = "parallel")]
         if self.num_qubits >= crate::backend::kernel_parallel_qubits() {
@@ -274,6 +278,7 @@ impl StatevectorBackend {
             .expect("copy_gpu_state_from called without source gpu_state");
         self.num_qubits = source.num_qubits;
         self.pending_norm = source.pending_norm;
+        self.pinned = source.pinned;
         self.classical_bits.clone_from(&source.classical_bits);
         self.measure_defer = None;
         match self.gpu_state.as_mut() {
@@ -473,6 +478,7 @@ impl StatevectorBackend {
 
     #[cfg(feature = "gpu")]
     pub(crate) fn gpu_state_mut(&mut self) -> Option<&mut GpuState> {
+        self.pinned.clear();
         self.gpu_state.as_mut()
     }
 
@@ -586,6 +592,7 @@ impl StatevectorBackend {
         )?;
         gpu.set_pending_norm(self.pending_norm);
         self.state.clear();
+        self.pinned.clear();
         self.gpu_state = Some(gpu);
         Ok(())
     }
@@ -632,6 +639,7 @@ impl StatevectorBackend {
         }
         self.num_qubits = dim.trailing_zeros() as usize;
         self.pending_norm = 1.0;
+        self.pinned.clear();
         crate::backend::init_classical_bits(&mut self.classical_bits, num_classical_bits);
 
         #[cfg(feature = "gpu")]
@@ -664,6 +672,10 @@ impl StatevectorBackend {
     /// through this to avoid deep-cloning boxed gate payloads per application.
     #[inline(always)]
     pub(crate) fn dispatch_gate(&mut self, gate: &Gate, targets: &[usize]) {
+        if matches!(gate, Gate::Cx) && self.pinned.is_pinned_zero(targets[0]) {
+            return;
+        }
+        self.pinned.unpin(pinned::gate_moved_mask(gate, targets));
         match gate {
             Gate::Rzz(theta) => self.apply_rzz(targets[0], targets[1], *theta),
             Gate::Cx => self.apply_cx(targets[0], targets[1]),
@@ -836,6 +848,7 @@ impl StatevectorBackend {
                     simd::zero_slice(if outcome { lo } else { hi });
                 },
             );
+            self.pinned.pin(qubit, outcome);
         }
         Ok(prob)
     }
@@ -920,6 +933,7 @@ impl StatevectorBackend {
     ) {
         debug_assert_eq!(self.state.len(), src.len());
         self.pending_norm = 1.0;
+        self.pinned.clear();
         kernels::apply_1q_out_of_place(src, &mut self.state, self.num_qubits, target, mat);
     }
 
@@ -1081,6 +1095,7 @@ impl StatevectorBackend {
 
         let inv = Complex64::new(1.0 / pk.sqrt(), 0.0);
         let scaled: Vec<Complex64> = kraus[idx].iter().map(|&v| v * inv).collect();
+        self.pinned.clear();
         self.apply_raw_matrix(targets, &scaled);
         Ok(idx)
     }

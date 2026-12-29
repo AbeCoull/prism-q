@@ -197,6 +197,45 @@ impl<'c, SeedState> Simulate<'c, SeedState> {
             raw_limits: self.limits.as_ref(),
         }
     }
+
+    /// The circuit `Auto` routes in place of this request's, when that one is Clifford
+    /// but not written in named gates (see [`named_clifford_form`]). For queries no
+    /// global phase can change. Noise is placed by instruction and save points export
+    /// amplitudes, so a request carrying either keeps its own circuit.
+    pub(super) fn named_clifford(&self) -> Option<Circuit> {
+        if !self.kind.is_auto()
+            || self.noise_model.is_some()
+            || self.shadow_noise_builder.is_some()
+            || self.initial_state.is_some()
+            || self.circuit.save_count() > 0
+        {
+            return None;
+        }
+        named_clifford_form(self.circuit, &ResolvedLimits::resolve(self.limits.as_ref()))
+    }
+
+    /// [`Self::named_clifford`] for the weighted observable, whose dense route reports a
+    /// variance the Clifford one does not: only where no dense run fits.
+    pub(super) fn named_clifford_past_dense(&self) -> Option<Circuit> {
+        let limits = ResolvedLimits::resolve(self.limits.as_ref());
+        (self.circuit.num_qubits > limits.statevector_qubits.value)
+            .then(|| self.named_clifford())
+            .flatten()
+    }
+
+    /// This request's kind, limits and exactness over `circuit`.
+    pub(super) fn over<'d>(&self, circuit: &'d Circuit) -> Simulate<'d, Unseeded> {
+        Simulate {
+            circuit,
+            kind: self.kind.clone(),
+            seed: Unseeded,
+            noise_model: None,
+            shadow_noise_builder: None,
+            initial_state: None,
+            require_exact: self.require_exact,
+            limits: self.limits,
+        }
+    }
 }
 
 impl<'c> Simulate<'c, Unseeded> {
@@ -225,6 +264,28 @@ impl<'c> Simulate<'c, Seeded> {
     #[inline]
     pub(super) fn seed_value(&self) -> u64 {
         self.seed.seed
+    }
+
+    /// Return the local S-gauge qubit mask when `Auto` or `AutoGpu` can promote this
+    /// noiseless circuit to `RealStatevector` by conjugating masked qubits with `S`.
+    pub(super) fn s_gauge_real_mask(&self) -> Option<u64> {
+        if !self.kind.is_auto()
+            || self.noise_model.is_some()
+            || self.shadow_noise_builder.is_some()
+            || self.initial_state.is_some()
+            || self.circuit.save_count() > 0
+        {
+            return None;
+        }
+        let min_qubits = match &self.kind {
+            #[cfg(feature = "gpu")]
+            BackendKind::AutoGpu { .. } => crate::gpu::real_min_qubits(),
+            _ => super::specialized::MIN_BELOW_CAP_CPU_REAL_QUBITS,
+        };
+        if self.circuit.num_qubits < min_qubits {
+            return None;
+        }
+        crate::backend::real_statevector::detect_s_gauge_real(self.circuit)
     }
 }
 

@@ -8,6 +8,7 @@ use criterion::{criterion_group, criterion_main};
 #[path = "../common/mod.rs"]
 mod common;
 
+mod amplitude;
 mod analyzer;
 mod clifford_t;
 mod density_matrix;
@@ -15,6 +16,7 @@ mod dispatch_qasm;
 mod dynamic;
 mod factored;
 mod fermionic_gaussian;
+mod maxcut;
 mod mps_mpo;
 mod sampling_noise;
 mod session_primitives;
@@ -49,6 +51,8 @@ criterion_group! {
         variational::register,
         factored::register,
         fermionic_gaussian::register,
+        amplitude::register,
+        maxcut::register,
         clifford_t::register,
         sampling_noise::register,
         density_matrix::register,

@@ -75,6 +75,35 @@ fn nested_loops_exhaust_the_expansion_budget_even_when_empty() {
     assert_expands_past(parse_within(pow, 1 << 12));
 }
 
+// The repeated qubit in the last pair is an error of its own, so the message
+// shows whether the budget stopped the broadcast before reaching it.
+#[test]
+fn a_broadcast_repetition_stops_at_the_expansion_budget() {
+    let source = |repeats: usize| {
+        format!(
+            "OPENQASM 3.0;\nqubit[8] q;\n\
+             pow({repeats}) @ swap q[{{0, 1, 2, 3}}], q[{{4, 5, 6, 3}}];"
+        )
+    };
+    assert_expands_past(parse_within(&source(1000), 1 << 10));
+    let err = parse_within(&source(100), 1 << 10).unwrap_err().to_string();
+    assert!(err.contains("more than once"), "{err}");
+
+    let exact = "OPENQASM 3.0;\nqubit[8] q;\npow(100) @ swap q[0:3], q[4:7];";
+    // 400 swaps and one unit for each statement before them.
+    assert_eq!(parse_within(exact, 402).unwrap().gate_count(), 400);
+    assert_expands_past(parse_within(exact, 401));
+}
+
+// The outer root folds the repetition back into one matrix, so nothing but the
+// repetition itself passes the budget.
+#[test]
+fn a_nested_repetition_is_held_to_the_budget_left() {
+    let source = "OPENQASM 3.0;\nqubit[2] q;\npow(0.5) @ pow(5000) @ swap q[0], q[1];";
+    assert_expands_past(parse_within(source, 1 << 10));
+    assert!(parse_within(source, 1 << 13).is_ok());
+}
+
 // Each `x` costs one unit and each call or loop pass one more for itself, and
 // nothing is charged again by the level that collects it: four passes of
 // 2 * (2 + 1) + 1 + 1 units, plus five top-level statements, make 37.

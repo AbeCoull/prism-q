@@ -43,6 +43,14 @@ engines take any rotation angle. Stabilizer rank needs every lowered Z rotation 
 pi/4 grid; `Rz(pi/4)`, `P(pi/4)` and their odd multiples count as one T each, so
 `is_clifford_plus_t` and the automatic route treat them like `T`.
 
+A circuit that lowers with no `T` at all is Clifford. From 16 qubits, or past the
+statevector cap, `Auto` runs it as the same circuit in named gates: `U(pi/2,0,pi)` or
+`rz(pi/2)` reaches the stabilizer engines as `h` or `s` does. Requests that can show a
+global phase or that index instructions keep the circuit as written: `state_vector`,
+`overlap`, gradients, save points and noise models. So does `observable_expectation` within
+the cap, where the dense run also reports a variance.
+`is_clifford_only` and an explicit `Stabilizer` backend still accept named gates only.
+
 ## Stabilizer rank (`src/engines/stabilizer_rank.rs`)
 
 Exact probability output is capped because it returns a dense vector of 2^n entries.

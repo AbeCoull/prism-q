@@ -241,8 +241,9 @@ With `TesseractOptions::exact()` (`det_beam = None`, `pqlimit = None`,
 `no_revisit_dets = false`), the search is exact maximum-likelihood decoding.
 
 Under default options (`det_beam = Some(10)`, `pqlimit = Some(50_000)`,
-`no_revisit_dets = true`, `num_det_orders = 1`), shots that exhaust `pqlimit` or empty
-the beam are reported as low confidence or routed to an optional
+`no_revisit_dets = true`, `num_det_orders = 1`), a search that exhausts `pqlimit` returns
+the lightest solution already queued. Shots that exhaust `pqlimit` or empty the beam with
+no solution are reported as low confidence or routed to an optional
 `TesseractFallback::BpOsd` or `TesseractFallback::BpLsd` decoder (Hillmann et al.,
 <https://arxiv.org/abs/2406.18655>) whose scratch allocates lazily only when fallback
 triggers. Under the `parallel` feature, batches of at least 64 shots decode in parallel

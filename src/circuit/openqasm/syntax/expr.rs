@@ -726,7 +726,7 @@ fn parse_unary<'a>(stream: &mut Stream<'_, 'a>) -> Result<Node<'a>> {
 /// is `-4` and `2 ** -1` is a power of a negation.
 fn parse_power<'a>(stream: &mut Stream<'_, 'a>) -> Result<Node<'a>> {
     let base = parse_primary(stream)?;
-    if stream.eat(Kind::Pow) {
+    if stream.eat_power() {
         let exponent = stream.nested(parse_unary)?;
         return binary(stream, BinaryOp::Pow, base, exponent);
     }
@@ -746,10 +746,7 @@ fn parse_primary<'a>(stream: &mut Stream<'_, 'a>) -> Result<Node<'a>> {
             }
             Ok(inner)
         }
-        Kind::Int | Kind::Float => {
-            let token = stream.advance();
-            Ok((Expr::Number(number(token.text, token.line as usize)?), 1))
-        }
+        Kind::Int | Kind::Float => Ok((Expr::Number(stream.literal(number)?), 1)),
         Kind::Duration => {
             let token = stream.advance();
             Ok((
@@ -830,7 +827,7 @@ fn cast<'a>(stream: &mut Stream<'_, 'a>, ty: CastType) -> Result<Node<'a>> {
         stream.expect(Kind::RBracket)?;
         width
     } else if stream.eat(Kind::LBracket) {
-        let (width, width_depth) = parse_node(stream)?;
+        let (width, width_depth) = stream.integers(parse_node)?;
         stream.expect(Kind::RBracket)?;
         depth = width_depth;
         Some(width)
@@ -861,7 +858,7 @@ pub(crate) fn complex_component<'a>(stream: &mut Stream<'_, 'a>) -> Result<Optio
     if !stream.eat(Kind::LBracket) {
         return Ok(None);
     }
-    let width = parse(stream)?;
+    let width = stream.integers(parse)?;
     stream.expect(Kind::RBracket)?;
     Ok(Some(width))
 }
@@ -877,7 +874,7 @@ fn index_nodes<'a>(stream: &mut Stream<'_, 'a>) -> Result<(Vec<Expr<'a>>, usize)
     let mut depth = 0;
     while stream.eat(Kind::LBracket) {
         loop {
-            let (index, index_depth) = index_node(stream)?;
+            let (index, index_depth) = stream.integers(index_node)?;
             indices.push(index);
             depth = depth.max(index_depth);
             if !stream.eat(Kind::Comma) {

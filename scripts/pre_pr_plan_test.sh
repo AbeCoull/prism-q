@@ -63,6 +63,8 @@ check gpu-noise-cache src/engines/noise/gpu_cache.rs \
     "check-gpu-dist=run owed-gpu=owed"
 check gpu-spectral-dm src/engines/spectral_dm/mod.rs \
     "check-gpu-dist=run owed-gpu=owed"
+check gpu-supersite src/engines/supersite/mod.rs \
+    "check-gpu-dist=run owed-gpu=owed"
 check gpu-unified-pauli src/engines/unified_pauli/mod.rs \
     "check-gpu-dist=run owed-gpu=owed"
 check gpu-adjoint-gradient src/engines/adjoint_gradient/mod.rs \
@@ -70,7 +72,7 @@ check gpu-adjoint-gradient src/engines/adjoint_gradient/mod.rs \
 check gpu-real-sv src/backend/real_statevector/mod.rs \
     "check-gpu-dist=run owed-gpu=owed"
 check gpu-golden tests/golden_gpu.rs \
-    "nextest=run check-gpu-dist=run owed-gpu=owed doctest=skip"
+    "tests=run check-gpu-dist=run owed-gpu=owed doctest=skip"
 check fusion-pipeline src/circuit/fusion/mod.rs \
     "check-gpu-dist=run owed-gpu=owed"
 check fusion-phase-pass src/circuit/fusion/phase.rs \
@@ -92,7 +94,7 @@ check pulse src/pulse/x.rs \
 check pulse-test tests/pulse_compile.rs \
     "nextest-pulse=run doctest=skip"
 check docs-page docs/x.md \
-    "fmt=skip clippy=skip nextest=skip check-gpu-dist=skip check-bench-internal=skip sh-syntax=skip owed-gpu=-"
+    "fmt=skip clippy=skip tests=skip check-gpu-dist=skip check-bench-internal=skip sh-syntax=skip owed-gpu=-"
 check script scripts/x.sh \
     "sh-syntax=run clippy=skip check-gpu-dist=skip test:x=-"
 check bench-internal-source src/engines/clifford_register/mod.rs \
@@ -104,7 +106,7 @@ check tools-script tools/bench_suite.rs \
 check bench-distributed benches/bench_distributed.rs \
     "check-bench-internal=run check-gpu-dist=run nextest-dist=skip"
 check manifest Cargo.toml \
-    "fmt=skip clippy=run nextest=run doctest=run check-gpu-dist=run check-bench-internal=run owed-gpu=-"
+    "fmt=skip clippy=run tests=run doctest=run check-gpu-dist=run check-bench-internal=run owed-gpu=-"
 check gate-script scripts/pre_pr.sh \
     "test:pre_pr_plan=run sh-syntax=run clippy=skip"
 check bench-ci-script scripts/bench_ci.sh \

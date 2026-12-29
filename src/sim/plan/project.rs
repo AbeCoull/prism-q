@@ -2,6 +2,8 @@
 
 use super::caps::*;
 use super::inspect::*;
+use crate::sim::batch::evaluates_terms_apart;
+use crate::sim::gradient::{ShiftReuse, ShiftTerms, compile_shift, shift_terms};
 use crate::sim::*;
 
 /// Project any terminal [`RouteDecision`] onto its dry-run [`Plan`].
@@ -747,6 +749,23 @@ pub(in crate::sim) fn project_shift(
     parameters: &crate::circuit::Parameters,
     req: RouteRequest<'_>,
 ) -> Result<Plan> {
+    if matches!(decision, ShiftGradientDecision::Prepared)
+        && compile_shift(
+            req.kind,
+            req.circuit,
+            hamiltonian,
+            parameters,
+            ShiftReuse::Once,
+        )
+        .is_some()
+    {
+        let mut plan = Plan::new(
+            ResolvedBackend::DeterministicPauli,
+            RouteRule::ParameterShift,
+        );
+        plan.evaluations.push(plan.clone());
+        return Ok(plan);
+    }
     let observables: Vec<_> = hamiltonian.iter().map(|(_, terms)| terms.clone()).collect();
     let prepared = if matches!(decision, ShiftGradientDecision::Prepared) {
         prepared_route_with_params(req.kind, req.circuit, Some(parameters), req.raw_limits)
@@ -754,22 +773,27 @@ pub(in crate::sim) fn project_shift(
         None
     };
     let mut cached_tensor: Option<bool> = None;
-    let mut inspect_evaluation = |circuit: &Circuit| -> Result<Plan> {
+    let mut inspect_evaluation = |circuit: &Circuit,
+                                  observables: &[Vec<PauliTerm>]|
+     -> Result<(Plan, bool)> {
         if let Some(prepared) = &prepared {
             match prepared.values {
                 PreparedValues::Held => {
-                    return Ok(backend_plan(
-                        &prepared.plan,
-                        req.kind,
-                        circuit,
-                        req.limits,
-                        RouteRule::PreparedBackend,
+                    return Ok((
+                        backend_plan(
+                            &prepared.plan,
+                            req.kind,
+                            circuit,
+                            req.limits,
+                            RouteRule::PreparedBackend,
+                        ),
+                        false,
                     ));
                 }
                 PreparedValues::TensorFirst => {
                     if cached_tensor != Some(false) {
                         if let Some(result) =
-                            decide_tensor_expectations(circuit, &observables, req.limits)
+                            decide_tensor_expectations(circuit, observables, req.limits)
                         {
                             cached_tensor.get_or_insert(true);
                             let planned = result?;
@@ -778,16 +802,19 @@ pub(in crate::sim) fn project_shift(
                                 RouteRule::TensorExpectation,
                             );
                             plan.would_fail = planned.failure().cloned();
-                            return Ok(plan);
+                            return Ok((plan, true));
                         }
                         cached_tensor.get_or_insert(false);
                     }
-                    return Ok(backend_plan(
-                        &prepared.plan,
-                        req.kind,
-                        circuit,
-                        req.limits,
-                        RouteRule::PreparedBackend,
+                    return Ok((
+                        backend_plan(
+                            &prepared.plan,
+                            req.kind,
+                            circuit,
+                            req.limits,
+                            RouteRule::PreparedBackend,
+                        ),
+                        false,
                     ));
                 }
                 PreparedValues::Simulate => {}
@@ -806,18 +833,30 @@ pub(in crate::sim) fn project_shift(
                 StartState::DensityMatrix(rho) => evaluation.initial_density_matrix(rho),
             };
         }
-        inspect(&evaluation, Query::Expectation(&observables), req.limits)
+        inspect(&evaluation, Query::Expectation(observables), req.limits).map(|plan| (plan, false))
     };
-    let baseline = inspect_evaluation(req.circuit)?;
+    let (baseline, tensor_chosen) = inspect_evaluation(req.circuit, &observables)?;
     let mut plan = baseline.clone();
     plan.rule = RouteRule::ParameterShift;
     plan.evaluations.push(baseline);
-    for link in parameters.links() {
+    let links = parameters.links();
+    let selected = if matches!(decision, ShiftGradientDecision::Prepared) {
+        let per_term = evaluates_terms_apart(req.kind, prepared.as_ref(), tensor_chosen);
+        shift_terms(req.circuit, links, &observables, per_term)
+    } else {
+        links.iter().map(|_| ShiftTerms::All).collect()
+    };
+    for (link, terms) in links.iter().zip(selected) {
+        if terms.is_empty() {
+            continue;
+        }
+        let moved = terms.select(&observables);
+        let moved = moved.as_deref().unwrap_or(&observables);
         for delta in [std::f64::consts::FRAC_PI_2, -std::f64::consts::FRAC_PI_2] {
             let mut shifted = req.circuit.clone();
             *crate::circuit::parameter::angle_mut(&mut shifted.instructions[link.instruction]) +=
                 delta;
-            let evaluation = inspect_evaluation(&shifted)?;
+            let (evaluation, _) = inspect_evaluation(&shifted, moved)?;
             if evaluation.exactness != PlannedExactness::Exact {
                 plan.exactness = evaluation.exactness;
             }

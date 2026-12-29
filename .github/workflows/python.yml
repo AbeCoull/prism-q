@@ -25,6 +25,8 @@ on:
       - ".github/actions/setup-uv/**"
       - ".github/requirements/**"
   workflow_dispatch:
+  # release.yml calls this to build every wheel before it publishes the crate.
+  workflow_call:
 
 permissions:
   contents: read
@@ -38,10 +40,12 @@ env:
 
 jobs:
   # Classifies diffs so changes limited to Rust verify the Linux x86_64 wheel
-  # (pytest, stubtest, and ABI3 compatibility) without building four platform
-  # wheels when bindings and manifests did not change. Pushes to main run only the
-  # Linux x86_64 build to keep the shared rust-cache warm for pull requests. Release
-  # publishing lives in python-release.yml with no restored build cache.
+  # (pytest, stubtest, and ABI3 compatibility) without building every platform
+  # wheel when bindings and manifests did not change. Pushes to main run only the
+  # Linux x86_64 build to keep the shared rust-cache warm for pull requests. Pull
+  # requests never build the macOS wheel, since hosted macOS runners are often
+  # unavailable; a manual dispatch or a release builds all four. Release publishing
+  # lives in python-release.yml with no restored build cache.
   changes:
     name: Classify Python build scope
     runs-on: ubuntu-latest
@@ -61,13 +65,18 @@ jobs:
             echo "platforms=$pr_linux" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]] || ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+          if [[ "$GITHUB_EVENT_NAME" != "pull_request" ]]; then
             echo "platforms=$full" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          pr_full="$(jq -c 'map(select(.os != "macos"))' <<< "$full")"
+          if ! git rev-parse --verify HEAD^1 >/dev/null 2>&1; then
+            echo "platforms=$pr_full" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed="$(git diff --name-only HEAD^1 HEAD)"
           if grep -Eq '^(bindings/python/|Cargo\.(toml|lock)$|rust-toolchain\.toml$|README\.md$|\.github/workflows/python\.yml$|\.github/actions/setup-uv/|\.github/requirements/)' <<< "$changed"; then
-            echo "platforms=$full" >> "$GITHUB_OUTPUT"
+            echo "platforms=$pr_full" >> "$GITHUB_OUTPUT"
           else
             echo "platforms=$pr_linux" >> "$GITHUB_OUTPUT"
           fi

@@ -41,14 +41,17 @@ pub(crate) use measure::{
     reduced_density_matrix_nq,
 };
 pub(crate) use noise::{noise_damping, noise_kraus, noise_thermal};
+pub(crate) use ozaki::{
+    OZAKI_5Q_MIN_QUBITS, OZAKI_5Q_MIN_WORK, OZAKI_6Q_MIN_WORK, launch_apply_ozaki_5q,
+    launch_apply_ozaki_6q,
+};
 #[cfg(test)]
-pub(crate) use ozaki::compose_5q_unitary;
-pub(crate) use ozaki::{OZAKI_5Q_MIN_QUBITS, OZAKI_5Q_MIN_WORK, launch_apply_ozaki_5q};
+pub(crate) use ozaki::{compose_5q_unitary, compose_6q_unitary};
 pub(in crate::gpu::kernels) use sample::{SAMPLE_BLOCK_LOG, SAMPLE_THREADS, plan_walk};
 pub(crate) use sample::{sample_sorted, walk_moves_fewer_bytes};
 pub(crate) use tiles::{
-    MIXED_TILE_GEOMETRY, launch_apply_mixed_tile, launch_apply_multi_fused_nondiag,
-    launch_apply_qft_block,
+    MIXED_TILE_GEOMETRY, launch_apply_mixed_tile, launch_apply_mixed_tile_batched,
+    launch_apply_multi_fused_nondiag, launch_apply_qft_block,
 };
 
 use expect::PAULI_AMPS_PER_THREAD;
@@ -130,7 +133,11 @@ const DIAG_BATCH_META_LEN: usize =
 /// CUDA C source template. [`kernel_source`] fills its `{{NAME}}` placeholders so the
 /// kernel's compile-time constants track the shared constants in
 /// [`crate::gates::batch_tables`].
-const KERNEL_SOURCE_TEMPLATE: &str = include_str!("../dense.cu");
+const KERNEL_SOURCE_TEMPLATE: &str = concat!(
+    include_str!("../dense.cu"),
+    "\n",
+    include_str!("../mixed_tile.cu")
+);
 
 /// Substitute the host constants into [`KERNEL_SOURCE_TEMPLATE`]. A new placeholder in
 /// the template needs a matching `.replace` here.

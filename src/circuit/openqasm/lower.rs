@@ -421,7 +421,8 @@ impl<'a> Parser<'a> {
         line_num: usize,
         out: &mut Vec<Instruction>,
     ) -> Result<()> {
-        let controlled = match gate_name {
+        let library_name = self.dialect.library_name(gate_name);
+        let controlled = match library_name {
             "rx" => Some("crx"),
             "ry" => Some("cry"),
             "rz" => Some("crz"),
@@ -442,7 +443,11 @@ impl<'a> Parser<'a> {
         let mut angles: SmallVec<[f64; 4]> = SmallVec::from_slice(params);
         if controlled == "cu" {
             gate_library::expect_param_count(gate_name, params, 3, line_num)?;
-            angles.push(0.0);
+            // `U` is `u3` times `e^(i theta/2)`.
+            angles.push(match library_name {
+                "U" => self.mix(&[(0.5, params[0])], 0.0),
+                _ => 0.0,
+            });
         } else {
             gate_library::expect_param_count(gate_name, params, 1, line_num)?;
         }
@@ -576,11 +581,10 @@ impl<'a> Parser<'a> {
         out: &mut Vec<Instruction>,
     ) -> Result<()> {
         if let Some(instrs) = self.expand_user_gate(gate_name, params, qubits, line_num)? {
-            out.extend(Self::modify_expansion(
-                instrs, modifiers, gate_name, line_num,
-            )?);
+            out.extend(self.modify_expansion(instrs, modifiers, gate_name, line_num)?);
             return Ok(());
         }
+        let gate_name = self.dialect.library_name(gate_name);
 
         if let Some(instrs) =
             gate_library::resolve_decomposed_gate(gate_name, params, qubits, line_num)?
@@ -600,9 +604,7 @@ impl<'a> Parser<'a> {
                 out.extend(lowered);
                 return Ok(());
             }
-            out.extend(Self::modify_expansion(
-                instrs, modifiers, gate_name, line_num,
-            )?);
+            out.extend(self.modify_expansion(instrs, modifiers, gate_name, line_num)?);
             return Ok(());
         }
         if has_input {
@@ -616,12 +618,7 @@ impl<'a> Parser<'a> {
         if let Some(axes) = pauli_rotation_axes(bare_pauli_rotation(gate_name).unwrap_or(gate_name))
         {
             let instr = Self::resolve_pauli_rotation(gate_name, &axes, params, qubits, line_num)?;
-            out.extend(Self::modify_expansion(
-                vec![instr],
-                modifiers,
-                gate_name,
-                line_num,
-            )?);
+            out.extend(self.modify_expansion(vec![instr], modifiers, gate_name, line_num)?);
             return Ok(());
         }
 
@@ -642,9 +639,7 @@ impl<'a> Parser<'a> {
                 gate,
                 targets: qubits.clone(),
             }];
-            out.extend(Self::modify_expansion(
-                single, modifiers, gate_name, line_num,
-            )?);
+            out.extend(self.modify_expansion(single, modifiers, gate_name, line_num)?);
             return Ok(());
         }
         for modifier in modifiers.iter().rev() {
@@ -745,6 +740,7 @@ impl<'a> Parser<'a> {
     /// A whole-number exponent is repetition whatever the gate's width, which
     /// is why a multi-qubit `pow` needs no matrix power.
     pub(super) fn repeat_expansion(
+        &self,
         instrs: Vec<Instruction>,
         k: f64,
         name: &str,
@@ -790,7 +786,9 @@ impl<'a> Parser<'a> {
             instrs
         };
         let repeats = k.abs() as usize;
-        if base.len().saturating_mul(repeats) > MAX_EXPANSION {
+        // The first copy may already be paid for, by the calls inside a gate body.
+        let added = base.len().saturating_mul(repeats.saturating_sub(1));
+        if added > self.expansion_left.get() {
             return Err(Self::expansion_exhausted(line_num));
         }
         let mut powered = Vec::with_capacity(base.len() * repeats);
@@ -993,6 +991,7 @@ impl<'a> Parser<'a> {
     /// Apply modifiers to the instruction sequence a `gate` or `def` body
     /// expanded to, innermost modifier first.
     pub(super) fn modify_expansion(
+        &self,
         instrs: Vec<Instruction>,
         modifiers: &[Modifier],
         name: &str,
@@ -1002,7 +1001,7 @@ impl<'a> Parser<'a> {
         for modifier in modifiers.iter().rev() {
             instrs = match modifier {
                 Modifier::Inv => Self::invert_expansion(instrs, name, line_num)?,
-                Modifier::Pow(k) => Self::repeat_expansion(instrs, *k, name, line_num)?,
+                Modifier::Pow(k) => self.repeat_expansion(instrs, *k, name, line_num)?,
                 Modifier::Ctrl { .. } => return Err(Self::ctrl_on_expansion_error(name, line_num)),
             };
         }

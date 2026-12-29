@@ -687,6 +687,59 @@ fn long_range_sparse_walk_circuit(n: usize, k: usize) -> Circuit {
     c
 }
 
+/// Schoolbook `k x k` multiplier on `5k + 1` qubits with both inputs in uniform
+/// superposition: one ripple-carry addition per multiplier bit, so the support stays at
+/// `4^k`.
+fn multiplier_circuit(k: usize) -> Circuit {
+    fn ccx(c: &mut Circuit, a: usize, b: usize, t: usize) {
+        c.add_gate(Gate::mcu(Gate::X.matrix_2x2(), 2), &[a, b, t]);
+    }
+    let carry = 5 * k;
+    let addend = |j: usize| 2 * k + j;
+    let mut c = Circuit::new(5 * k + 1, 0);
+    for q in 0..2 * k {
+        c.add_gate(Gate::H, &[q]);
+    }
+    for i in 0..k {
+        let sum = |j: usize| 3 * k + i + j;
+        let below = |j: usize| if j == 0 { carry } else { addend(j - 1) };
+        for j in 0..k {
+            ccx(&mut c, j, k + i, addend(j));
+        }
+        for j in 0..k {
+            c.add_gate(Gate::Cx, &[addend(j), sum(j)]);
+            c.add_gate(Gate::Cx, &[addend(j), below(j)]);
+            ccx(&mut c, below(j), sum(j), addend(j));
+        }
+        c.add_gate(Gate::Cx, &[addend(k - 1), sum(k)]);
+        for j in (0..k).rev() {
+            ccx(&mut c, below(j), sum(j), addend(j));
+            c.add_gate(Gate::Cx, &[addend(j), below(j)]);
+            c.add_gate(Gate::Cx, &[below(j), sum(j)]);
+        }
+        for j in 0..k {
+            ccx(&mut c, j, k + i, addend(j));
+        }
+    }
+    c
+}
+
+/// One QAOA layer on a ring with antipodal chords, whose support fills the register.
+fn qaoa_3reg_circuit(n: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    for q in 0..n {
+        c.add_gate(Gate::H, &[q]);
+    }
+    let ring = (0..n).map(|q| (q, (q + 1) % n));
+    for (a, b) in ring.chain((0..n / 2).map(|q| (q, q + n / 2))) {
+        c.add_gate(Gate::Rzz(0.3 + 0.002 * a as f64), &[a, b]);
+    }
+    for q in 0..n {
+        c.add_gate(Gate::Rx(0.7 + 0.003 * q as f64), &[q]);
+    }
+    c
+}
+
 /// Shots past the statevector cap, where `Auto` picks between the sparse map
 /// and the MPS by the circuit's support.
 fn bench_auto_sparse_support(c: &mut Criterion) {
@@ -699,6 +752,8 @@ fn bench_auto_sparse_support(c: &mut Criterion) {
         ("wide_k6/64", wide_support_circuit(64, 6)),
         ("wide_k12/64", wide_support_circuit(64, 12)),
         ("sparse_walk_30_k10", long_range_sparse_walk_circuit(30, 10)),
+        ("multiplier_8x8", multiplier_circuit(8)),
+        ("qaoa_3reg_40", qaoa_3reg_circuit(40)),
     ];
     for (name, circuit) in cases {
         let circuit = with_terminal_measurements(circuit);

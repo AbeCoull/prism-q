@@ -324,3 +324,23 @@ fn every_halt_continues_in_one_unreachable_block() {
             .all(|block| block.circuit.instructions.is_empty())
     );
 }
+
+#[test]
+fn has_loop_ignores_forward_branches() {
+    let branchy = |with_loop: bool| {
+        let mut b = DynamicProgramBuilder::new(1, 1);
+        b.begin_if(ClassicalExpr::Bit(0));
+        b.add_gate(Gate::X, &[0]);
+        b.begin_else().unwrap();
+        if with_loop {
+            b.begin_while("l", ClassicalExpr::Bit(0));
+            b.add_measure(0, 0);
+            b.end().unwrap();
+        }
+        b.add_gate(Gate::Z, &[0]);
+        b.end().unwrap();
+        b.build().unwrap()
+    };
+    assert!(!branchy(false).has_loop());
+    assert!(branchy(true).has_loop());
+}

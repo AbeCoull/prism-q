@@ -1242,10 +1242,7 @@ impl StatevectorBackend {
                 simd::zero_slice(if outcome { lo } else { hi });
             },
         );
-        self.pending_norm *= measurement_inv_norm(outcome, prob_one);
-        if self.pending_norm > super::MAX_PENDING_NORM {
-            self.fold_pending_norm();
-        }
+        self.finish_collapse(qubit, outcome, measurement_inv_norm(outcome, prob_one));
     }
 
     /// Reset `qubit` along the branch where it measured `outcome`: collapse
@@ -1264,10 +1261,7 @@ impl StatevectorBackend {
                 fold_reset_pair(lo, hi, outcome);
             },
         );
-        self.pending_norm *= inv_norm;
-        if self.pending_norm > super::MAX_PENDING_NORM {
-            self.fold_pending_norm();
-        }
+        self.finish_collapse(qubit, false, inv_norm);
     }
 
     #[inline(always)]

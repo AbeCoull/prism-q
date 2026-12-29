@@ -9,6 +9,7 @@ use super::*;
 use crate::backend::Backend;
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::builder::CircuitBuilder;
+use crate::test_support::statevector;
 
 fn sv_backend_from_circuit(circuit: &Circuit) -> StatevectorBackend {
     let mut sv = StatevectorBackend::new(42);
@@ -17,12 +18,6 @@ fn sv_backend_from_circuit(circuit: &Circuit) -> StatevectorBackend {
         sv.apply(inst).unwrap();
     }
     sv
-}
-
-fn sv_from_circuit(circuit: &Circuit) -> Vec<Complex64> {
-    sv_backend_from_circuit(circuit)
-        .export_statevector()
-        .unwrap()
 }
 
 fn rm15_encoder_cx_gates(base: usize) -> Vec<(usize, usize)> {
@@ -267,7 +262,7 @@ fn rm15_distillation_noiseless_and_noisy_matches_statevector_at_rank_one() {
         }
         let circ = cb.build();
 
-        let mut want_sv = sv_from_circuit(&circ);
+        let mut want_sv = statevector(&circ);
         for (idx, a) in want_sv.iter_mut().enumerate() {
             for (&cq, &want_bit) in [0usize, 1, 3, 7].iter().zip(&synd) {
                 if (((idx >> cq) & 1) != 0) != want_bit {
@@ -311,7 +306,7 @@ fn gidney_cultivation_ch_xy_check_matches_statevector_on_t_and_steane_code() {
     cb1.h(0).t(0);
     cb1.h(1).cu(hxy_mat, 1, 0).h(1);
     let circ1 = cb1.build();
-    let want1 = sv_from_circuit(&circ1);
+    let want1 = statevector(&circ1);
     let st1 = CubicPhaseState::from_circuit(&circ1, CubicPhaseOptions::default()).unwrap();
     let got1 = st1.to_statevector().unwrap();
     let err1 = want1
@@ -341,7 +336,7 @@ fn gidney_cultivation_ch_xy_check_matches_statevector_on_t_and_steane_code() {
     cb_cult.h(7);
     let circ_cult = cb_cult.build();
 
-    let want_cult = sv_from_circuit(&circ_cult);
+    let want_cult = statevector(&circ_cult);
     let mut st_cult =
         CubicPhaseState::from_circuit(&circ_cult, CubicPhaseOptions::default()).unwrap();
     let got_cult = st_cult.to_statevector().unwrap();
@@ -400,7 +395,7 @@ fn cubic_phase_preserves_high_qubit_superposition_and_row_rank() {
     }
     cb.t(1);
     let circ = cb.build();
-    let want = sv_from_circuit(&circ);
+    let want = statevector(&circ);
     let st = CubicPhaseState::from_circuit(&circ, CubicPhaseOptions::default()).unwrap();
     for br in &st.branches {
         assert!(br.num_vars() <= 3, "row rank exceeded n: {}", br.num_vars());
@@ -429,7 +424,7 @@ fn cubic_phase_covers_rz_p_swap_sx_cs_ccx_and_validates_inputs() {
         .ccx(0, 1, 2)
         .h(1);
     let circ = cb.build();
-    let want = sv_from_circuit(&circ);
+    let want = statevector(&circ);
     let st = CubicPhaseState::from_circuit(&circ, CubicPhaseOptions::default()).unwrap();
     let got = st.to_statevector().unwrap();
     let err = want

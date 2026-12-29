@@ -7,6 +7,9 @@ use prism_q::backend::Backend;
 use prism_q::backend::density_matrix::DensityMatrixBackend;
 use prism_q::circuit::Circuit;
 use prism_q::circuit::fusion::fuse_circuit;
+use prism_q::engines::unified_pauli::quotient::{
+    CompiledPauliQuotient, PauliQuotientOptions, PauliQuotientWorkspace, run_pauli_quotient,
+};
 use prism_q::gates::Gate;
 use prism_q::sim::gradient::{run_expectation_gradient, run_expectation_gradient_shift};
 use prism_q::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
@@ -307,6 +310,215 @@ fn bench_gradient_shift_small(c: &mut Criterion) {
         let ham = z_chain_hamiltonian(n);
         group.bench_with_input(BenchmarkId::from_parameter(n), &circuit, |b, circ| {
             b.iter(|| black_box(run_expectation_gradient_shift(circ, &ham, &params, 42).unwrap()));
+        });
+    }
+
+    group.finish();
+}
+
+/// QAOA on a ring with antipodal chords, one ZZ term per edge.
+fn qaoa_3reg(n: usize, layers: usize) -> (Circuit, PauliObservable) {
+    let edges: Vec<(usize, usize)> = (0..n)
+        .map(|q| (q, (q + 1) % n))
+        .chain((0..n / 2).map(|q| (q, q + n / 2)))
+        .collect();
+    let mut circuit = Circuit::new(n, 0);
+    for q in 0..n {
+        circuit.add_gate(Gate::H, &[q]);
+    }
+    for layer in 0..layers {
+        for (k, &(a, b)) in edges.iter().enumerate() {
+            let gamma = 0.3 + 0.1 * layer as f64 + 0.002 * k as f64;
+            circuit.add_gate(Gate::Rzz(gamma), &[a, b]);
+        }
+        for q in 0..n {
+            circuit.add_gate(Gate::Rx(0.7 - 0.1 * layer as f64 + 0.003 * q as f64), &[q]);
+        }
+    }
+    let ham = PauliObservable::from_terms(
+        edges
+            .iter()
+            .map(|&(a, b)| (1.0, vec![PauliTerm::z(a), PauliTerm::z(b)])),
+    )
+    .unwrap();
+    (circuit, ham)
+}
+
+/// First-order Trotter steps of the transverse-field Ising chain.
+fn tfim_trotter(n: usize, steps: usize) -> Circuit {
+    let mut circuit = Circuit::new(n, 0);
+    for step in 0..steps {
+        for q in 0..n - 1 {
+            circuit.add_gate(Gate::Rzz(0.21 + 0.01 * step as f64), &[q, q + 1]);
+        }
+        for q in 0..n {
+            circuit.add_gate(Gate::Rx(0.33 + 0.001 * q as f64), &[q]);
+        }
+    }
+    circuit
+}
+
+/// Parameter shift past the statevector cap, one parameter per gate. `qaoa` and `tfim`
+/// rows compile to Pauli DAGs; `hea_l2` spreads too far for those and compiles to the
+/// quotient, so it also prices the abandoned first compile.
+fn bench_gradient_shift_wide(c: &mut Criterion) {
+    let mut group = c.benchmark_group("gradient/shift_wide");
+    configure_group(&mut group);
+
+    let mut cases = Vec::new();
+    for (n, layers) in [(40, 1), (40, 2), (100, 1)] {
+        let (circuit, ham) = qaoa_3reg(n, layers);
+        cases.push((format!("qaoa_3reg_{n}q_p{layers}"), circuit, ham));
+    }
+    cases.push((
+        "tfim_40q_s5".to_string(),
+        tfim_trotter(40, 5),
+        ising_hamiltonian(40),
+    ));
+    cases.push((
+        "hea_l2_40q".to_string(),
+        circuits::hardware_efficient_ansatz(40, 2, SEED),
+        ising_hamiltonian(40),
+    ));
+    for (name, circuit, ham) in cases {
+        let params = Parameters::all_rotations(&circuit);
+        group.bench_with_input(BenchmarkId::from_parameter(name), &circuit, |b, circ| {
+            b.iter(|| black_box(run_expectation_gradient_shift(circ, &ham, &params, 42).unwrap()));
+        });
+    }
+
+    group.finish();
+}
+
+/// Ten optimizer steps on one `PreparedCircuit`, built inside the timed region. `hea_l4`
+/// compiles to the quotient; `hea_l6` declines both compiles and holds that verdict
+/// across the steps.
+fn bench_gradient_shift_steps(c: &mut Criterion) {
+    let mut group = c.benchmark_group("gradient/shift_steps");
+    configure_group(&mut group);
+
+    let mut cases = Vec::new();
+    for (n, layers) in [(12, 1), (20, 2)] {
+        let (circuit, ham) = qaoa_3reg(n, layers);
+        cases.push((format!("qaoa_3reg_{n}q_p{layers}"), circuit, ham));
+    }
+    for (n, layers) in [(12, 2), (12, 4), (12, 6)] {
+        let circuit = circuits::hardware_efficient_ansatz(n, layers, SEED);
+        cases.push((format!("hea_l{layers}_{n}q"), circuit, ising_hamiltonian(n)));
+    }
+    for (name, circuit, ham) in cases {
+        let params = Parameters::all_rotations(&circuit);
+        let start = params.values(&circuit).unwrap();
+        group.bench_with_input(BenchmarkId::from_parameter(name), &circuit, |b, circ| {
+            b.iter(|| {
+                let mut prepared = PreparedCircuit::new(circ.clone(), params.clone()).unwrap();
+                let mut values = start.clone();
+                for _ in 0..10 {
+                    let g = prepared
+                        .expectation_gradient_shift(&values, &ham, SEED)
+                        .unwrap();
+                    for (value, d) in values.iter_mut().zip(&g.gradient) {
+                        *value -= 0.05 * d;
+                    }
+                }
+                black_box(values)
+            });
+        });
+    }
+
+    group.finish();
+}
+
+fn bench_gradient_shift_many(c: &mut Criterion) {
+    let mut group = c.benchmark_group("gradient/shift_many");
+    configure_group(&mut group);
+    let circuit = circuits::hardware_efficient_ansatz(12, 4, SEED);
+    let ham = ising_hamiltonian(12);
+    let params = Parameters::all_rotations(&circuit);
+    let start = params.values(&circuit).unwrap();
+    let points: Vec<Vec<f64>> = (0..256)
+        .map(|b| start.iter().map(|v| v + 0.01 * b as f64).collect())
+        .collect();
+    let mut prepared = PreparedCircuit::new(circuit, params).unwrap();
+    group.bench_function("hea_l4_12q_x256", |b| {
+        b.iter(|| {
+            black_box(
+                prepared
+                    .expectation_gradient_shift_many(&points, &ham, SEED)
+                    .unwrap(),
+            )
+        });
+    });
+    group.finish();
+}
+
+/// `RXX` on neighbours, `RZ` and `RX` in rounds, read through the global Z parity. Layer
+/// order needs `2n` bits of width and a reordered one 8 at three rounds.
+fn chain_parity(n: usize, rounds: usize) -> (Circuit, PauliObservable) {
+    let mut circuit = Circuit::new(n, 0);
+    for round in 0..rounds {
+        let shift = 0.1 * round as f64;
+        for q in 0..n - 1 {
+            circuit.add_pauli_rotation(0.4 + shift, &[PauliTerm::x(q), PauliTerm::x(q + 1)]);
+        }
+        for q in 0..n {
+            circuit.add_gate(Gate::Rz(0.3 + shift + 0.01 * q as f64), &[q]);
+        }
+        for q in 0..n {
+            circuit.add_gate(Gate::Rx(0.7 - shift), &[q]);
+        }
+    }
+    let parity = PauliObservable::from_terms([(1.0, (0..n).map(PauliTerm::z).collect())]);
+    (circuit, parity.unwrap())
+}
+
+/// The Pauli quotient engine by phase: numeric run, compile, replay. `complete` is dense
+/// in commuting two-qubit gates and `hea_l4` in Clifford entanglers.
+fn bench_pauli_quotient(c: &mut Criterion) {
+    let mut group = c.benchmark_group("gradient/quotient");
+    configure_group(&mut group);
+
+    let mut cases = Vec::new();
+    for n in [12, 128] {
+        let (circuit, ham) = chain_parity(n, 3);
+        cases.push((format!("chain_parity_{n}q"), circuit, ham));
+    }
+    let (circuit, ham) = qaoa_3reg(40, 2);
+    cases.push(("qaoa_3reg_40q_p2".to_string(), circuit, ham));
+    cases.push((
+        "hea_l4_12q".to_string(),
+        circuits::hardware_efficient_ansatz(12, 4, SEED),
+        ising_hamiltonian(12),
+    ));
+    let options = PauliQuotientOptions::default();
+    for (name, circuit, ham) in cases {
+        let params = Parameters::all_rotations(&circuit);
+        let values = params.values(&circuit).unwrap();
+        group.bench_function(format!("numeric/{name}"), |b| {
+            b.iter(|| black_box(run_pauli_quotient(&circuit, &ham, &options).unwrap()));
+        });
+        group.bench_function(format!("compile/{name}"), |b| {
+            b.iter(|| {
+                black_box(
+                    CompiledPauliQuotient::compile(&circuit, &ham, &params, &options).unwrap(),
+                )
+            });
+        });
+        let compiled = CompiledPauliQuotient::compile(&circuit, &ham, &params, &options).unwrap();
+        let mut workspace = PauliQuotientWorkspace::default();
+        group.bench_function(format!("value/{name}"), |b| {
+            b.iter(|| black_box(compiled.eval_with(&values, &mut workspace).unwrap()));
+        });
+        let mut gradient = vec![0.0; values.len()];
+        group.bench_function(format!("grad/{name}"), |b| {
+            b.iter(|| {
+                let value = compiled.eval_and_grad_into(&values, &mut gradient, &mut workspace);
+                black_box(value.unwrap())
+            });
+        });
+        let batch = vec![values.clone(); 256];
+        group.bench_function(format!("value_x256/{name}"), |b| {
+            b.iter(|| black_box(compiled.eval_many(&batch).unwrap()));
         });
     }
 
@@ -1154,6 +1366,39 @@ fn bench_expectation_causal_cone_prepass(c: &mut Criterion) {
         },
     );
 
+    // `split` rows hold observables whose separate cones are cheaper than their merged
+    // cone; `merged` rows hold observables whose cones overlap too far to separate.
+    let neighbouring_zz = |first: usize, count: usize| -> Vec<Vec<PauliTerm>> {
+        (first..first + count)
+            .map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)])
+            .collect()
+    };
+    let local_xyz = [PauliTerm::z, PauliTerm::x, PauliTerm::y]
+        .into_iter()
+        .flat_map(|axis| [vec![axis(8)], vec![axis(9)]])
+        .collect();
+    for (name, depth, observables) in [
+        ("noisy_dm_split_zz8", 4, neighbouring_zz(4, 8)),
+        ("noisy_dm_split_zz4", 4, neighbouring_zz(6, 4)),
+        ("noisy_dm_merged_zz3", 4, neighbouring_zz(6, 3)),
+        ("noisy_dm_merged_xyz6", 5, local_xyz),
+    ] {
+        let brickwork = circuits::brickwork_circuit(16, depth, SEED);
+        let noise = NoiseModel::uniform_depolarizing(&brickwork, 0.001);
+        group.bench_with_input(BenchmarkId::from_parameter(name), &brickwork, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::DensityMatrix)
+                        .noise(&noise)
+                        .seed(42)
+                        .expectation_values(&observables)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+
     let mut rng = ChaCha8Rng::seed_from_u64(SEED);
     let mut bw20 = Circuit::new(20, 0);
     for layer in 0..12 {
@@ -1185,6 +1430,10 @@ pub(super) fn register(c: &mut Criterion) {
     bench_gradient_qaoa(c);
     bench_gradient_prefix(c);
     bench_gradient_shift_small(c);
+    bench_gradient_shift_wide(c);
+    bench_gradient_shift_steps(c);
+    bench_gradient_shift_many(c);
+    bench_pauli_quotient(c);
     bench_gradient_jw(c);
     bench_batch_sweep(c);
     bench_prepared_energy(c);

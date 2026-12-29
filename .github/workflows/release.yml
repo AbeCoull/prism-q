@@ -22,13 +22,24 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # The crate cannot be unpublished, so every platform's wheel must build and pass
+  # its tests first. The called workflow sees this run's dispatch event, which
+  # selects the full matrix.
+  wheels:
+    name: Python Wheels
+    if: github.ref == 'refs/heads/main' && !inputs.dry_run
+    uses: $/.github/workflows/python.yml
+
+  # A dry run skips the wheels, and a skipped need would otherwise skip this job.
   release:
     name: Determine & Publish Release
-    if: github.ref == 'refs/heads/main'
+    needs: wheels
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/main' &&
+      (inputs.dry_run || needs.wheels.result == 'success')
     runs-on: ubuntu-latest
     environment: crates-io
     permissions:
-      actions: read
       checks: read
       contents: write
       id-token: write
@@ -48,7 +59,7 @@ jobs:
           toolchain: ${{ steps.toolchain.outputs.channel }}
 
       - name: Install release tools
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2
         with:
           tool: git-cliff@2.14.2,cargo-release@1.1.6
 
@@ -105,7 +116,7 @@ jobs:
           echo "=== Verifying crate packaging ==="
           cargo package --locked -p prism-q
 
-      - name: Verify required CI workflows are green on target commit
+      - name: Verify CI is green on target commit
         if: (!inputs.dry_run) && steps.bump.outputs.level != 'none'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -119,15 +130,7 @@ jobs:
             exit 1
           fi
 
-          py_states="$(gh api "repos/$REPO/actions/workflows/python.yml/runs?head_sha=$SHA" \
-            --jq '.workflow_runs[] | "\(.status):\(.conclusion)"')"
-          if ! printf '%s\n' "$py_states" | grep -qx 'completed:success'; then
-            echo "Error: required workflow 'Python Wheels' is not green on $SHA (found: ${py_states:-none})." >&2
-            echo "If Python Wheels was path-filtered on this commit, dispatch it on main first." >&2
-            exit 1
-          fi
-
-          echo "Verified green 'CI result' and 'Python Wheels' on $SHA."
+          echo "Verified green 'CI result' on $SHA."
 
       - name: Configure git
         if: (!inputs.dry_run) && steps.bump.outputs.level != 'none'
@@ -183,7 +186,9 @@ jobs:
           ' bindings/python/Cargo.toml > "$RUNNER_TEMP/python-Cargo.toml"
           mv "$RUNNER_TEMP/python-Cargo.toml" bindings/python/Cargo.toml
           cargo update --offline -p prism-q-py 2>/dev/null || cargo update -p prism-q-py 2>/dev/null || true
-          git add bindings/python/Cargo.toml Cargo.lock
+          # The fuzz crate is its own workspace, so its lockfile needs its own update.
+          cargo update --manifest-path fuzz/Cargo.toml -p prism-q
+          git add bindings/python/Cargo.toml Cargo.lock fuzz/Cargo.lock
           git commit -m "chore(python): release $VERSION"
           git tag "py-v$VERSION"
 

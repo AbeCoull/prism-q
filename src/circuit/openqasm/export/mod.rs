@@ -425,6 +425,17 @@ fn cut_register_conditions(
     cuts: &mut BTreeSet<usize>,
 ) -> Result<()> {
     let condition = match inst {
+        Instruction::Measure { classical_bit, .. } => {
+            if *classical_bit >= total {
+                return Err(PrismError::ExportUnsupported {
+                    index,
+                    reason: format!(
+                        "measurement writes bit {classical_bit} but the circuit has {total}"
+                    ),
+                });
+            }
+            return Ok(());
+        }
         Instruction::Conditional { condition, .. } => condition,
         Instruction::Region(region) => {
             for inner in region.body() {
@@ -435,6 +446,15 @@ fn cut_register_conditions(
         _ => return Ok(()),
     };
     let (offset, size) = match condition {
+        ClassicalCondition::BitIsOne(bit) | ClassicalCondition::BitIsZero(bit) => {
+            if *bit >= total {
+                return Err(PrismError::ExportUnsupported {
+                    index,
+                    reason: format!("condition reads bit {bit} but the circuit has {total}"),
+                });
+            }
+            return Ok(());
+        }
         ClassicalCondition::RegisterEquals { offset, size, .. }
         | ClassicalCondition::RegisterNotEquals { offset, size, .. } => (offset, size),
         // A parity names bits rather than a range, so it cuts nothing. Its bounds
@@ -450,7 +470,6 @@ fn cut_register_conditions(
             }
             return Ok(());
         }
-        _ => return Ok(()),
     };
     if offset + size > total {
         return Err(PrismError::ExportUnsupported {

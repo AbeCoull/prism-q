@@ -21,7 +21,7 @@
 #   local-hook         when .git/hooks/pre-pr-local exists, runs it with the diff
 #                      records file and main checkout path.
 #   fmt                a .rs file
-#   clippy, nextest    a Rust input: .rs, Cargo manifests, src/, tests/, benches/,
+#   clippy, tests      a Rust input: .rs, Cargo manifests, src/, tests/, benches/,
 #                      examples/, tools/, bindings/, lint or toolchain config
 #   doctest            src/, the manifests, or a page src/lib.rs includes for doctests
 #   doc-build          a `///` or `//!` line under src/
@@ -71,7 +71,9 @@
 # Options:
 #   --base REF     diff against REF instead of the merge base with origin/main
 #   --plan         list every check, whether it runs, and what triggered it, then stop
-#   --skip-gate    run the audits and the extras, not fmt, clippy, nextest or doctest
+#   --skip-gate    run the audits and the extras, not fmt, clippy, tests or doctest
+#   --isolated     run the tests under nextest, one process per test, as CI does; slower,
+#                  and tells a real failure from one test disturbing another
 #   --fail-fast    stop at the first failing check
 #   --run-owed     run owed-gpu and owed-mpi checks when triggered instead of only printing them
 #   --title TEXT   the pull request title, counted with the commit subjects when
@@ -91,6 +93,7 @@ BASE=""
 PLAN=""
 SKIP_GATE=""
 FAIL_FAST=""
+ISOLATED=""
 RUN_OWED=""
 TITLE=""
 
@@ -100,6 +103,7 @@ while [[ $# -gt 0 ]]; do
         --plan)      PLAN=1; shift ;;
         --skip-gate) SKIP_GATE=1; shift ;;
         --fail-fast) FAIL_FAST=1; shift ;;
+        --isolated)  ISOLATED=1; shift ;;
         --run-owed)  RUN_OWED=1; shift ;;
         --title)     TITLE="$2"; shift 2 ;;
         -h|--help)   awk 'NR > 1 && !/^#/ { exit } NR > 1' "${BASH_SOURCE[0]}"; exit 0 ;;
@@ -376,7 +380,17 @@ AWK
 
 check_fmt()          { cargo fmt --all -- --check; }
 check_clippy()       { cargo clippy --all-targets --features parallel "${LINT[@]}"; }
-check_nextest()      { cargo nextest run --features parallel; }
+# One process per test binary: starting a process per test costs several times the
+# tests themselves on Windows. A test that changes process-wide state has its own binary.
+check_tests() {
+    if [[ -n "$ISOLATED" ]]; then
+        cargo nextest run --features parallel
+        return
+    fi
+    cargo test --lib --bins --tests --no-fail-fast --features parallel && return 0
+    echo "Rerun with --isolated: a test that passes there is disturbed by another test."
+    return 1
+}
 check_doctest()      { cargo test --doc --features parallel; }
 check_no_default()   { cargo clippy --all-targets --no-default-features "${LINT[@]}"; }
 check_gpu_dist() {
@@ -547,11 +561,11 @@ if [[ -z "$DOCTEST_INPUT" ]]; then
 fi
 
 if [[ -n "$SKIP_GATE" ]]; then
-    for name in fmt clippy nextest doctest; do add "$name" skip "--skip-gate"; done
+    for name in fmt clippy tests doctest; do add "$name" skip "--skip-gate"; done
 else
     run_if fmt "$RS_FILE" "no .rs file changed" check_fmt
     run_if clippy "$RUST_INPUT" "no Rust input changed" check_clippy
-    run_if nextest "$RUST_INPUT" "no Rust input changed" check_nextest
+    run_if tests "$RUST_INPUT" "no Rust input changed" check_tests
     run_if doctest "$DOCTEST_INPUT" "no src/, manifest or doctested page changed" check_doctest
 fi
 
@@ -580,7 +594,7 @@ CROSS_UNBUILT="$(first_hit '^[+-]$' '^(examples|tools|tests|benches|bindings)/' 
 GPU_PATHS='^src/gpu/|^src/(.*/)?[^/]*gpu[^/]*\.rs$|^tests/(golden_gpu[^/]*\.rs|gpu_pass_census\.rs|gpu_device/)'
 GPU_PATHS+='|^src/gates/(mod|data)\.rs$|^src/circuit/fusion/(mod|phase|rzz|stage/mod)\.rs$'
 GPU_PATHS+='|^src/backend/statevector/kernels/batch_tables/mod\.rs$'
-GPU_PATHS+='|^src/engines/(spectral_dm|unified_pauli|adjoint_gradient)/|^src/backend/real_statevector/'
+GPU_PATHS+='|^src/engines/(spectral_dm|supersite|unified_pauli|adjoint_gradient)/|^src/backend/real_statevector/'
 DIST_PATHS='^src/(distributed|backend/distributed_statevector)/'
 GPU_DIST_HIT="$(first_file '^src/sim/dispatch(/|\.rs$)')"
 GPU_DIST_HIT="${GPU_DIST_HIT:-$(first_hit '^[+-]$' '\.rs$' 'cfg(_attr)?!?\(.*feature')}"

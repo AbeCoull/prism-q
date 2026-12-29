@@ -96,7 +96,7 @@
 //!
 //! `expectation_zero_state` remains a separate path, contracting `⟨0|U†PU|0⟩`
 //! from a circuit rather than an evolved backend over the observable's backward
-//! light cone. Explicit `TensorNetwork` expectations, the `Auto` bounded route
+//! light cone, less the gates the observable commutes with. Explicit `TensorNetwork` expectations, the `Auto` bounded route
 //! and the QEC estimator ladder use it.
 
 use rand::SeedableRng;
@@ -109,12 +109,18 @@ use rayon::prelude::*;
 
 mod backend_impl;
 pub(crate) mod expectation;
+mod frontier;
+mod fuse;
 mod hypercut;
 mod ops;
+mod partition;
 mod plan;
+mod reconf;
 mod slice;
+mod split;
 mod tci;
 mod tensor;
+mod treesa;
 
 use tensor::Tensor;
 
@@ -223,6 +229,8 @@ impl TensorNetworkBackend {
     }
 }
 
+#[cfg(test)]
+mod cone_tests;
 #[cfg(test)]
 mod hypercut_tests;
 #[cfg(test)]

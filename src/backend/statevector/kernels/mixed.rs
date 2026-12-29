@@ -20,6 +20,8 @@ enum Prepared {
         target: usize,
     },
     Swap(usize, usize),
+    #[cfg(target_arch = "x86_64")]
+    Reg3q(Vec<simd::Reg3qOp>),
 }
 
 impl Prepared {
@@ -126,6 +128,8 @@ fn apply_ops(tile: &mut [Complex64], base: usize, bits: usize, rest: &[usize], o
                     }
                 }
             }
+            #[cfg(target_arch = "x86_64")]
+            Prepared::Reg3q(reg_ops) => simd::apply_reg3q_tile(tile, reg_ops),
             Prepared::Diagonal {
                 a,
                 b,
@@ -134,18 +138,55 @@ fn apply_ops(tile: &mut [Complex64], base: usize, bits: usize, rest: &[usize], o
                 phases,
             } => {
                 let fixed = usize::from(base & outer_a != 0) * 2 + usize::from(base & outer_b != 0);
-                if *a == 0 && *b == 0 {
+                let (a, b) = (*a, *b);
+                let one = Complex64::new(1.0, 0.0);
+                if a == 0 && b == 0 {
                     let phase = phases[fixed];
-                    if phase != Complex64::new(1.0, 0.0) {
-                        for value in tile.iter_mut() {
-                            *value *= phase;
-                        }
+                    if phase != one {
+                        simd::scale_complex_slice(tile, phase);
                     }
-                    continue;
-                }
-                for (i, value) in tile.iter_mut().enumerate() {
-                    let index = fixed | (usize::from(i & a != 0) * 2) | usize::from(i & b != 0);
-                    *value *= phases[index];
+                } else if a == b {
+                    simd::apply_diagonal_sequential(
+                        tile,
+                        a.trailing_zeros() as usize,
+                        phases[0],
+                        phases[3],
+                        phases[0] == one,
+                    );
+                } else if a != 0 && b == 0 {
+                    let (d0, d1) = (phases[fixed], phases[fixed | 2]);
+                    simd::apply_diagonal_sequential(
+                        tile,
+                        a.trailing_zeros() as usize,
+                        d0,
+                        d1,
+                        d0 == one,
+                    );
+                } else if a == 0 {
+                    let (d0, d1) = (phases[fixed], phases[fixed | 1]);
+                    simd::apply_diagonal_sequential(
+                        tile,
+                        b.trailing_zeros() as usize,
+                        d0,
+                        d1,
+                        d0 == one,
+                    );
+                } else if a > b {
+                    let lo_bit = b.trailing_zeros() as usize;
+                    let (s0, s1) = (phases[0] == one, phases[2] == one);
+                    for blk in tile.chunks_exact_mut(a << 1) {
+                        let (p0, p1) = blk.split_at_mut(a);
+                        simd::apply_diagonal_sequential(p0, lo_bit, phases[0], phases[1], s0);
+                        simd::apply_diagonal_sequential(p1, lo_bit, phases[2], phases[3], s1);
+                    }
+                } else {
+                    let lo_bit = a.trailing_zeros() as usize;
+                    let (s0, s1) = (phases[0] == one, phases[1] == one);
+                    for blk in tile.chunks_exact_mut(b << 1) {
+                        let (p0, p1) = blk.split_at_mut(b);
+                        simd::apply_diagonal_sequential(p0, lo_bit, phases[0], phases[2], s0);
+                        simd::apply_diagonal_sequential(p1, lo_bit, phases[1], phases[3], s1);
+                    }
                 }
             }
         }
@@ -158,13 +199,15 @@ unsafe fn apply_mixed_subcube(
     state: *mut Complex64,
     plan: &SubcubePlan,
     rest: &[usize],
+    active_rest: &[usize],
+    fixed_base: usize,
     outer: usize,
     ops: &[Prepared],
 ) {
-    let base = rest
+    let base = active_rest
         .iter()
         .enumerate()
-        .fold(0, |base, (j, &q)| base | ((outer >> j & 1) << q));
+        .fold(fixed_base, |base, (j, &q)| base | ((outer >> j & 1) << q));
     if ops.iter().all(|op| op.is_noop_for(base)) {
         return;
     }
@@ -252,6 +295,17 @@ impl StatevectorBackend {
         actions: &[Action],
         indices: &[usize],
     ) {
+        let stage_moved = indices.iter().fold(0u64, |mask, &i| {
+            mask | match actions[i] {
+                Action::One(q, _) => 1u64 << q,
+                Action::Two(a, b, _) => (1u64 << a) | (1u64 << b),
+                Action::Pauli(x, _, _) => x as u64,
+                Action::Cx(_, b) => 1u64 << b,
+                Action::Swap(a, b) => (1u64 << a) | (1u64 << b),
+                _ => 0,
+            }
+        });
+        self.pinned.unpin(stage_moved);
         if indices
             .iter()
             .all(|&i| matches!(actions[i], Action::Two(..)))
@@ -368,6 +422,45 @@ impl StatevectorBackend {
                 }
                 cursor = start;
             }
+            #[cfg(target_arch = "x86_64")]
+            if bits >= 3 && simd::has_avx2_fma() {
+                let start = cursor;
+                let mut reg_ops = Vec::new();
+                while cursor < indices.len() {
+                    let op = match &actions[indices[cursor]] {
+                        Action::One(q, m) if plan.map[*q] < 3 => Some(simd::Reg3qOp::Gate1q {
+                            q: plan.map[*q] as u8,
+                            m: *m,
+                        }),
+                        Action::Cx(a, b) if plan.map[*a] < 3 && plan.map[*b] < 3 => {
+                            Some(simd::Reg3qOp::Cx {
+                                control: plan.map[*a] as u8,
+                                target: plan.map[*b] as u8,
+                            })
+                        }
+                        Action::Swap(a, b) if plan.map[*a] < 3 && plan.map[*b] < 3 => {
+                            let ma = plan.map[*a] as u8;
+                            let mb = plan.map[*b] as u8;
+                            Some(simd::Reg3qOp::Swap {
+                                lo: ma.min(mb),
+                                hi: ma.max(mb),
+                            })
+                        }
+                        _ => None,
+                    };
+                    if let Some(op) = op {
+                        reg_ops.push(op);
+                        cursor += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if reg_ops.len() >= 3 {
+                    prepared.push(Prepared::Reg3q(reg_ops));
+                    continue;
+                }
+                cursor = start;
+            }
             prepared.push(match &actions[indices[cursor]] {
                 Action::One(q, m) => Prepared::One(plan.map[*q], simd::PreparedGate1q::new(m)),
                 Action::Two(a, b, m) => {
@@ -395,6 +488,7 @@ impl StatevectorBackend {
             });
             cursor += 1;
         }
+        let pinned = self.pinned;
         #[cfg(test)]
         crate::backend::statevector::sweeps::tick();
         if plan.high.is_empty() {
@@ -404,22 +498,37 @@ impl StatevectorBackend {
                 self.state
                     .par_chunks_mut(len)
                     .enumerate()
-                    .for_each(|(i, tile)| apply_ops(tile, i * len, bits, &rest, &prepared));
+                    .for_each(|(i, tile)| {
+                        if pinned.matches_flat_tile(i * len, bits) {
+                            apply_ops(tile, i * len, bits, &rest, &prepared);
+                        }
+                    });
                 return;
             }
             for (i, tile) in self.state.chunks_mut(len).enumerate() {
-                apply_ops(tile, i * len, bits, &rest, &prepared);
+                if pinned.matches_flat_tile(i * len, bits) {
+                    apply_ops(tile, i * len, bits, &rest, &prepared);
+                }
             }
             return;
         }
-        let count = 1usize << (self.num_qubits - plan.tile_bits);
+        let (active_rest, fixed_base) = pinned.filter_rest(&rest);
+        let count = 1usize << active_rest.len();
         #[cfg(feature = "parallel")]
         if self.num_qubits >= crate::backend::kernel_parallel_qubits() {
             let ptr = SendPtr(self.state.as_mut_ptr());
             (0..count).into_par_iter().for_each(|outer| {
                 // SAFETY: each outer index owns a disjoint subcube of the initialized state.
                 unsafe {
-                    apply_mixed_subcube(ptr.as_complex_ptr(), &plan, &rest, outer, &prepared);
+                    apply_mixed_subcube(
+                        ptr.as_complex_ptr(),
+                        &plan,
+                        &rest,
+                        &active_rest,
+                        fixed_base,
+                        outer,
+                        &prepared,
+                    );
                 }
             });
             return;
@@ -427,7 +536,15 @@ impl StatevectorBackend {
         for outer in 0..count {
             // SAFETY: each outer index owns a disjoint subcube of the initialized state.
             unsafe {
-                apply_mixed_subcube(self.state.as_mut_ptr(), &plan, &rest, outer, &prepared);
+                apply_mixed_subcube(
+                    self.state.as_mut_ptr(),
+                    &plan,
+                    &rest,
+                    &active_rest,
+                    fixed_base,
+                    outer,
+                    &prepared,
+                );
             }
         }
     }

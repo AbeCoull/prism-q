@@ -31,6 +31,41 @@ fn apply_op(state: &mut [Complex64], op: &TileOp<'_>) {
                 *amp *= d[2 * bit(i, a) + bit(i, b)];
             }
         }
+        TileOp::Mono2q { hi, lo, src, scale } => {
+            for i in 0..state.len() {
+                if bit(i, hi) == 0 && bit(i, lo) == 0 {
+                    let idx = [i, i | 1 << lo, i | 1 << hi, i | 1 << hi | 1 << lo];
+                    let v = idx.map(|j| state[j]);
+                    for (r, &j) in idx.iter().enumerate() {
+                        state[j] = scale[r] * v[src[r] as usize];
+                    }
+                }
+            }
+        }
+        TileOp::Block2q {
+            hi,
+            lo,
+            pairing,
+            b0,
+            b1,
+        } => {
+            for i in 0..state.len() {
+                if bit(i, hi) == 0 && bit(i, lo) == 0 {
+                    let idx = [i, i | 1 << lo, i | 1 << hi, i | 1 << hi | 1 << lo];
+                    let ((p0, p1), (q0, q1)) = match pairing {
+                        Block2x2Pairing::Low => ((idx[0], idx[1]), (idx[2], idx[3])),
+                        Block2x2Pairing::High => ((idx[0], idx[2]), (idx[1], idx[3])),
+                        Block2x2Pairing::Fsim => ((idx[0], idx[3]), (idx[1], idx[2])),
+                    };
+                    let (a0, a1) = (state[p0], state[p1]);
+                    state[p0] = b0[0][0] * a0 + b0[0][1] * a1;
+                    state[p1] = b0[1][0] * a0 + b0[1][1] * a1;
+                    let (c0, c1) = (state[q0], state[q1]);
+                    state[q0] = b1[0][0] * c0 + b1[0][1] * c1;
+                    state[q1] = b1[1][0] * c0 + b1[1][1] * c1;
+                }
+            }
+        }
         TileOp::Dense2q { hi, lo, m } => {
             for i in 0..state.len() {
                 if bit(i, hi) == 0 && bit(i, lo) == 0 {
@@ -180,7 +215,9 @@ fn assert_close(got: &[Complex64], want: &[Complex64]) {
 fn run_plan(state: &mut [Complex64], ops: &[TileOp<'_>], plan: &Plan) {
     for step in &plan.steps {
         match step {
-            Step::Tile { ops: range, .. } | Step::Ozaki5q { ops: range, .. } => {
+            Step::Tile { ops: range, .. }
+            | Step::Ozaki5q { ops: range, .. }
+            | Step::Ozaki6q { ops: range, .. } => {
                 for &i in &plan.order[range.clone()] {
                     apply_op(state, &ops[i as usize]);
                 }
@@ -219,6 +256,15 @@ fn check_plan(ops: &[TileOp<'_>], n: usize, geometry: &Geometry, plan: &Plan) {
             for &i in &plan.order[range.clone()] {
                 let op = &ops[i as usize];
                 assert_eq!(op.masks().0 & !mask, 0, "{op:?} outside ozaki5q {mask:b}");
+            }
+        }
+        if let Step::Ozaki6q { qubits, ops: range } = step {
+            assert!(qubits.windows(2).all(|w| w[0] < w[1]));
+            let mask = qubits.iter().fold(0u64, |m, &q| m | (1u64 << q));
+            assert_eq!(mask & !all, 0);
+            for &i in &plan.order[range.clone()] {
+                let op = &ops[i as usize];
+                assert_eq!(op.masks().0 & !mask, 0, "{op:?} outside ozaki6q {mask:b}");
             }
         }
     }
@@ -852,4 +898,101 @@ fn grow_weighted_rejects_work_decreasing_addition_at_max_ops_cap() {
     let work: usize = taken.iter().map(|&i| weights[i as usize]).sum();
     assert_eq!(work, 60, "grow_weighted must not drop work below 60");
     assert_eq!(mask, 0b1111, "cluster should stay on qubits 0..4");
+}
+
+#[test]
+fn ozaki_6q_composition_and_planner_match_direct_apply() {
+    use crate::gates::{kron_2x2, mat_mul_4x4};
+
+    let n = 8;
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let u_ab = kron_2x2(&random_1q(&mut rng), &random_1q(&mut rng));
+    let u_cd = kron_2x2(&random_1q(&mut rng), &random_1q(&mut rng));
+    let dense = mat_mul_4x4(&u_ab, &mat_mul_4x4(&Gate::Cx.matrix_4x4(), &u_cd));
+
+    let qubits = [0usize, 1, 2, 3, 4, 5];
+    let ops = vec![
+        TileOp::Dense2q {
+            hi: 0,
+            lo: 1,
+            m: &dense,
+        },
+        TileOp::Dense2q {
+            hi: 2,
+            lo: 3,
+            m: &dense,
+        },
+        TileOp::Dense2q {
+            hi: 4,
+            lo: 5,
+            m: &dense,
+        },
+        TileOp::Dense2q {
+            hi: 1,
+            lo: 2,
+            m: &dense,
+        },
+        TileOp::Dense2q {
+            hi: 3,
+            lo: 4,
+            m: &dense,
+        },
+        TileOp::Dense2q {
+            hi: 0,
+            lo: 5,
+            m: &dense,
+        },
+        TileOp::Dense2q {
+            hi: 1,
+            lo: 4,
+            m: &dense,
+        },
+        TileOp::Dense2q {
+            hi: 2,
+            lo: 5,
+            m: &dense,
+        },
+    ];
+
+    // Check compose_6q_unitary against direct apply_op on a 6-qubit state.
+    let u64 = k::compose_6q_unitary(qubits, ops.iter());
+    let state6 = random_state(6, &mut rng);
+    let mut direct = state6.clone();
+    for op in &ops {
+        apply_op(&mut direct, op);
+    }
+    let mut via_u = vec![Complex64::new(0.0, 0.0); 64];
+    for r in 0..64 {
+        let mut acc = Complex64::new(0.0, 0.0);
+        for c in 0..64 {
+            acc += u64[r * 64 + c] * state6[c];
+        }
+        via_u[r] = acc;
+    }
+    assert_close(&via_u, &direct);
+
+    // Check planner emits Step::Ozaki6q and executes identically to direct ops.
+    let geom = Geometry {
+        anchor: 0b11,
+        budget: 4,
+        max_ops: 64,
+        max_coefs: 256,
+    };
+    let mut schedule = Plan::default();
+    plan_with_ozaki(&ops, n, &geom, true, &mut schedule);
+    check_plan(&ops, n, &geom, &schedule);
+    assert!(
+        schedule
+            .steps
+            .iter()
+            .any(|s| matches!(s, Step::Ozaki6q { qubits: q, .. } if *q == qubits)),
+        "expected dense 6-qubit cluster to emit Step::Ozaki6q"
+    );
+    let mut expected = random_state(n, &mut rng);
+    let mut actual = expected.clone();
+    for op in &ops {
+        apply_op(&mut expected, op);
+    }
+    run_plan(&mut actual, &ops, &schedule);
+    assert_close(&actual, &expected);
 }

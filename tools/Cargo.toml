@@ -73,12 +73,24 @@ path = "gpu_pass_census.rs"
 required-features = ["gpu", "bench-internal"]
 
 [[bin]]
+name = "maxcut_frontier"
+path = "maxcut_frontier.rs"
+
+[[bin]]
+name = "maxcut_report"
+path = "maxcut_report.rs"
+
+[[bin]]
 name = "profile_chunked_memory"
 path = "profile_chunked_memory.rs"
 
 [[bin]]
 name = "profile_circuit"
 path = "profile_circuit.rs"
+
+[[bin]]
+name = "quotient_report"
+path = "quotient_report.rs"
 
 [[bin]]
 name = "sweep_census"

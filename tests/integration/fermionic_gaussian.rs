@@ -1,13 +1,14 @@
 //! Golden integration tests for the production fermionic Gaussian engine (AS-SFGS).
 
 use crate::common::SEED;
+use prism_q::circuit::dynamic::{ClassicalType, DynamicProgramBuilder};
 use prism_q::engines::fermionic_gaussian::{
     add_bdg, add_fsim, add_fswap, add_givens, add_heisenberg, add_jw_hopping, add_jw_pairing,
     probe_circuit,
 };
 use prism_q::{
     BackendKind, Circuit, Exactness, Gate, Limits, NoiseModel, PauliObservable, PauliTerm,
-    PlannedExactness, PrismError, Query, ResolvedBackend, RouteRule, simulate,
+    PlannedExactness, PrismError, Query, ResolvedBackend, RouteRule, simulate, simulate_program,
 };
 
 const TOL: f64 = 1e-9;
@@ -502,4 +503,316 @@ fn validation_and_unsupported_terminals_match_plan() {
     // Below statevector cap, Auto keeps non-fermionic and small circuits off FermionicGaussian.
     let auto_small = simulate(&valid).plan(Query::Run).unwrap();
     assert_ne!(auto_small.backend, ResolvedBackend::FermionicGaussian);
+}
+
+/// Nearest-neighbour hopping and pairing on `[first, first + width)`, which `Auto` sends
+/// to the fermionic engine once the circuit is past the statevector cap.
+fn add_free_chain(c: &mut Circuit, first: usize, width: usize) {
+    for q in (first..first + width).step_by(3) {
+        c.add_gate(Gate::X, &[q]);
+    }
+    for layer in 0..3 {
+        for q in (first + layer % 2..first + width - 1).step_by(2) {
+            let theta = 0.3 + 0.07 * ((q + layer) % 5) as f64;
+            if (q + layer).is_multiple_of(3) {
+                add_bdg(c, q, theta);
+            } else {
+                add_givens(c, q, theta);
+            }
+        }
+    }
+}
+
+const CHAIN: usize = 16;
+
+fn chain_over_the_cap() -> (Circuit, Limits) {
+    let mut c = Circuit::new(CHAIN, 0);
+    add_free_chain(&mut c, 0, CHAIN);
+    let limits = Limits::new().max_statevector_qubits(CHAIN - 2);
+    let plan = simulate(&c).limits(limits).plan(Query::Marginals).unwrap();
+    assert_eq!(
+        plan.backend,
+        ResolvedBackend::FermionicGaussian,
+        "the chain must reach the fermionic route for these tests to cover its fallbacks"
+    );
+    (c, limits)
+}
+
+fn one_rates(shots: &[Vec<bool>]) -> Vec<f64> {
+    (0..shots[0].len())
+        .map(|bit| shots.iter().filter(|row| row[bit]).count() as f64 / shots.len() as f64)
+        .collect()
+}
+
+fn assert_rates_close(got: &[f64], want: &[f64], tol: f64) {
+    assert_eq!(got.len(), want.len());
+    for (bit, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!((g - w).abs() < tol, "bit {bit}: {g} against {w}");
+    }
+}
+
+/// Hopping layers with up to `quartic` interactions of `angle` between them.
+fn interacting_chain(n: usize, layers: usize, quartic: usize, angle: f64) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    for q in (0..n).step_by(2) {
+        c.add_gate(Gate::X, &[q]);
+    }
+    let mut placed = 0;
+    for layer in 0..layers {
+        for q in (layer % 2..n - 1).step_by(2) {
+            add_givens(&mut c, q, 0.35 + 0.05 * ((q + layer) % 7) as f64);
+            if layer > 0 && layer + 1 < layers && placed < quartic {
+                c.add_gate(Gate::Rzz(angle), &[q, q + 1]);
+                placed += 1;
+            }
+        }
+    }
+    c
+}
+
+fn planned_shots_backend(circuit: &Circuit, limits: Limits) -> ResolvedBackend {
+    let mut measured = circuit.clone();
+    measured.measure_all();
+    let plan = simulate(&measured).limits(limits).plan(Query::Shots(64));
+    plan.unwrap().backend
+}
+
+#[test]
+fn auto_prefers_an_exact_mps_to_a_compressed_superposition() {
+    let n = 22;
+    let c = interacting_chain(n, 4, 64, 0.45);
+    let quartic = probe_circuit(&c).unwrap().num_quartic_ops;
+    assert!((6..=64).contains(&quartic), "{quartic}");
+    let limits = Limits::new().max_statevector_qubits(16);
+
+    let observables = vec![(0..n).step_by(2).map(PauliTerm::z).collect::<Vec<_>>()];
+    let auto = simulate(&c)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .expectation_values_reported(&observables)
+        .unwrap();
+    let want = simulate(&c)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .expectation_values(&observables)
+        .unwrap();
+    assert_eq!(auto.metadata.backend, ResolvedBackend::Mps);
+    assert!(auto.metadata.is_exact());
+    assert!((auto.values[0] - want[0]).abs() < TOL);
+
+    let mut measured = c.clone();
+    measured.measure_all();
+    let shots = simulate(&measured)
+        .limits(limits)
+        .require_exact()
+        .seed(SEED)
+        .shots(4000)
+        .unwrap();
+    assert_eq!(shots.metadata.backend, ResolvedBackend::Mps);
+    assert!(shots.metadata.is_exact());
+    let want = simulate(&measured)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .shots(4000)
+        .unwrap();
+    assert_rates_close(&one_rates(&shots.shots), &one_rates(&want.shots), 0.05);
+
+    assert_eq!(planned_shots_backend(&c, limits), ResolvedBackend::Mps);
+    // An exact rank keeps the fermionic engine.
+    let free = build_free_fermion_circuit(n, 3);
+    assert_eq!(
+        planned_shots_backend(&free, limits),
+        ResolvedBackend::FermionicGaussian
+    );
+}
+
+#[test]
+fn auto_weighs_the_mps_when_compression_would_lose_the_state() {
+    let limits = Limits::new().max_statevector_qubits(16);
+    let n = 22;
+    let strong = interacting_chain(n, 8, 50, 0.45);
+    let mut measured = strong.clone();
+    measured.measure_all();
+    let got = simulate(&measured)
+        .limits(limits)
+        .seed(SEED)
+        .shots(4000)
+        .unwrap();
+    assert_eq!(got.metadata.backend, ResolvedBackend::Mps);
+    assert!(got.metadata.fidelity_lower_bound().unwrap_or(1.0) > 0.999);
+    let want = simulate(&measured)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .shots(4000)
+        .unwrap();
+    assert_rates_close(&one_rates(&got.shots), &one_rates(&want.shots), 0.05);
+
+    // Weak interactions survive compression, and a deep chain is past the MPS too.
+    for (circuit, limits) in [
+        (interacting_chain(n, 8, 50, 0.03), limits),
+        (interacting_chain(40, 24, 32, 0.45), limits),
+        (strong, limits.auto_mps_bond_dim(8)),
+    ] {
+        assert_eq!(
+            planned_shots_backend(&circuit, limits),
+            ResolvedBackend::FermionicGaussian
+        );
+    }
+    // Rzz(pi) is a single term, so any number of them keeps the state.
+    assert_eq!(
+        planned_shots_backend(&interacting_chain(n, 8, 50, std::f64::consts::PI), limits),
+        ResolvedBackend::FermionicGaussian
+    );
+}
+
+#[test]
+fn auto_noisy_shots_over_the_cap_run_on_mps() {
+    let (mut c, limits) = chain_over_the_cap();
+    c.measure_all();
+    let noise = NoiseModel::uniform_depolarizing(&c, 0.02);
+
+    let plan = simulate(&c)
+        .limits(limits)
+        .noise(&noise)
+        .plan(Query::Shots(4000))
+        .unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::Mps);
+
+    let got = simulate(&c)
+        .limits(limits)
+        .noise(&noise)
+        .seed(SEED)
+        .shots(4000)
+        .unwrap();
+    assert_eq!(got.metadata.backend, ResolvedBackend::Mps);
+    let want = simulate(&c)
+        .backend(BackendKind::Statevector)
+        .noise(&noise)
+        .seed(SEED)
+        .shots(4000)
+        .unwrap();
+    assert_rates_close(&one_rates(&got.shots), &one_rates(&want.shots), 0.05);
+}
+
+#[test]
+fn auto_sampled_expectations_over_the_cap_run_on_mps() {
+    let (c, limits) = chain_over_the_cap();
+    let observables = vec![vec![PauliTerm::z(0), PauliTerm::z(3)]];
+    let query = Query::ExpectationSampled {
+        observables: &observables,
+        trajectories: 32,
+    };
+    let plan = simulate(&c).limits(limits).plan(query).unwrap();
+    assert_eq!(plan.backend, ResolvedBackend::Mps);
+
+    let got = simulate(&c)
+        .limits(limits)
+        .seed(SEED)
+        .expectation_values_sampled(&observables, 32)
+        .unwrap();
+    let want = simulate(&c)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .expectation_values(&observables)
+        .unwrap();
+    assert!((got.values[0] - want[0]).abs() < TOL);
+}
+
+#[test]
+fn auto_independent_chains_over_the_cap_sample_on_mps_blocks() {
+    let width = 34;
+    let mut c = Circuit::new(2 * width, 0);
+    add_free_chain(&mut c, 0, width);
+    add_free_chain(&mut c, width, width);
+    let limits = Limits::new().max_statevector_qubits(16);
+    let want = simulate(&c)
+        .backend(BackendKind::FermionicGaussian { max_rank: 1 })
+        .seed(SEED)
+        .marginals()
+        .unwrap();
+    let want: Vec<f64> = want.marginals.iter().map(|&(_, one)| one).collect();
+
+    c.measure_all();
+    simulate(&c)
+        .limits(limits)
+        .plan(Query::Shots(2000))
+        .unwrap();
+    let got = simulate(&c).limits(limits).seed(SEED).shots(2000).unwrap();
+    assert_rates_close(&one_rates(&got.shots), &want, 0.06);
+}
+
+#[test]
+fn auto_reduced_density_and_entropy_over_the_cap_match_the_statevector() {
+    let (c, limits) = chain_over_the_cap();
+    let subsystem = [0, 1, 2, 3];
+
+    for query in [
+        Query::ReducedDensityMatrix(&[2, 3]),
+        Query::Entropy(&subsystem),
+    ] {
+        let plan = simulate(&c).limits(limits).plan(query).unwrap();
+        assert_eq!(plan.backend, ResolvedBackend::Mps);
+        assert!(plan.would_fail.is_none());
+    }
+
+    let rdm = |kind: BackendKind, limits: Limits| {
+        simulate(&c)
+            .backend(kind)
+            .limits(limits)
+            .seed(SEED)
+            .reduced_density_matrix(&[2, 3])
+            .unwrap()
+    };
+    let got = rdm(BackendKind::Auto, limits);
+    let want = rdm(BackendKind::Statevector, Limits::new());
+    assert_eq!(got.metadata.backend, ResolvedBackend::Mps);
+    for (g, w) in got.data.iter().zip(&want.data) {
+        assert!((g - w).norm() < TOL, "{g} against {w}");
+    }
+
+    let entropy = |kind: BackendKind, limits: Limits| {
+        simulate(&c)
+            .backend(kind)
+            .limits(limits)
+            .seed(SEED)
+            .entanglement_entropy(&subsystem)
+            .unwrap()
+    };
+    let got = entropy(BackendKind::Auto, limits);
+    let want = entropy(BackendKind::Statevector, Limits::new());
+    assert_eq!(got.metadata.backend, ResolvedBackend::Mps);
+    assert!((got.entropy - want.entropy).abs() < TOL);
+}
+
+/// A classical loop hides from the route's circuit view, so a program of fermionic gates
+/// still needs a backend that walks its control flow.
+#[test]
+fn auto_dynamic_loop_over_the_cap_runs_on_mps() {
+    let (c, limits) = chain_over_the_cap();
+    let mut b = DynamicProgramBuilder::new(CHAIN, CHAIN);
+    let pass = b.declare("pass", ClassicalType::Int { width: 8 }, 0i64.into());
+    let again = b.expr("pass < 1").unwrap();
+    let next = b.expr("pass + 1").unwrap();
+    b.begin_while("once", again);
+    b.append(&c);
+    b.assign(pass, next);
+    b.end().unwrap();
+    for q in 0..CHAIN {
+        b.add_measure(q, q);
+    }
+    let program = b.build().unwrap();
+    let got = simulate_program(&program)
+        .limits(limits)
+        .seed(SEED)
+        .shots(2000)
+        .unwrap();
+    assert_eq!(got.metadata.backend, ResolvedBackend::Mps);
+    let want = simulate(&c)
+        .backend(BackendKind::Statevector)
+        .seed(SEED)
+        .marginals()
+        .unwrap();
+    let want: Vec<f64> = want.marginals.iter().map(|&(_, one)| one).collect();
+    assert_rates_close(&one_rates(&got.shots), &want, 0.06);
 }

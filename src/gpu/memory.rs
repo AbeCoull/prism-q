@@ -104,16 +104,28 @@ impl<T: DeviceRepr> GpuBuffer<T> {
         src: &GpuBuffer<T>,
         len: usize,
     ) -> Result<()> {
+        self.copy_range_from_device(device, 0, src, 0, len)
+    }
+
+    /// Copy `len` elements from `src[src_offset..]` into `self[dst_offset..]` on the device.
+    pub(crate) fn copy_range_from_device(
+        &mut self,
+        device: &GpuDevice,
+        dst_offset: usize,
+        src: &GpuBuffer<T>,
+        src_offset: usize,
+        len: usize,
+    ) -> Result<()> {
         if len == 0 {
             return Ok(());
         }
-        assert!(len <= src.slice.len() && len <= self.slice.len());
+        assert!(src_offset + len <= src.slice.len() && dst_offset + len <= self.slice.len());
         let stream = device.stream()?;
-        let src_view = src.slice.slice(0..len);
-        let mut dst_view = self.slice.slice_mut(0..len);
+        let src_view = src.slice.slice(src_offset..src_offset + len);
+        let mut dst_view = self.slice.slice_mut(dst_offset..dst_offset + len);
         stream
             .memcpy_dtod(&src_view, &mut dst_view)
-            .map_err(|e| driver_err("copy_prefix_from_device", e))
+            .map_err(|e| driver_err("copy_range_from_device", e))
     }
 
     /// Copy the first `host.len()` elements from the device into `host`.
@@ -171,28 +183,6 @@ impl<T: DeviceRepr> GpuBuffer<T> {
             .map_err(|e| driver_err("copy_range_from_host", e))?;
         device.count_upload();
         Ok(())
-    }
-
-    /// Copy `len` elements from `src[src_offset..]` into `self[dst_offset..]` on the device.
-    #[cfg(feature = "distributed")]
-    pub(crate) fn copy_range_from_device(
-        &mut self,
-        device: &GpuDevice,
-        dst_offset: usize,
-        src: &GpuBuffer<T>,
-        src_offset: usize,
-        len: usize,
-    ) -> Result<()> {
-        if len == 0 {
-            return Ok(());
-        }
-        assert!(src_offset + len <= src.slice.len() && dst_offset + len <= self.slice.len());
-        let stream = device.stream()?;
-        let src_view = src.slice.slice(src_offset..src_offset + len);
-        let mut dst_view = self.slice.slice_mut(dst_offset..dst_offset + len);
-        stream
-            .memcpy_dtod(&src_view, &mut dst_view)
-            .map_err(|e| driver_err("copy_range_from_device", e))
     }
 
     /// Synchronize the device stream and return the raw device address of element `offset`.

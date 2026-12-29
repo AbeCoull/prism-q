@@ -22,6 +22,19 @@ use crate::error::{PrismError, Result};
 use crate::gates::{Gate, GeneratorKind};
 use crate::hash::{FxBuildHasher, FxHashMap};
 use crate::observable::PauliObservable;
+use crate::pauli::PauliTerm;
+
+mod arena;
+mod compiled;
+mod eval;
+mod flagged;
+
+use arena::compact_arena;
+pub(crate) use compiled::{CompiledPauliGradient, gates_reaching};
+#[cfg(feature = "parallel")]
+pub(super) use eval::splits_evaluations;
+pub(super) use eval::{DagScratch, LANES, Lanes, TrigTable, ValueProgram};
+pub(super) use flagged::{ArenaLimits, Built, SharedEdges, compile_flagged};
 
 const CONST_SLOT: u32 = 0;
 const MAX_INLINE_FANIN: usize = 8;
@@ -146,7 +159,6 @@ enum DagStep {
 pub struct PauliDagAd {
     num_params: usize,
     num_slots: usize,
-    num_rot_steps: usize,
     const_offset: f64,
     readout: Vec<(u32, f64)>,
     steps: Vec<DagStep>,
@@ -183,9 +195,9 @@ impl PauliDagAd {
         let n = circuit.num_qubits;
         with_spd_key!(n, K => compile_typed::<K>(
             n,
-            hamiltonian,
+            hamiltonian.terms(),
             params.num_slots(),
-            &ops,
+            ops.iter().rev(),
             options,
         ))
     }
@@ -242,127 +254,11 @@ impl PauliDagAd {
     }
 
     fn evaluate_inner(&self, values: Option<&[f64]>) -> PauliDagGradient {
-        if self.num_slots == 0 || self.readout.is_empty() {
-            return PauliDagGradient {
-                value: self.const_offset,
-                gradient: vec![0.0; self.num_params],
-                peak_terms: self.peak_terms,
-                l1_discarded: self.l1_discarded,
-                l2_discarded: self.l2_discarded,
-                exact: self.exact,
-            };
-        }
-
-        let mut vals = vec![0.0_f64; self.num_slots];
-        vals[CONST_SLOT as usize] = 1.0;
-
-        let mut trig: SmallVecArray<[(f64, f64); 64]> =
-            SmallVecArray::with_capacity(self.num_rot_steps);
-
-        for step in &self.steps {
-            match *step {
-                DagStep::Static {
-                    edge_start,
-                    edge_end,
-                } => {
-                    for e in &self.static_edges[edge_start as usize..edge_end as usize] {
-                        vals[e.dst as usize] += e.coeff * vals[e.src as usize];
-                    }
-                }
-                DagStep::Rot {
-                    link_start,
-                    link_end,
-                    template_angle,
-                    cos_start,
-                    cos_end,
-                    sin_pos_start,
-                    sin_pos_end,
-                    sin_neg_start,
-                    sin_neg_end,
-                } => {
-                    let theta = match values {
-                        Some(v) => {
-                            let last = self.rot_links[(link_end - 1) as usize];
-                            last.scale * v[last.slot as usize] + last.offset
-                        }
-                        None => template_angle,
-                    };
-                    let (s, c) = theta.sin_cos();
-                    trig.push((s, c));
-                    let _ = link_start;
-                    for e in &self.cos_edges[cos_start as usize..cos_end as usize] {
-                        vals[e.dst as usize] += c * vals[e.src as usize];
-                    }
-                    for e in &self.sin_pos_edges[sin_pos_start as usize..sin_pos_end as usize] {
-                        vals[e.dst as usize] += s * vals[e.src as usize];
-                    }
-                    for e in &self.sin_neg_edges[sin_neg_start as usize..sin_neg_end as usize] {
-                        vals[e.dst as usize] -= s * vals[e.src as usize];
-                    }
-                }
-            }
-        }
-
-        let mut value = self.const_offset;
-        let mut adj = vec![0.0_f64; self.num_slots];
-        for &(slot, w) in &self.readout {
-            value += w * vals[slot as usize];
-            adj[slot as usize] += w;
-        }
-
-        let mut grad = vec![0.0_f64; self.num_params];
-        let mut trig_idx = trig.len();
-        for step in self.steps.iter().rev() {
-            match *step {
-                DagStep::Static {
-                    edge_start,
-                    edge_end,
-                } => {
-                    for e in &self.static_edges[edge_start as usize..edge_end as usize] {
-                        adj[e.src as usize] += e.coeff * adj[e.dst as usize];
-                    }
-                }
-                DagStep::Rot {
-                    link_start,
-                    link_end,
-                    cos_start,
-                    cos_end,
-                    sin_pos_start,
-                    sin_pos_end,
-                    sin_neg_start,
-                    sin_neg_end,
-                    ..
-                } => {
-                    trig_idx -= 1;
-                    let (s, c) = trig[trig_idx];
-                    let mut d_cos = 0.0_f64;
-                    let mut d_sin = 0.0_f64;
-                    for e in &self.cos_edges[cos_start as usize..cos_end as usize] {
-                        let a = adj[e.dst as usize];
-                        adj[e.src as usize] += c * a;
-                        d_cos += vals[e.src as usize] * a;
-                    }
-                    for e in &self.sin_pos_edges[sin_pos_start as usize..sin_pos_end as usize] {
-                        let a = adj[e.dst as usize];
-                        adj[e.src as usize] += s * a;
-                        d_sin += vals[e.src as usize] * a;
-                    }
-                    for e in &self.sin_neg_edges[sin_neg_start as usize..sin_neg_end as usize] {
-                        let a = adj[e.dst as usize];
-                        adj[e.src as usize] -= s * a;
-                        d_sin -= vals[e.src as usize] * a;
-                    }
-                    let d_theta = d_sin * c - d_cos * s;
-                    for link in &self.rot_links[link_start as usize..link_end as usize] {
-                        grad[link.slot as usize] += link.scale * d_theta;
-                    }
-                }
-            }
-        }
-
+        let mut gradient = vec![0.0_f64; self.num_params];
+        let value = self.accumulate(values, &mut gradient, &mut DagScratch::default());
         PauliDagGradient {
             value,
-            gradient: grad,
+            gradient,
             peak_terms: self.peak_terms,
             l1_discarded: self.l1_discarded,
             l2_discarded: self.l2_discarded,
@@ -738,6 +634,13 @@ struct ArenaBuilder {
 }
 
 impl ArenaBuilder {
+    fn num_edges(&self) -> usize {
+        self.static_edges.len()
+            + self.cos_edges.len()
+            + self.sin_pos_edges.len()
+            + self.sin_neg_edges.len()
+    }
+
     fn new() -> Self {
         Self {
             next_slot: CONST_SLOT + 1,
@@ -760,6 +663,51 @@ impl ArenaBuilder {
                 operation: "compiled Pauli-DAG arena exceeded u32::MAX slots".into(),
             })?;
         Ok(id)
+    }
+
+    /// Where the cosine, positive sine and negative sine edges of the next rotation begin.
+    #[inline]
+    fn rotation_marks(&self) -> Result<[u32; 3]> {
+        Ok([
+            u32::try_from(self.cos_edges.len()).map_err(edge_overflow)?,
+            u32::try_from(self.sin_pos_edges.len()).map_err(edge_overflow)?,
+            u32::try_from(self.sin_neg_edges.len()).map_err(edge_overflow)?,
+        ])
+    }
+
+    /// Close the rotation whose edges were written since `start`.
+    #[inline]
+    fn push_rotation(
+        &mut self,
+        start: [u32; 3],
+        links: &[ParamLink],
+        template_angle: f64,
+    ) -> Result<()> {
+        let end = self.rotation_marks()?;
+        let link_start = u32::try_from(self.rot_links.len()).map_err(edge_overflow)?;
+        for &link in links {
+            let slot = u32::try_from(link.slot).map_err(|_| PrismError::InvalidParameter {
+                message: format!("parameter slot {} exceeds u32::MAX", link.slot),
+            })?;
+            self.rot_links.push(RotLink {
+                slot,
+                scale: link.scale,
+                offset: link.offset,
+            });
+        }
+        let link_end = u32::try_from(self.rot_links.len()).map_err(edge_overflow)?;
+        self.steps.push(DagStep::Rot {
+            link_start,
+            link_end,
+            template_angle,
+            cos_start: start[0],
+            cos_end: end[0],
+            sin_pos_start: start[1],
+            sin_pos_end: end[1],
+            sin_neg_start: start[2],
+            sin_neg_end: end[2],
+        });
+        Ok(())
     }
 
     fn flush_deps_subset<K>(
@@ -871,18 +819,19 @@ impl<K: SpdKey> CompileScratch<K> {
     }
 }
 
-fn compile_typed<K: SpdKey>(
+/// Compile against `ops`, last gate first.
+fn compile_typed<'a, K: SpdKey>(
     num_qubits: usize,
-    hamiltonian: &PauliObservable,
+    hamiltonian: &[(f64, Vec<PauliTerm>)],
     num_params: usize,
-    ops: &[DagOp],
+    ops: impl Iterator<Item = &'a DagOp>,
     options: &PauliDagOptions,
 ) -> Result<PauliDagAd> {
     let num_words = num_qubits.div_ceil(64).max(1);
     let zeros: SmallVec<[u64; 2]> = smallvec![0u64; num_words];
 
-    let mut terms: Vec<ActiveTerm<K>> = Vec::with_capacity(hamiltonian.num_terms());
-    for (coeff, factors) in hamiltonian.terms() {
+    let mut terms: Vec<ActiveTerm<K>> = Vec::with_capacity(hamiltonian.len());
+    for (coeff, factors) in hamiltonian {
         if *coeff == 0.0 {
             continue;
         }
@@ -909,6 +858,8 @@ fn compile_typed<K: SpdKey>(
     }
 
     let max_terms = options.effective_max_terms();
+    // Only pruning reads the magnitudes of the strings.
+    let track = max_terms != 0;
     let prune_threshold = options.prune_threshold;
     let mut discard = SpdDiscardStats::default();
     let mut any_pruned = false;
@@ -925,7 +876,7 @@ fn compile_typed<K: SpdKey>(
     let mut builder = ArenaBuilder::new();
     let mut scratch = CompileScratch::<K>::new(num_words);
 
-    for op in ops.iter().rev() {
+    for op in ops {
         if terms.is_empty() {
             break;
         }
@@ -933,6 +884,7 @@ fn compile_typed<K: SpdKey>(
             DagOp::StaticGate(gate, targets) => {
                 if let Some(rot) = static_rotation_spec(gate, targets, num_words) {
                     apply_static_rotation(
+                        track,
                         &mut terms,
                         &mut scratch,
                         &rot.gx,
@@ -962,6 +914,7 @@ fn compile_typed<K: SpdKey>(
                     .expect("validated trainable gate carries a Pauli generator");
                 let (gx, gz, num_y) = generator_words(kind, targets, num_words);
                 apply_trainable_rotation(
+                    track,
                     &mut terms,
                     &mut builder,
                     &mut scratch,
@@ -1055,7 +1008,9 @@ fn enforce_pruning<K>(
     Ok(())
 }
 
+#[inline(always)]
 fn apply_static_rotation<K: SpdKey>(
+    track: bool,
     terms: &mut Vec<ActiveTerm<K>>,
     scratch: &mut CompileScratch<K>,
     gx: &[u64],
@@ -1091,10 +1046,12 @@ fn apply_static_rotation<K: SpdKey>(
                 let deps_i = terms[i].deps.clone();
                 let deps_j = terms[j].deps.clone();
 
-                terms[i].val = vi * cos - s_i * vj * sin;
-                terms[j].val = vj * cos + s_i * vi * sin;
-                terms[i].dmag = (di * cos).hypot(dj * sin);
-                terms[j].dmag = (dj * cos).hypot(di * sin);
+                if track {
+                    terms[i].val = vi * cos - s_i * vj * sin;
+                    terms[j].val = vj * cos + s_i * vi * sin;
+                    terms[i].dmag = (di * cos).hypot(dj * sin);
+                    terms[j].dmag = (dj * cos).hypot(di * sin);
+                }
 
                 let mut new_i = scaled_deps(&deps_i, cos);
                 add_scaled_deps(&mut new_i, &deps_j, -s_i * sin);
@@ -1133,7 +1090,9 @@ fn apply_static_rotation<K: SpdKey>(
 }
 
 #[allow(clippy::too_many_arguments)]
+#[inline(always)]
 fn apply_trainable_rotation<K: SpdKey>(
+    track: bool,
     terms: &mut Vec<ActiveTerm<K>>,
     builder: &mut ArenaBuilder,
     scratch: &mut CompileScratch<K>,
@@ -1150,9 +1109,7 @@ fn apply_trainable_rotation<K: SpdKey>(
     builder.flush_term_deps(terms, &scratch.in_support)?;
 
     let (s0, c0) = template_angle.sin_cos();
-    let cos_start = u32::try_from(builder.cos_edges.len()).map_err(edge_overflow)?;
-    let sin_pos_start = u32::try_from(builder.sin_pos_edges.len()).map_err(edge_overflow)?;
-    let sin_neg_start = u32::try_from(builder.sin_neg_edges.len()).map_err(edge_overflow)?;
+    let start = builder.rotation_marks()?;
 
     for k in 0..scratch.in_support.len() {
         let i = scratch.in_support[k];
@@ -1193,14 +1150,16 @@ fn apply_trainable_rotation<K: SpdKey>(
                     });
                 }
 
-                let (vi, vj) = (terms[i].val, terms[j].val);
-                let (di, dj) = (terms[i].dmag, terms[j].dmag);
-                terms[i].val = vi * c0 - s_i * vj * s0;
-                terms[j].val = vj * c0 + s_i * vi * s0;
-                let d_self_i = (-vi * s0 - s_i * vj * c0).abs();
-                let d_self_j = (-vj * s0 + s_i * vi * c0).abs();
-                terms[i].dmag = (di * c0).hypot(dj * s0).max(d_self_i);
-                terms[j].dmag = (dj * c0).hypot(di * s0).max(d_self_j);
+                if track {
+                    let (vi, vj) = (terms[i].val, terms[j].val);
+                    let (di, dj) = (terms[i].dmag, terms[j].dmag);
+                    terms[i].val = vi * c0 - s_i * vj * s0;
+                    terms[j].val = vj * c0 + s_i * vi * s0;
+                    let d_self_i = (-vi * s0 - s_i * vj * c0).abs();
+                    let d_self_j = (-vj * s0 + s_i * vi * c0).abs();
+                    terms[i].dmag = (di * c0).hypot(dj * s0).max(d_self_i);
+                    terms[j].dmag = (dj * c0).hypot(di * s0).max(d_self_j);
+                }
                 terms[i].deps.clear();
                 terms[i].deps.push((dst_i, 1.0));
                 terms[j].deps.clear();
@@ -1248,34 +1207,7 @@ fn apply_trainable_rotation<K: SpdKey>(
         }
     }
 
-    let cos_end = u32::try_from(builder.cos_edges.len()).map_err(edge_overflow)?;
-    let sin_pos_end = u32::try_from(builder.sin_pos_edges.len()).map_err(edge_overflow)?;
-    let sin_neg_end = u32::try_from(builder.sin_neg_edges.len()).map_err(edge_overflow)?;
-    let link_start = u32::try_from(builder.rot_links.len()).map_err(edge_overflow)?;
-    for &link in links {
-        let slot = u32::try_from(link.slot).map_err(|_| PrismError::InvalidParameter {
-            message: format!("parameter slot {} exceeds u32::MAX", link.slot),
-        })?;
-        builder.rot_links.push(RotLink {
-            slot,
-            scale: link.scale,
-            offset: link.offset,
-        });
-    }
-    let link_end = u32::try_from(builder.rot_links.len()).map_err(edge_overflow)?;
-
-    builder.steps.push(DagStep::Rot {
-        link_start,
-        link_end,
-        template_angle,
-        cos_start,
-        cos_end,
-        sin_pos_start,
-        sin_pos_end,
-        sin_neg_start,
-        sin_neg_end,
-    });
-    Ok(())
+    builder.push_rotation(start, links, template_angle)
 }
 
 fn edge_overflow(_: std::num::TryFromIntError) -> PrismError {
@@ -1473,216 +1405,6 @@ fn add_identity_branches<K: SpdKey>(
                 add_scaled_deps(&mut terms[j].deps, &src_deps, weight);
             }
         }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn compact_arena(
-    num_params: usize,
-    const_offset: f64,
-    raw_readout: Vec<(u32, f64)>,
-    builder: ArenaBuilder,
-    peak_terms: usize,
-    l1_discarded: f64,
-    l2_discarded: f64,
-    exact: bool,
-) -> PauliDagAd {
-    if raw_readout.is_empty() {
-        return PauliDagAd {
-            num_params,
-            num_slots: 0,
-            num_rot_steps: 0,
-            const_offset,
-            readout: Vec::new(),
-            steps: Vec::new(),
-            rot_links: Vec::new(),
-            static_edges: Vec::new(),
-            cos_edges: Vec::new(),
-            sin_pos_edges: Vec::new(),
-            sin_neg_edges: Vec::new(),
-            peak_terms,
-            l1_discarded,
-            l2_discarded,
-            exact,
-        };
-    }
-
-    let raw_slots = builder.next_slot as usize;
-    let mut alive = vec![false; raw_slots];
-    for &(slot, _) in &raw_readout {
-        alive[slot as usize] = true;
-    }
-
-    for step in builder.steps.iter().rev() {
-        match *step {
-            DagStep::Static {
-                edge_start,
-                edge_end,
-            } => {
-                for e in &builder.static_edges[edge_start as usize..edge_end as usize] {
-                    if alive[e.dst as usize] {
-                        alive[e.src as usize] = true;
-                    }
-                }
-            }
-            DagStep::Rot {
-                cos_start,
-                cos_end,
-                sin_pos_start,
-                sin_pos_end,
-                sin_neg_start,
-                sin_neg_end,
-                ..
-            } => {
-                for e in &builder.cos_edges[cos_start as usize..cos_end as usize] {
-                    if alive[e.dst as usize] {
-                        alive[e.src as usize] = true;
-                    }
-                }
-                for e in &builder.sin_pos_edges[sin_pos_start as usize..sin_pos_end as usize] {
-                    if alive[e.dst as usize] {
-                        alive[e.src as usize] = true;
-                    }
-                }
-                for e in &builder.sin_neg_edges[sin_neg_start as usize..sin_neg_end as usize] {
-                    if alive[e.dst as usize] {
-                        alive[e.src as usize] = true;
-                    }
-                }
-            }
-        }
-    }
-
-    let mut remap = vec![u32::MAX; raw_slots];
-    remap[CONST_SLOT as usize] = CONST_SLOT;
-    let mut next_id = CONST_SLOT + 1;
-    for s in 1..raw_slots {
-        if alive[s] {
-            remap[s] = next_id;
-            next_id += 1;
-        }
-    }
-
-    let mut steps = Vec::with_capacity(builder.steps.len());
-    let mut rot_links = Vec::with_capacity(builder.rot_links.len());
-    let mut static_edges = Vec::new();
-    let mut cos_edges = Vec::new();
-    let mut sin_pos_edges = Vec::new();
-    let mut sin_neg_edges = Vec::new();
-    let mut num_rot_steps = 0usize;
-
-    for step in builder.steps {
-        match step {
-            DagStep::Static {
-                edge_start,
-                edge_end,
-            } => {
-                let start = static_edges.len() as u32;
-                for e in &builder.static_edges[edge_start as usize..edge_end as usize] {
-                    if alive[e.dst as usize] {
-                        static_edges.push(StaticEdge {
-                            dst: remap[e.dst as usize],
-                            src: remap[e.src as usize],
-                            coeff: e.coeff,
-                        });
-                    }
-                }
-                let end = static_edges.len() as u32;
-                if end > start {
-                    steps.push(DagStep::Static {
-                        edge_start: start,
-                        edge_end: end,
-                    });
-                }
-            }
-            DagStep::Rot {
-                link_start,
-                link_end,
-                template_angle,
-                cos_start,
-                cos_end,
-                sin_pos_start,
-                sin_pos_end,
-                sin_neg_start,
-                sin_neg_end,
-            } => {
-                let cs = cos_edges.len() as u32;
-                for e in &builder.cos_edges[cos_start as usize..cos_end as usize] {
-                    if alive[e.dst as usize] {
-                        cos_edges.push(RotEdge {
-                            dst: remap[e.dst as usize],
-                            src: remap[e.src as usize],
-                        });
-                    }
-                }
-                let ce = cos_edges.len() as u32;
-
-                let ps = sin_pos_edges.len() as u32;
-                for e in &builder.sin_pos_edges[sin_pos_start as usize..sin_pos_end as usize] {
-                    if alive[e.dst as usize] {
-                        sin_pos_edges.push(RotEdge {
-                            dst: remap[e.dst as usize],
-                            src: remap[e.src as usize],
-                        });
-                    }
-                }
-                let pe = sin_pos_edges.len() as u32;
-
-                let ns = sin_neg_edges.len() as u32;
-                for e in &builder.sin_neg_edges[sin_neg_start as usize..sin_neg_end as usize] {
-                    if alive[e.dst as usize] {
-                        sin_neg_edges.push(RotEdge {
-                            dst: remap[e.dst as usize],
-                            src: remap[e.src as usize],
-                        });
-                    }
-                }
-                let ne = sin_neg_edges.len() as u32;
-
-                if ce > cs || pe > ps || ne > ns {
-                    let ls = rot_links.len() as u32;
-                    rot_links.extend_from_slice(
-                        &builder.rot_links[link_start as usize..link_end as usize],
-                    );
-                    let le = rot_links.len() as u32;
-                    num_rot_steps += 1;
-                    steps.push(DagStep::Rot {
-                        link_start: ls,
-                        link_end: le,
-                        template_angle,
-                        cos_start: cs,
-                        cos_end: ce,
-                        sin_pos_start: ps,
-                        sin_pos_end: pe,
-                        sin_neg_start: ns,
-                        sin_neg_end: ne,
-                    });
-                }
-            }
-        }
-    }
-
-    let readout = raw_readout
-        .into_iter()
-        .map(|(slot, w)| (remap[slot as usize], w))
-        .collect();
-
-    PauliDagAd {
-        num_params,
-        num_slots: next_id as usize,
-        num_rot_steps,
-        const_offset,
-        readout,
-        steps,
-        rot_links,
-        static_edges,
-        cos_edges,
-        sin_pos_edges,
-        sin_neg_edges,
-        peak_terms,
-        l1_discarded,
-        l2_discarded,
-        exact,
     }
 }
 

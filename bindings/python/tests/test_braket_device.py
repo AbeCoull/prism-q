@@ -3,6 +3,7 @@
 import math
 import subprocess
 import sys
+from collections import Counter
 
 import numpy as np
 import pytest
@@ -15,6 +16,9 @@ from braket.circuits.noise_model import GateCriteria, NoiseModel
 from braket.circuits.noises import BitFlip
 from braket.devices import LocalSimulator
 from braket.ir.openqasm import Program as OpenQASMProgram
+from braket.program_sets import ProgramSet
+from braket.tasks import GateModelQuantumTaskResult
+from prism_q.braket import PrismQSimulator
 
 
 def test_entry_point_is_registered_and_lazy():
@@ -97,6 +101,38 @@ def test_partial_and_reordered_measurements():
     assert pq_asym.measured_qubits == sv_asym.measured_qubits == [2, 0]
 
 
+def test_measurement_values_dtype_and_column_order():
+    circuit = Circuit().i(0).x(1).h(2).cnot(2, 3).measure([3, 0, 1, 2])
+    result = LocalSimulator("prism_q").run(circuit, shots=200, seed=42).result()
+    measurements = result.measurements
+    assert measurements.dtype == np.dtype(int)
+    assert measurements.shape == (200, 4)
+    assert result.measured_qubits == [3, 0, 1, 2]
+    assert not measurements[:, 1].any()
+    assert measurements[:, 2].all()
+    assert np.array_equal(measurements[:, 0], measurements[:, 3])
+    assert set(result.measurement_counts) == {"0010", "1011"}
+    assert result.measurement_counts == Counter(
+        "".join(map(str, row)) for row in measurements.tolist()
+    )
+
+
+def test_measurements_survive_json_and_program_sets():
+    # Braket's result schema accepts rows as lists only, and JSON cannot hold NumPy values.
+    source = "OPENQASM 3.0;\nqubit[3] q;\nbit[2] b;\nx q[2];\nb[0] = measure q[2];\nb[1] = measure q[0];\n"
+    raw = PrismQSimulator().run(OpenQASMProgram(source=source), shots=20)
+    assert raw.measurements == [[1, 0]] * 20
+    assert {type(bit) for row in raw.measurements for bit in row} == {int}
+    parsed = GateModelQuantumTaskResult.from_string(raw.json())
+    assert parsed.measurements.tolist() == raw.measurements
+    assert parsed.measured_qubits == [2, 0]
+
+    programs = ProgramSet([Circuit().x(2).measure([2, 0])], shots_per_executable=20)
+    entry = LocalSimulator("prism_q").run(programs).result()[0][0]
+    assert entry.measurements.tolist() == raw.measurements
+    assert entry.counts == {"10": 20}
+
+
 def test_free_parameters_match_braket_sv():
     theta = FreeParameter("theta")
     circuit = Circuit().rx(0, theta).probability()
@@ -157,6 +193,38 @@ def test_mid_circuit_measurement_branching():
     sv = LocalSimulator("braket_sv").run(program, shots=200).result()
     assert set(pq.measurement_counts) == {"00", "11"}
     assert pq.measured_qubits == sv.measured_qubits == [0, 1]
+
+
+def _drawn(circuit, **kwargs):
+    """Measurements and sampled result values of one 64-shot run."""
+    result = LocalSimulator("prism_q").run(circuit, shots=64, **kwargs).result()
+    return result.measurements.tolist(), [np.asarray(v).tolist() for v in result.values]
+
+
+def test_runs_without_a_seed_draw_afresh():
+    circuit = Circuit()
+    for q in range(8):
+        circuit.h(q)
+    # 512 fair bits a run, so two equal runs mean a repeated seed.
+    first, _ = _drawn(circuit)
+    second, _ = _drawn(circuit)
+    assert first != second
+
+    circuit.sample(observables.Z())
+    first, first_values = _drawn(circuit)
+    second, second_values = _drawn(circuit)
+    assert first != second
+    assert first_values != second_values
+
+
+def test_a_seed_repeats_a_run():
+    circuit = Circuit()
+    for q in range(8):
+        circuit.h(q)
+    circuit.sample(observables.Z())
+    for seed in (0, 7):
+        assert _drawn(circuit, seed=seed) == _drawn(circuit, seed=seed)
+    assert _drawn(circuit, seed=0) != _drawn(circuit, seed=7)
 
 
 def test_clifford_circuit_beyond_statevector_limit():

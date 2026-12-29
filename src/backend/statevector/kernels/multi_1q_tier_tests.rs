@@ -149,7 +149,7 @@ fn gathered_routes_match_per_gate_application() {
             }
             let mut backend = StatevectorBackend::new(42);
             backend.init(num_qubits, 0).unwrap();
-            backend.state.copy_from_slice(&start);
+            backend.state_vector_mut().copy_from_slice(&start);
             backend.apply_multi_1q(&gates);
             let label = format!("{num_qubits}q targets {targets:?}");
             assert_matches(&backend.state, &expected, &label);
@@ -193,7 +193,7 @@ fn run_multi_2q_reference(
 ) -> Vec<Complex64> {
     let mut reference = StatevectorBackend::new(42);
     reference.init(num_qubits, 0).unwrap();
-    reference.state.copy_from_slice(start);
+    reference.state_vector_mut().copy_from_slice(start);
     for &(q0, q1, ref mat) in gates {
         reference.apply_fused_2q(q0, q1, mat);
     }
@@ -207,7 +207,7 @@ fn run_multi_2q_batched(
 ) -> (Vec<Complex64>, usize) {
     let mut batched = StatevectorBackend::new(42);
     batched.init(num_qubits, 0).unwrap();
-    batched.state.copy_from_slice(start);
+    batched.state_vector_mut().copy_from_slice(start);
     let _ = crate::backend::statevector::sweeps::take_ticks();
     batched.apply_multi_2q(gates);
     let ticks = crate::backend::statevector::sweeps::take_ticks();

@@ -363,6 +363,29 @@ impl Damping {
     }
 }
 
+/// Headroom over one in the `P(1)` a no-jump pass reads, which rounding can lift past
+/// one. A damping draw at or above `gamma * (1 + P1_HEADROOM)` takes the no-jump pass
+/// for any such `P(1)`.
+pub(super) const P1_HEADROOM: f64 = 1e-6;
+
+impl PreparedChannel {
+    /// The damping whose no-jump branch this channel takes on a draw at or above
+    /// `gamma * (1 + P1_HEADROOM)`: amplitude or phase damping, or thermal relaxation
+    /// at zero temperature.
+    pub(super) fn no_jump(&self) -> Option<Damping> {
+        match self {
+            Self::AmplitudeDamping(damping) | Self::PhaseDamping(damping) => Some(*damping),
+            Self::Thermal(branches) if branches.excited == 0.0 && branches.cold_keep > 0.0 => {
+                Some(Damping {
+                    gamma: branches.relax + branches.dephase,
+                    keep: branches.cold_keep,
+                })
+            }
+            _ => None,
+        }
+    }
+}
+
 pub(crate) use crate::circuit::noise::{Kraus1q, ThermalBranches, kdagger_k};
 
 /// A two-qubit Kraus operator, indexed as [`NoiseChannel::Kraus2q`] is, with its

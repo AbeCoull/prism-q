@@ -67,6 +67,18 @@ impl crate::backend::sealed::Sealed for StatevectorBackend {
         Some(p1)
     }
 
+    fn renormalize(&mut self) {
+        if self.is_gpu_resident() {
+            return;
+        }
+        #[cfg(test)]
+        super::sweeps::tick();
+        self.pending_norm = 1.0 / crate::backend::state_norm_sqr(&self.state).sqrt();
+        if self.pending_norm > MAX_PENDING_NORM {
+            self.fold_pending_norm();
+        }
+    }
+
     #[cfg(feature = "gpu")]
     fn damp_on_device(
         &mut self,

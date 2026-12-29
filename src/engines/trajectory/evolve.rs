@@ -2,6 +2,7 @@
 
 use std::marker::PhantomData;
 
+use num_complex::Complex64;
 use rand_chacha::ChaCha8Rng;
 use smallvec::smallvec;
 
@@ -19,7 +20,7 @@ use super::channels::{
 };
 use super::prepared::TWO_QUBIT_PAULIS;
 use super::prepared::{
-    MemorySpec, PauliOp, PreparedChannel, PreparedEvent, PreparedNoise, ShotReadout,
+    MemorySpec, P1_HEADROOM, PauliOp, PreparedChannel, PreparedEvent, PreparedNoise, ShotReadout,
     apply_pauli_op, apply_readout_errors, flip_written_bit,
 };
 
@@ -619,9 +620,17 @@ fn evolve_noisy_gpu_tiled(
 /// Minimum register width at which modified spans run host fusion again.
 const HOST_TRAJ_REFUSE_MIN_QUBITS: usize = 14;
 
+/// No-jump weight at which a span flushes before its raw amplitudes near the subnormal
+/// range.
+const MIN_FOLDED_WEIGHT: f64 = 1e-64;
+
 /// Buffer unitary gates and sampled Pauli or single-qubit coherent faults into contiguous
 /// spans on a host `StatevectorBackend`. Clean runs replay `fused_clean`, and modified
 /// spans fuse at or above [`HOST_TRAJ_REFUSE_MIN_QUBITS`].
+///
+/// There a damping draw too high to jump for any `P(1)` joins the span as the raw
+/// `diag(1, keep)`, and the flush normalizes once. Any other damping draw flushes and
+/// reads its `P(1)`.
 fn evolve_noisy_host_fused(
     backend: &mut dyn Backend,
     circuit: &Circuit,
@@ -634,12 +643,14 @@ fn evolve_noisy_host_fused(
     let mut span: Vec<Instruction> = Vec::new();
     let mut span_start = from;
     let mut span_modified = false;
+    let mut folded_weight = 1.0f64;
+    let folds = circuit.num_qubits >= HOST_TRAJ_REFUSE_MIN_QUBITS;
 
-    let flush = |backend: &mut dyn Backend,
-                 span: &mut Vec<Instruction>,
-                 start: usize,
-                 end: usize,
-                 modified: bool|
+    let flush_span = |backend: &mut dyn Backend,
+                      span: &mut Vec<Instruction>,
+                      start: usize,
+                      end: usize,
+                      modified: bool|
      -> Result<()> {
         if span.is_empty() {
             return Ok(());
@@ -669,6 +680,19 @@ fn evolve_noisy_host_fused(
         span.clear();
         res
     };
+    let flush = |backend: &mut dyn Backend,
+                 span: &mut Vec<Instruction>,
+                 start: usize,
+                 end: usize,
+                 modified: bool,
+                 folded_weight: &mut f64|
+     -> Result<()> {
+        flush_span(backend, span, start, end, modified)?;
+        if std::mem::replace(folded_weight, 1.0) < 1.0 {
+            backend.renormalize();
+        }
+        Ok(())
+    };
 
     let push_pauli = |span: &mut Vec<Instruction>, qubit: usize, op: PauliOp| -> bool {
         let gate = match op {
@@ -691,7 +715,7 @@ fn evolve_noisy_host_fused(
                 | PreparedChannel::Pauli(_)
                 | PreparedChannel::PauliPair { .. }
                 | PreparedChannel::Unitary1q(_)
-        )
+        ) || (folds && e.channel.no_jump().is_some())
     };
 
     for (offset, (instr, events)) in circuit.instructions[from..]
@@ -712,7 +736,14 @@ fn evolve_noisy_host_fused(
         match instr {
             Instruction::Gate { .. } | Instruction::Barrier { .. } => span.push(instr.clone()),
             _ => {
-                flush(backend, &mut span, span_start, idx, span_modified)?;
+                flush(
+                    backend,
+                    &mut span,
+                    span_start,
+                    idx,
+                    span_modified,
+                    &mut folded_weight,
+                )?;
                 backend.apply(instr)?;
                 span_start = idx + 1;
                 span_modified = false;
@@ -745,8 +776,39 @@ fn evolve_noisy_host_fused(
                     });
                     span_modified = true;
                 }
-                _ => {
-                    flush(backend, &mut span, span_start, idx + 1, span_modified)?;
+                channel => {
+                    if folds && let Some(damping) = channel.no_jump() {
+                        let mut ahead = rng.clone();
+                        let draw: f64 = rand::RngExt::random(&mut ahead);
+                        if draw >= damping.gamma * (1.0 + P1_HEADROOM) {
+                            *rng = ahead;
+                            span.push(no_jump_gate(event.qubits[0], damping.keep));
+                            span_modified = true;
+                            folded_weight *= damping.keep * damping.keep;
+                            if folded_weight >= MIN_FOLDED_WEIGHT {
+                                continue;
+                            }
+                            flush(
+                                backend,
+                                &mut span,
+                                span_start,
+                                idx + 1,
+                                true,
+                                &mut folded_weight,
+                            )?;
+                            span_start = idx + 1;
+                            span_modified = false;
+                            continue;
+                        }
+                    }
+                    flush(
+                        backend,
+                        &mut span,
+                        span_start,
+                        idx + 1,
+                        span_modified,
+                        &mut folded_weight,
+                    )?;
                     apply_noise_event(backend, event, rng)?;
                     span_start = idx + 1;
                     span_modified = false;
@@ -754,7 +816,25 @@ fn evolve_noisy_host_fused(
             }
         }
     }
-    flush(backend, &mut span, span_start, total_len, span_modified)
+    flush(
+        backend,
+        &mut span,
+        span_start,
+        total_len,
+        span_modified,
+        &mut folded_weight,
+    )
+}
+
+fn no_jump_gate(qubit: usize, keep: f64) -> Instruction {
+    let zero = Complex64::new(0.0, 0.0);
+    Instruction::Gate {
+        gate: Gate::Fused(Box::new([
+            [Complex64::new(1.0, 0.0), zero],
+            [zero, Complex64::new(keep, 0.0)],
+        ])),
+        targets: smallvec![qubit],
+    }
 }
 
 /// Measurements and resets in `instructions`, guarded bodies included.

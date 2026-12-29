@@ -621,6 +621,25 @@ fn bench_noisy_sampling(c: &mut Criterion) {
         );
     }
 
+    // Entangled past the bond bound of the low-bond MPS route, so damping stays on the
+    // statevector and every shot that jumps finishes on its own.
+    for (n, shots) in [(16, 256), (20, 16)] {
+        let brickwork = with_terminal_measurements(circuits::brickwork_circuit(n, 20, SEED));
+        let damping = prism_q::NoiseModel::with_amplitude_damping(&brickwork, gamma);
+        bench_noisy_shots(
+            &mut group,
+            BenchmarkId::new(
+                "trajectory_amplitude_damping",
+                format!("brickwork_{n}q_d20_g1e-3_{shots}"),
+            ),
+            BackendKind::Auto,
+            &brickwork,
+            &damping,
+            shots,
+            SEED,
+        );
+    }
+
     group.finish();
 }
 

@@ -863,6 +863,74 @@ fn host_fused_trajectory_matches_eager_under_high_p_unitary1q_and_damping() {
     }
 }
 
+// The three channels with a diagonal no-jump branch on every gate target, at a rate
+// where shots mix folded draws, jumps, and draws that must read their weight.
+#[test]
+fn folded_no_jump_damping_matches_eager() {
+    use crate::engines::unified_pauli::PauliTerm;
+
+    let n = 14usize;
+    let circuit = crate::circuits::brickwork_circuit(n, 6, 42);
+    let obs = vec![
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::x(2)],
+        vec![PauliTerm::z(5), PauliTerm::z(6)],
+    ];
+    let limits = ResolvedLimits::process_default();
+    let channels = [
+        NoiseChannel::AmplitudeDamping { gamma: 0.02 },
+        NoiseChannel::PhaseDamping { gamma: 0.02 },
+        NoiseChannel::ThermalRelaxation {
+            t1: 30.0,
+            t2: 50.0,
+            gate_time: 0.5,
+            excited_population: 0.0,
+        },
+    ];
+    for channel in channels {
+        let mut noise = NoiseModel::with_amplitude_damping(&circuit, 0.02);
+        for event in noise.after_gate.iter_mut().flatten() {
+            event.channel = channel.clone();
+        }
+        let prepared = super::super::PreparedNoise::new(&noise);
+        for shot in 0..6 {
+            let shot_seed = crate::rng::mix_seed(42, shot);
+            let mut folded = StatevectorBackend::with_limits(42, &limits);
+            let mut eager = StatevectorBackend::with_limits(42, &limits);
+            folded.init(n, 0).unwrap();
+            eager.init(n, 0).unwrap();
+            let mut rng_a = super::super::noise_rng(shot_seed);
+            let mut rng_b = super::super::noise_rng(shot_seed);
+            super::super::evolve_noisy(&mut folded, &circuit, &prepared, 0, &[], &mut rng_a)
+                .unwrap();
+            super::super::evolve::evolve_noisy_eager::<super::super::channels::NoiseEvents>(
+                &mut eager,
+                &circuit,
+                &prepared,
+                0,
+                &[],
+                &mut rng_b,
+            )
+            .unwrap();
+            assert_eq!(
+                rand::RngExt::random::<u64>(&mut rng_a),
+                rand::RngExt::random::<u64>(&mut rng_b),
+                "{channel:?} shot {shot}: draw count"
+            );
+            let norm: f64 = folded.probabilities().unwrap().iter().sum();
+            assert!(
+                (norm - 1.0).abs() < 1e-12,
+                "{channel:?} shot {shot}: {norm}"
+            );
+            let va = folded.pauli_expectations(&obs).unwrap();
+            let vb = eager.pauli_expectations(&obs).unwrap();
+            for (a, b) in va.iter().zip(vb.iter()) {
+                assert!((a - b).abs() < 1e-11, "{channel:?} shot {shot}: {a} vs {b}");
+            }
+        }
+    }
+}
+
 #[test]
 fn pauli_groups_expectations_edge_cases_match_eager() {
     use crate::engines::unified_pauli::PauliTerm;

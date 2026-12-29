@@ -19,16 +19,11 @@ use super::evolve::finish_trajectory;
 use super::grouped::balanced_chunks;
 use super::grouped::{ShotRun, fold_replayed, inverse_cdf_statevector};
 use super::prepared::{
-    Damping, PreparedChannel, PreparedEvent, PreparedNoise, ShotReadout, apply_readout_errors,
-    noise_rng, written_readout,
+    Damping, P1_HEADROOM, PreparedChannel, PreparedEvent, PreparedNoise, ShotReadout,
+    apply_readout_errors, noise_rng, written_readout,
 };
 #[cfg(feature = "parallel")]
 use super::trajectories_split;
-
-/// Headroom over one in the `P(1)` a no-jump pass reads, which rounding can lift past
-/// one. A damping draw at or above `gamma * (1 + P1_HEADROOM)` takes the no-jump pass
-/// for any such `P(1)`.
-const P1_HEADROOM: f64 = 1e-6;
 
 /// What every shot still on a [`SharedPrefix`] does at one of its events.
 #[derive(Clone, Copy)]
@@ -53,27 +48,14 @@ impl SharedEvent {
                 bound: thresholds.xyz,
             },
             PreparedChannel::PauliPair { p, .. } => Self::Pauli { bound: *p },
-            PreparedChannel::AmplitudeDamping(damping) | PreparedChannel::PhaseDamping(damping) => {
+            channel => {
+                let damping = channel.no_jump()?;
                 Self::Damping {
                     qubit: event.qubits[0],
-                    damping: *damping,
+                    damping,
                     bound: damping.gamma * (1.0 + P1_HEADROOM),
                 }
             }
-            PreparedChannel::Thermal(branches)
-                if branches.excited == 0.0 && branches.cold_keep > 0.0 =>
-            {
-                let gamma = branches.relax + branches.dephase;
-                Self::Damping {
-                    qubit: event.qubits[0],
-                    damping: Damping {
-                        gamma,
-                        keep: branches.cold_keep,
-                    },
-                    bound: gamma * (1.0 + P1_HEADROOM),
-                }
-            }
-            _ => return None,
         })
     }
 

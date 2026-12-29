@@ -145,6 +145,13 @@ far and finishes alone. The records match the per-shot path seed for seed. A wal
 reads `P(1)` past one by more than its headroom falls back to per-shot trajectories, as
 do leakage and quasi-static channels.
 
+Once a shot runs alone, from 14 qubits up, most damping events still cost no sweep of
+their own. A draw too high to jump whatever `P(1)` is needs no read of the state, so its
+no-jump factor `diag(1, keep)` joins the surrounding gates and fuses with them, and one
+rescale at the end of the span restores the norm. A lower draw ends the span and reads
+`P(1)`. Amplitude damping, phase damping and thermal relaxation at zero temperature take
+this path.
+
 Under `Auto`, a circuit the statevector would run moves to matrix product state
 trajectories when a gate count over each cut bounds its bond dimension at 16 or less.
 Product error operators cannot raise that bound, so the run stays exact. Pauli noise

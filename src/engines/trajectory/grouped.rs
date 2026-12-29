@@ -28,8 +28,6 @@ use super::prepared::{
     PauliOp, PreparedChannel, PreparedEvent, PreparedNoise, ShotReadout, TWO_QUBIT_PAULIS,
     apply_pauli_op, apply_readout_errors, noise_rng, written_readout,
 };
-#[cfg(feature = "parallel")]
-use super::trajectories_split;
 
 /// One sampled Pauli error: the ordinal of the event that fired, counting the
 /// events before the first measurement in instruction order, and the letter it
@@ -79,7 +77,7 @@ pub(crate) struct PauliGroups {
 /// measurement, and no live event after the first measurement. A reset or a
 /// damping or Kraus channel draws against the state, and a later event would
 /// sit between measurements whose records it can split.
-fn pauli_group_prefix(circuit: &Circuit, noise: &NoiseModel) -> Option<usize> {
+pub(super) fn pauli_group_prefix(circuit: &Circuit, noise: &NoiseModel) -> Option<usize> {
     if !noise.has_only_pauli_channels()
         || circuit.has_resets()
         || !circuit.has_terminal_measurements_only()
@@ -124,6 +122,18 @@ impl PauliGroups {
         seed: u64,
     ) -> Option<Self> {
         Self::group(pauli_group_prefix(circuit, noise)?, noise, num_shots, seed)
+    }
+
+    /// Group the errors drawn in the first `prefix` instructions however few shots share
+    /// a pattern.
+    pub(super) fn sample_every(
+        prefix: usize,
+        noise: &NoiseModel,
+        num_shots: usize,
+        seed: u64,
+    ) -> Self {
+        Self::group_up_to(num_shots, prefix, noise, num_shots, seed)
+            .expect("no more patterns than shots")
     }
 
     /// [`sample`](Self::sample) for a circuit it declines, grouping the gates
@@ -172,6 +182,17 @@ impl PauliGroups {
     }
 
     fn group(prefix: usize, noise: &NoiseModel, num_shots: usize, seed: u64) -> Option<Self> {
+        Self::group_up_to(num_shots * 9 / 10, prefix, noise, num_shots, seed)
+    }
+
+    /// `None` once the distinct patterns pass `max_groups`.
+    fn group_up_to(
+        max_groups: usize,
+        prefix: usize,
+        noise: &NoiseModel,
+        num_shots: usize,
+        seed: u64,
+    ) -> Option<Self> {
         let prepared = PreparedNoise::new(noise);
         let mut index: HashMap<Vec<Insertion>, usize> = HashMap::new();
         let mut starts = Vec::new();
@@ -200,7 +221,7 @@ impl PauliGroups {
                 Some(&group) => group,
                 None => {
                     let group = index.len();
-                    if (group + 1) * 10 > num_shots * 9 {
+                    if group >= max_groups {
                         return None;
                     }
                     index.insert(pattern.clone(), group);
@@ -798,6 +819,26 @@ pub(super) fn inverse_cdf(
     outcomes
 }
 
+/// Width below which trajectory runs on the host statevector split across workers, each
+/// shot or group with its kernels serial: on an 8P+16E host, 512 shots split one task per
+/// worker took 17% of the unsplit time at 16 qubits, 78% at 18 and 159% at 20.
+/// No bench row brackets this.
+#[cfg(all(feature = "parallel", not(miri)))]
+pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = 19;
+#[cfg(all(feature = "parallel", miri))]
+pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = crate::backend::PARALLEL_THRESHOLD_QUBITS;
+
+/// Whether trajectory runs of `width` qubits on `route` split across workers: below
+/// [`SPLIT_STATEVECTOR_QUBITS`] on the host statevector, and by
+/// [`crate::backend::state_splits_across_workers`] on every other route.
+#[cfg(feature = "parallel")]
+pub(super) fn trajectories_split(route: crate::metadata::ResolvedBackend, width: usize) -> bool {
+    match route {
+        crate::metadata::ResolvedBackend::Statevector => width < SPLIT_STATEVECTOR_QUBITS,
+        _ => crate::backend::state_splits_across_workers(route, width),
+    }
+}
+
 /// Split `order` into at most `parts` contiguous runs of about equal work. A
 /// group with errors costs the instructions it replays past its start, and the
 /// error-free group a whole prefix.
@@ -869,28 +910,16 @@ pub(crate) fn run_pauli_groups(
         meas_map: &meas_map,
         readout: &readout,
     };
-    #[cfg(feature = "parallel")]
-    let split = groups.num_groups() > 1 && trajectories_split(route, circuit.num_qubits);
-
     let Some(build) = build else {
         let mut order: Vec<usize> = (0..groups.num_groups()).collect();
         order.sort_by_key(|&group| groups.starts[group]);
-        let run = |chunk: &[usize]| run_statevector_chunk(ctx, readout_ctx, chunk, limits);
-        #[cfg(feature = "parallel")]
-        if split {
-            let chunks = work_chunks(groups, &order, rayon::current_num_threads());
-            let runs: Result<Vec<Vec<GroupRun>>> = chunks
-                .into_par_iter()
-                .map(|chunk| crate::backend::with_serial_kernels(|| run(chunk)))
-                .collect();
-            return collect_groups(groups, circuit, route, runs?.into_iter().flatten());
-        }
-        return collect_groups(groups, circuit, route, run(&order)?);
+        let runs = run_host_groups(ctx, readout_ctx, &order, route, limits)?;
+        return collect_groups(groups, circuit, route, runs);
     };
 
     let run = |group: usize| run_built_group(ctx, readout_ctx, group, build, route);
     #[cfg(feature = "parallel")]
-    if split {
+    if groups.num_groups() > 1 && trajectories_split(route, circuit.num_qubits) {
         let runs: Result<Vec<GroupRun>> = (0..groups.num_groups())
             .into_par_iter()
             .map(|group| crate::backend::with_serial_kernels(|| run(group)))
@@ -899,6 +928,29 @@ pub(crate) fn run_pauli_groups(
     }
     let runs: Result<Vec<GroupRun>> = (0..groups.num_groups()).map(run).collect();
     collect_groups(groups, circuit, route, runs?)
+}
+
+/// Run the groups of `order`, ascending by start, on the host statevector.
+pub(super) fn run_host_groups(
+    ctx: GroupRunCtx<'_>,
+    readout_ctx: GroupReadout<'_>,
+    order: &[usize],
+    route: crate::metadata::ResolvedBackend,
+    limits: &ResolvedLimits,
+) -> Result<Vec<GroupRun>> {
+    let run = |chunk: &[usize]| run_statevector_chunk(ctx, readout_ctx, chunk, limits);
+    #[cfg(feature = "parallel")]
+    if order.len() > 1 && trajectories_split(route, ctx.circuit.num_qubits) {
+        let chunks = work_chunks(ctx.groups, order, rayon::current_num_threads());
+        let runs: Result<Vec<Vec<GroupRun>>> = chunks
+            .into_par_iter()
+            .map(|chunk| crate::backend::with_serial_kernels(|| run(chunk)))
+            .collect();
+        return Ok(runs?.into_iter().flatten().collect());
+    }
+    #[cfg(not(feature = "parallel"))]
+    let _ = route;
+    run(order)
 }
 
 /// A run of one group's members, `members(group)[range]`.

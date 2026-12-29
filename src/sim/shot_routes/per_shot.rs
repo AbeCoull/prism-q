@@ -568,6 +568,24 @@ fn run_noisy_plan(
     let mps_pauli_groups = matches!(plan, BackendPlan::Mps { .. });
     let site_order = plan.trajectory_site_order(circuit);
     let build = |s| plan.build_in_order(s, limits, site_order.as_ref());
+    if host_statevector
+        && let Some(schedule) =
+            trajectory::EarlySchedule::plan(circuit, noise_model, num_shots, limits)
+    {
+        return trajectory::run_early_shots(
+            &schedule,
+            circuit,
+            noise_model,
+            num_shots,
+            seed,
+            plan.resolved(),
+            limits,
+        )
+        .map(|mut result| {
+            result.metadata.reason = RouteRule::PerShot;
+            result
+        });
+    }
     if (host_statevector || dense_tensor_network || mps_pauli_groups)
         && let Some(groups) = trajectory::PauliGroups::sample(circuit, noise_model, num_shots, seed)
     {

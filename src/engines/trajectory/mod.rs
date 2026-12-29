@@ -3,6 +3,7 @@
 //! per distinct error pattern when every shot's Pauli errors can be drawn first.
 
 mod channels;
+mod early;
 mod evolve;
 mod grouped;
 mod prefix;
@@ -33,10 +34,15 @@ pub(crate) use channels::standard_normals;
 use channels::{
     NoiseEvents, apply_noise_event, damping_host_decided, kraus_host_decided, thermal_host_decided,
 };
+pub(crate) use early::{EarlySchedule, run_early_shots};
 #[cfg(test)]
 pub(crate) use evolve::run_trajectory_shot;
 pub(crate) use evolve::{apply_and_fire, evolve_noisy, evolve_with_memory};
 use evolve::{evolve_noisy_eager, evolve_noisy_with_clean, pre_fuse_clean, run_shot};
+#[cfg(feature = "parallel")]
+pub(crate) use grouped::SPLIT_STATEVECTOR_QUBITS;
+#[cfg(feature = "parallel")]
+use grouped::trajectories_split;
 #[cfg(feature = "gpu")]
 pub(crate) use grouped::{GpuGroupRun, run_gpu_statevector_groups};
 pub(crate) use grouped::{GroupBackendFactory, PauliGroups, run_pauli_groups, run_replayed_groups};
@@ -510,26 +516,6 @@ fn with_leak_record(
     match memory {
         Some(spec) if spec.leakage => result.with_leaked(leaked),
         _ => result,
-    }
-}
-
-/// Width below which trajectory runs on the host statevector split across workers, each
-/// shot or group with its kernels serial: on an 8P+16E host, 512 shots split one task per
-/// worker took 17% of the unsplit time at 16 qubits, 78% at 18 and 159% at 20.
-/// No bench row brackets this.
-#[cfg(all(feature = "parallel", not(miri)))]
-pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = 19;
-#[cfg(all(feature = "parallel", miri))]
-pub(crate) const SPLIT_STATEVECTOR_QUBITS: usize = crate::backend::PARALLEL_THRESHOLD_QUBITS;
-
-/// Whether trajectory runs of `width` qubits on `route` split across workers: below
-/// [`SPLIT_STATEVECTOR_QUBITS`] on the host statevector, and by
-/// [`crate::backend::state_splits_across_workers`] on every other route.
-#[cfg(feature = "parallel")]
-fn trajectories_split(route: crate::metadata::ResolvedBackend, width: usize) -> bool {
-    match route {
-        crate::metadata::ResolvedBackend::Statevector => width < SPLIT_STATEVECTOR_QUBITS,
-        _ => crate::backend::state_splits_across_workers(route, width),
     }
 }
 

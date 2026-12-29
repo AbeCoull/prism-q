@@ -347,6 +347,38 @@ fn midcircuit_guarded_clifford_circuit(n: usize, rounds: usize, seed: u64) -> Ci
     c
 }
 
+/// `steps` layers of `Rzz` over `edges` between `Rx` layers.
+fn trotter_layers(n: usize, edges: &[(usize, usize)], steps: usize) -> Circuit {
+    let mut circuit = Circuit::new(n, 0);
+    for step in 0..=steps {
+        for q in 0..n {
+            circuit.add_gate(Gate::Rx(0.7 + 0.13 * step as f64 + 0.05 * q as f64), &[q]);
+        }
+        if step < steps {
+            for (k, &(a, b)) in edges.iter().enumerate() {
+                circuit.add_gate(
+                    Gate::Rzz(0.6 + 0.2 * step as f64 + 0.03 * k as f64),
+                    &[a, b],
+                );
+            }
+        }
+    }
+    circuit
+}
+
+/// Joint depolarizing at `p` on two-qubit gates and a tenth of that on one-qubit gates.
+fn joint_depolarizing(circuit: &Circuit, p: f64) -> prism_q::NoiseModel {
+    let mut noise = prism_q::NoiseModel::uniform_depolarizing(circuit, p / 10.0);
+    for slot in noise.after_gate.iter_mut().filter(|slot| slot.len() == 2) {
+        let qubits = [slot[0].qubits[0], slot[1].qubits[0]];
+        *slot = vec![prism_q::NoiseEvent {
+            channel: prism_q::NoiseChannel::TwoQubitDepolarizing { p },
+            qubits: qubits.into_iter().collect(),
+        }];
+    }
+    noise
+}
+
 fn bench_noisy_sampling(c: &mut Criterion) {
     let mut group = c.benchmark_group("noisy_sampling");
     configure_group(&mut group);
@@ -590,6 +622,41 @@ fn bench_noisy_sampling(c: &mut Criterion) {
         256,
         SEED,
     );
+
+    // Shallow Trotter layers, where a shot can measure and drop each qubit early. The
+    // five step grid sits just past the point where that starts to pay.
+    let regular = |n: usize| -> Vec<(usize, usize)> {
+        let graph = prism_q::graphs::Graph::random_regular(n, 3, 1).unwrap();
+        let edges = graph.edges().iter();
+        edges.map(|&(a, b)| (a as usize, b as usize)).collect()
+    };
+    let grid: Vec<(usize, usize)> = (0..20)
+        .flat_map(|q| {
+            [
+                (q % 5 < 4).then_some((q, q + 1)),
+                (q < 15).then_some((q, q + 5)),
+            ]
+        })
+        .flatten()
+        .collect();
+    for (tag, n, edges, steps, p) in [
+        ("qaoa_3reg_20q_p2_p1e-2_1000", 20, &regular(20), 2, 1e-2),
+        ("qaoa_3reg_16q_p2_p1e-2_1000", 16, &regular(16), 2, 1e-2),
+        ("grid_4x5_s3_p1e-3_1000", 20, &grid, 3, 1e-3),
+        ("grid_4x5_s5_p1e-3_1000", 20, &grid, 5, 1e-3),
+    ] {
+        let circuit = with_terminal_measurements(trotter_layers(n, edges, steps));
+        let noise = joint_depolarizing(&circuit, p);
+        bench_noisy_shots(
+            &mut group,
+            BenchmarkId::new("trajectory_pauli", tag),
+            BackendKind::Auto,
+            &circuit,
+            &noise,
+            1000,
+            SEED,
+        );
+    }
 
     // Around the floors of the low-bond MPS trajectory route: 16 qubits for Pauli
     // noise, 18 for damping whose summed event rate is high enough. The last arm sits

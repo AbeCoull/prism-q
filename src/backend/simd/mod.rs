@@ -28,6 +28,8 @@ use crate::backend::word_ops::{WordTier, word_tier};
 mod gate1q;
 mod gate2q;
 #[cfg(target_arch = "x86_64")]
+mod gate2q_gauged;
+#[cfg(target_arch = "x86_64")]
 mod gate2q_structured;
 mod kraus;
 #[cfg(target_arch = "x86_64")]
@@ -198,6 +200,14 @@ fn avx2_2q_enabled() -> bool {
     use std::sync::OnceLock;
     static ENABLED: OnceLock<bool> = OnceLock::new();
     *ENABLED.get_or_init(|| !crate::env_knobs::bool_knob("PRISM_NO_AVX2_2Q", false))
+}
+
+/// Whether [`PreparedGate2q`] runs a 4x4 with `[1][0]` and `[2][0]` zero and `[0][0]`,
+/// `[3][0]` and `[1][1]` real on its shorter kernel.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+pub(crate) fn gauged_2q_enabled() -> bool {
+    simd_tier() == SimdTier::Avx2Fma && avx2_2q_enabled()
 }
 
 /// Kill switch for the AVX2 and AVX-512 dense two-qubit Kraus kernels.

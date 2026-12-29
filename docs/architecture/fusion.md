@@ -47,6 +47,7 @@ flowchart TD
 | `MIN_QUBITS_FOR_2Q_FUSION` | 12 | QV and random sweeps make fewer memory passes from 12q |
 | `MIN_QUBITS_FOR_MULTI_2Q_FUSION` | 12 | Same as 2q fusion |
 | `MIN_QUBITS_FOR_PAULI_ROT_BATCH` | 16 | At 15q a parallel subcube pass has tiles for half of an eight-thread pool |
+| `MIN_QUBITS_FOR_WIRE_GAUGE` | 16 | At 15q the shorter kernel does not repay the matrix products on every run |
 | Stage floor | derived, 20 on an 8 MB L3 | First width whose statevector outgrows the last-level cache; 20 when the OS reports none, never below 16 |
 
 ## Stage planner
@@ -94,6 +95,22 @@ kernel.
 
 The lowering runs after binding and reads only the bound stream, so a `PreparedCircuit`
 captures and replays its plan under the profile of the backend it holds.
+
+## Wire gauge
+
+A dense 4x4 whose two output wires both run into another dense 4x4 is fixed only up to a
+local unitary on each wire: `(a ⊗ b) m` followed by a gate that absorbs the inverse leaves
+the circuit unchanged. The host statevector picks `a` and `b` at apply time from a 2x2
+singular value decomposition of the first column, which zeroes two entries of the matrix
+and makes three more real. The AVX2 kernel for that shape does 25 multiplies in place of
+32. Quantum volume keeps nearly every 4x4 in such a chain; a diagonal, permutation or
+block gate, or any gate, measurement or reset on a wire, ends the chain and that wire
+keeps its own frame.
+
+The rewrite (`src/backend/statevector/gauge.rs`) works on a copy of the fused slice after
+every fusion decision, so a `PreparedCircuit` replays its plan unchanged and no other
+backend sees a rotated gate. It runs from 16 qubits on hosts whose dense 2q kernel is the
+AVX2 one. AVX-512, NEON and the device keep the plain matrices.
 
 ## Mixed CPU tiles
 

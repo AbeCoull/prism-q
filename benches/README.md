@@ -137,6 +137,7 @@ These rows have no CPU twin:
 | `qec_decoder/rep_d3_r3`, `qec_decoder/rep_d5_r5` | Bulk union-find decode of sampled repetition-memory detector batches, 1k and 20k shots |
 | `qec_decoder/surface_d3_r3`, `qec_decoder/surface_d5_r5` | Bulk union-find decode of sampled rotated-surface-memory detector batches, 1k and 20k shots |
 | `qec_decoder_compare/{uf,mwpm}/surface_d{5,9,13}_*` | Union-find against exact matching on the same 4096 sampled shots of rotated-surface memories, d rounds at distance d, p = 1e-3 and 5e-3 |
+| `qec_decoder_compare/uf/surface_circuit_d9_r9_p5e-3` | Union-find on 4096 shots of a distance-9 surface memory under circuit noise, whose model has 102 distinct edge weights |
 | `qec_decoder_compare/bposd/color_d3_r3_*` | BP+OSD on 4096 shots of a distance-3 color-code memory, whose model is a hypergraph, p = 1e-3 and 1e-2 |
 | `qec_dem` | Detector error model derivation alone for repetition and rotated-surface memories, up to distance 5 with 25 rounds |
 

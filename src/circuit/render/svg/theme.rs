@@ -447,13 +447,13 @@ pub(super) fn tooltip(op: &PlacedOp, label: Option<&feedback::Label>) -> String 
         OpKind::Measure { cbit } => format!("Measure {} → c[{}]", qs[0], cbit),
         OpKind::Save => format!("Save {} on {}", op.label, qs.join(", ")),
         OpKind::Barrier => format!("Barrier on {}", qs.join(", ")),
-        OpKind::Conditional(condition) => {
+        OpKind::Conditional(guard) => {
             format!(
                 "{} on {} {}",
                 gate_label(op),
                 qs.join(", "),
                 label.map_or_else(
-                    || Cow::Owned(feedback::predicate(condition)),
+                    || Cow::Owned(feedback::predicate(&guard.condition)),
                     |label| Cow::Borrowed(&label.predicate)
                 )
             )

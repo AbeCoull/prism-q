@@ -568,6 +568,56 @@ fn the_native_gate_carries_the_gradient() {
     assert!((g.gradient[0] - finite_diff(&native, &obs, &params, 0)).abs() < 1e-6);
 }
 
+// `CZ` maps `X Y` to `-Y X`. Twelve qubits is where symmetry tapering starts.
+#[test]
+fn observable_pulled_through_cz_keeps_its_sign() {
+    let theta = 0.7;
+    let mut circuit = Circuit::new(12, 0);
+    circuit.add_pauli_rotation(
+        theta,
+        &[
+            PauliTerm::x(2),
+            PauliTerm::z(4),
+            PauliTerm::y(5),
+            PauliTerm::y(9),
+        ],
+    );
+    circuit.add_gate(Gate::Cx, &[9, 6]);
+    circuit.add_gate(Gate::H, &[4]);
+    circuit.add_gate(Gate::Cz, &[5, 4]);
+    circuit.add_gate(Gate::Cx, &[4, 5]);
+    let mut params = Parameters::new(1);
+    params.link(0, 0);
+    let mut obs = PauliObservable::new();
+    obs.add_term(
+        1.0,
+        vec![
+            PauliTerm::x(2),
+            PauliTerm::y(4),
+            PauliTerm::y(6),
+            PauliTerm::y(9),
+        ],
+    )
+    .unwrap();
+
+    for kind in [BackendKind::Auto, BackendKind::Statevector] {
+        let mean = simulate(&circuit)
+            .backend(kind.clone())
+            .seed(SEED)
+            .observable_expectation(&obs)
+            .unwrap()
+            .mean;
+        assert!((mean - theta.sin()).abs() < 1e-12, "{kind:?} value {mean}");
+    }
+    let grad = run_expectation_gradient(&circuit, &obs, &params, SEED).unwrap();
+    assert!((grad.value - theta.sin()).abs() < 1e-12, "{}", grad.value);
+    assert!(
+        (grad.gradient[0] - theta.cos()).abs() < 1e-12,
+        "{}",
+        grad.gradient[0]
+    );
+}
+
 #[test]
 fn out_of_range_link_is_rejected() {
     let mut c = Circuit::new(1, 0);

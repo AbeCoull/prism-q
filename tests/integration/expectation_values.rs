@@ -1062,6 +1062,66 @@ fn density_matrix_serves_expectation_values_without_noise() {
     assert_eq!(reported.metadata.backend, ResolvedBackend::DensityMatrix);
 }
 
+// Each block of `block` qubits conserves its own Z parity through the `CZ` layers, so
+// symmetry tapering removes one qubit per block.
+fn block_parity_circuit(n: usize, block: usize, layers: usize) -> Circuit {
+    let mut c = Circuit::new(n, 0);
+    for layer in 0..layers {
+        for q in 0..n {
+            c.add_gate(Gate::Rz(0.31 + 0.17 * (q + layer) as f64), &[q]);
+        }
+        for q in (0..n).filter(|q| q % block != block - 1) {
+            let pair = [PauliTerm::x(q), PauliTerm::x(q + 1)];
+            c.add_pauli_rotation(0.43 + 0.11 * (q + 2 * layer) as f64, &pair);
+        }
+        for q in 0..n {
+            c.add_gate(Gate::Cz, &[q, (q + 1) % n]);
+        }
+    }
+    c
+}
+
+// The statevector route never tapers a plain expectation, so it is the reference.
+#[test]
+fn tapered_expectations_match_the_statevector_through_cz() {
+    for (kind, n, block) in [
+        (BackendKind::DensityMatrix, 10, 10),
+        (BackendKind::DensityMatrix, 10, 5),
+        (BackendKind::Auto, 12, 4),
+        (BackendKind::Auto, 12, 3),
+    ] {
+        let circuit = block_parity_circuit(n, block, 3);
+        let mut obs = PauliObservable::new();
+        for q in (0..n).filter(|q| q % block != block - 1) {
+            let weight = 1.0 + 0.1 * q as f64;
+            obs.add_term(weight, vec![PauliTerm::x(q), PauliTerm::y(q + 1)])
+                .unwrap();
+            obs.add_term(weight, vec![PauliTerm::x(q), PauliTerm::x(q + 1)])
+                .unwrap();
+        }
+        let run = |kind: BackendKind| {
+            simulate(&circuit)
+                .backend(kind)
+                .seed(42)
+                .observable_variance(&obs)
+                .unwrap()
+        };
+        let mean = |kind: BackendKind| {
+            simulate(&circuit)
+                .backend(kind)
+                .seed(42)
+                .observable_expectation(&obs)
+                .unwrap()
+                .mean
+        };
+        let (want, got) = (run(BackendKind::Statevector), run(kind.clone()));
+        let label = format!("{kind:?} {n}q in blocks of {block}");
+        assert!((mean(kind.clone()) - want.mean).abs() < TOL, "{label}");
+        assert!((got.mean - want.mean).abs() < TOL, "{label}");
+        assert!((got.variance - want.variance).abs() < TOL, "{label}");
+    }
+}
+
 #[test]
 fn expectation_values_reject_readout_error() {
     use prism_q::PrismError;

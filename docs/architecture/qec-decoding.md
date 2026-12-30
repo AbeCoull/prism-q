@@ -203,7 +203,7 @@ replaces global OSD with localized statistics decoding (BP+LSD, Hillmann et al.,
 arXiv:2406.18655), which grows clusters around unsatisfied checks and runs local Gaussian
 elimination per cluster.
 A nonzero right-hand side below the rank rejects the batch. Each candidate fixes the free
-(non-pivot) bits and reads the pivot bits from the reduced rows, and the candidate of
+(non-pivot) bits and reads the pivot bits from the reduced columns, and the candidate of
 least prior weight wins:
 
 | `OsdMethod` | Candidates |
@@ -212,10 +212,11 @@ least prior weight wins:
 | `CombinationSweep { order }` | plus every single free bit and every pair among the first `order` free bits (default order 7) |
 | `Exhaustive { order }` | all `2^order` patterns over the first `order` free bits in Gray-code order; exact maximum-likelihood error decoding once `order` covers every free column |
 
-Belief propagation costs `O(iterations * nnz)` per shot. Elimination costs
-`O(rank * rows * columns / 64)` word operations, and each candidate one packed XOR over
-the pivot rows plus a weighted walk of its set bits. Batches of 64 shots or more decode
-in parallel over 16-shot chunks.
+Belief propagation costs `O(iterations * nnz)` per shot. Elimination stores only the
+product of its row operations, one packed column for each pivot row, and maps each sparse
+column through it. That is at most `O((rank^2 + nnz) * rows / 64)` word operations. Each
+candidate costs one packed XOR over the pivot rows plus a weighted walk of its set bits.
+Batches of 64 shots or more decode in parallel over 16-shot chunks.
 
 On the [15, 7, 5] BCH code every error of weight at most two is recovered under every
 rule and OSD method. `decompose_graphlike` drops the correlations of the hyperedges it

@@ -24,8 +24,9 @@ pub(crate) struct BpOsdScratch {
     pub(super) row_mark: Vec<u64>,
     pub(super) row_stamp: u64,
     pub(super) stride: usize,
-    pub(super) matrix: Vec<u64>,
-    pub(super) rhs: Vec<u8>,
+    pub(super) transform: Vec<u64>,
+    pub(super) reduced: Vec<u64>,
+    pub(super) touched: Vec<u64>,
     pub(super) pivot_position: Vec<u32>,
     pub(super) is_pivot: Vec<bool>,
     pub(super) free: Vec<u32>,
@@ -81,7 +82,7 @@ impl BpOsdScratch {
         let rows = decoder.num_detectors;
         let columns = decoder.num_columns;
         let nnz = decoder.slot_column.len();
-        let row_words = columns.div_ceil(64);
+        let row_words = rows.div_ceil(64).max(1);
         let rank_words = rows.min(columns).div_ceil(64);
         let layered_f32 = matches!(decoder.options.bp_method, BpMethod::MinSum { .. })
             && nnz >= MIN_NNZ_FOR_LAYERED_BP;
@@ -135,12 +136,13 @@ impl BpOsdScratch {
             row_mark: vec![0; rows],
             row_stamp: 0,
             stride: row_words,
-            matrix: vec![0; rows * row_words.max(1)],
-            rhs: vec![0; rows],
+            transform: vec![0; rows.min(columns) * row_words],
+            reduced: vec![0; row_words],
+            touched: vec![0; row_words],
             pivot_position: vec![0; rows.min(columns)],
             is_pivot: vec![false; columns],
             free: Vec::with_capacity(columns),
-            base: vec![0; rank_words],
+            base: vec![0; row_words],
             trial: vec![0; rank_words],
             columns: vec![0; columns * rank_words],
             lsd_parent: Vec::new(),

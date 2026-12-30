@@ -10,14 +10,20 @@ use crate::engines::shots::ShotsResult;
 use crate::error::Result;
 use crate::gates::Gate;
 use crate::metadata::{Engine, ResolvedBackend, RouteRule, RunMetadata};
+#[cfg(feature = "parallel")]
+use crate::platform::MIN_PAR_ELEMS;
+use crate::rng::mix_seed;
 
 use super::NoiseModel;
 use super::compiled::{
-    PauliSplit, apply_readout_packed, for_each_event_shot, pair_branch, record_readout,
-    unpack_and_remap,
+    PauliSplit, RecordReadout, apply_readout_packed, for_each_event_shot, pair_branch,
+    record_readout, unpack_and_remap,
 };
 
-const FRAME_BATCH_SIZE: usize = 256;
+/// Shots per batch, each batch on its own stream, so changing it changes seeded
+/// records. A longer batch spends fewer draws per shot, a shorter one splits calls of a
+/// few thousand shots across more workers.
+pub(super) const FRAME_BATCH_SIZE: usize = 512;
 
 /// Gate count per qubit below which the Pauli frame sampler beats the compiled
 /// sensitivity map, whose build cost amortizes only over deeper circuits. Wide
@@ -216,52 +222,57 @@ fn flip_frame_letter(
     }
 }
 
-pub(super) fn run_shots_noisy_frame(
-    circuit: &Circuit,
-    noise: &NoiseModel,
-    num_shots: usize,
+/// Bit-packed X and Z frames for one batch: a row per qubit, a bit per shot.
+struct FrameBuffers {
+    x: Vec<Vec<u64>>,
+    z: Vec<Vec<u64>>,
+}
+
+impl FrameBuffers {
+    fn new(num_qubits: usize, words: usize) -> Self {
+        Self {
+            x: vec![vec![0u64; words]; num_qubits],
+            z: vec![vec![0u64; words]; num_qubits],
+        }
+    }
+}
+
+struct FrameSampler<'a> {
+    circuit: &'a Circuit,
+    noise: &'a NoiseModel,
+    reference: ReferenceInfo,
+    readout: Vec<RecordReadout>,
+    m_words: usize,
     seed: u64,
-) -> Result<ShotsResult> {
-    let n = circuit.num_qubits;
-    let num_classical = circuit.num_classical_bits;
+}
 
-    let ref_info = reference_simulation(circuit, seed)?;
-
-    let classical_bit_order = circuit.classical_bit_order();
-    let num_measurements = classical_bit_order.len();
-    let m_words = num_measurements.div_ceil(64);
-
-    let mut all_packed = vec![0u64; num_shots * m_words];
-    let readout = record_readout(circuit, noise);
-    let mut rng = ChaCha8Rng::seed_from_u64(seed.wrapping_add(0xFAAB_E001));
-
-    let max_bw = FRAME_BATCH_SIZE.div_ceil(64);
-    let mut x_frame: Vec<Vec<u64>> = vec![vec![0u64; max_bw]; n];
-    let mut z_frame: Vec<Vec<u64>> = vec![vec![0u64; max_bw]; n];
-
-    for batch_start in (0..num_shots).step_by(FRAME_BATCH_SIZE) {
-        let batch_end = (batch_start + FRAME_BATCH_SIZE).min(num_shots);
-        let batch_n = batch_end - batch_start;
+impl FrameSampler<'_> {
+    /// Fill `packed`, the zeroed shot-major records of batch `batch`, from that
+    /// batch's own stream.
+    fn sample_batch(&self, batch: usize, frames: &mut FrameBuffers, packed: &mut [u64]) {
+        let batch_n = packed.len() / self.m_words;
         let bw = batch_n.div_ceil(64);
-
+        let mut rng = ChaCha8Rng::seed_from_u64(mix_seed(self.seed, batch));
+        let x_frame = frames.x.as_mut_slice();
+        let z_frame = frames.z.as_mut_slice();
         for row in x_frame.iter_mut().chain(z_frame.iter_mut()) {
             row[..bw].fill(0);
         }
 
         let mut meas_idx = 0usize;
 
-        for (idx, inst) in circuit.instructions.iter().enumerate() {
+        for (idx, inst) in self.circuit.instructions.iter().enumerate() {
             match inst {
                 Instruction::Gate { gate, targets }
                 | Instruction::Conditional { gate, targets, .. } => {
-                    apply_gate_to_frame(gate, targets.as_slice(), &mut x_frame, &mut z_frame, bw);
+                    apply_gate_to_frame(gate, targets.as_slice(), x_frame, z_frame, bw);
                 }
                 Instruction::Measure {
                     qubit,
                     classical_bit: _,
                 } => {
-                    if ref_info.is_random[meas_idx] {
-                        let support = &ref_info.random_x_support[meas_idx];
+                    if self.reference.is_random[meas_idx] {
+                        let support = &self.reference.random_x_support[meas_idx];
                         #[allow(clippy::needless_range_loop)]
                         for w in 0..bw {
                             let random_word: u64 = rand::RngExt::random(&mut rng);
@@ -278,7 +289,7 @@ pub(super) fn run_shots_noisy_frame(
                         }
                     }
 
-                    let ref_bit = ref_info.outcomes[meas_idx];
+                    let ref_bit = self.reference.outcomes[meas_idx];
                     let mi_word = meas_idx / 64;
                     let mi_bit = meas_idx % 64;
                     #[allow(clippy::needless_range_loop)]
@@ -298,8 +309,8 @@ pub(super) fn run_shots_noisy_frame(
                         let mut bits = mask;
                         while bits != 0 {
                             let s = bits.trailing_zeros() as usize;
-                            let gs = batch_start + w * 64 + s;
-                            all_packed[gs * m_words + mi_word] |= 1u64 << mi_bit;
+                            let shot = w * 64 + s;
+                            packed[shot * self.m_words + mi_word] |= 1u64 << mi_bit;
                             bits &= bits - 1;
                         }
                     }
@@ -309,8 +320,8 @@ pub(super) fn run_shots_noisy_frame(
                 _ => {}
             }
 
-            for event in &noise.after_gate[idx] {
-                let frames = &mut (x_frame.as_mut_slice(), z_frame.as_mut_slice());
+            for event in &self.noise.after_gate[idx] {
+                let frames = &mut (&mut *x_frame, &mut *z_frame);
                 if let Some((q0, q1, p)) = event.pauli_pair() {
                     if p == 0.0 {
                         continue;
@@ -350,16 +361,69 @@ pub(super) fn run_shots_noisy_frame(
                 );
             }
         }
+
+        apply_readout_packed(packed, batch_n, self.m_words, &self.readout, &mut rng);
     }
 
-    apply_readout_packed(&mut all_packed, num_shots, m_words, &readout, &mut rng);
+    /// Records of `num_shots` shots, shot-major. The output depends on the seed and
+    /// the shot count alone, not on the pool width or the `parallel` feature.
+    fn sample_packed(&self, num_shots: usize) -> Vec<u64> {
+        let mut packed = vec![0u64; num_shots * self.m_words];
+        let batch_len = FRAME_BATCH_SIZE * self.m_words;
+        let buffers = || {
+            FrameBuffers::new(
+                self.circuit.num_qubits,
+                num_shots.min(FRAME_BATCH_SIZE).div_ceil(64),
+            )
+        };
+
+        #[cfg(feature = "parallel")]
+        {
+            let batch_work = self.circuit.instructions.len() * FRAME_BATCH_SIZE.div_ceil(64);
+            let min_batches = MIN_PAR_ELEMS.div_ceil(batch_work.max(1));
+            if num_shots.div_ceil(FRAME_BATCH_SIZE) > min_batches {
+                use rayon::prelude::*;
+                packed
+                    .par_chunks_mut(batch_len)
+                    .enumerate()
+                    .with_min_len(min_batches)
+                    .for_each_init(buffers, |frames, (batch, chunk)| {
+                        self.sample_batch(batch, frames, chunk);
+                    });
+                return packed;
+            }
+        }
+
+        let mut frames = buffers();
+        for (batch, chunk) in packed.chunks_mut(batch_len).enumerate() {
+            self.sample_batch(batch, &mut frames, chunk);
+        }
+        packed
+    }
+}
+
+pub(super) fn run_shots_noisy_frame(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    num_shots: usize,
+    seed: u64,
+) -> Result<ShotsResult> {
+    let classical_bit_order = circuit.classical_bit_order();
+    let sampler = FrameSampler {
+        circuit,
+        noise,
+        reference: reference_simulation(circuit, seed)?,
+        readout: record_readout(circuit, noise),
+        m_words: classical_bit_order.len().div_ceil(64),
+        seed: seed.wrapping_add(0xFAAB_E001),
+    };
 
     let shots = unpack_and_remap(
-        &all_packed,
-        m_words,
+        &sampler.sample_packed(num_shots),
+        sampler.m_words,
         num_shots,
         &classical_bit_order,
-        num_classical,
+        circuit.num_classical_bits,
     );
 
     Ok(

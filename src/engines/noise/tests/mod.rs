@@ -705,6 +705,7 @@ fn filtered_noisy_bell_pairs_matches_monolithic() {
 
 mod exact_walk;
 mod feedforward;
+mod frame;
 mod readout_pairs;
 mod readout_units;
 

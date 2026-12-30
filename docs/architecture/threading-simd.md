@@ -123,6 +123,10 @@ payloads change whenever its width differs from the comparison run's.
   walk where its own draws leave it, whichever worker walked that far. Pauli noise on a
   Clifford circuit usually takes the compiled family instead (see noisy compiled sampling
   below).
+- **Pauli frame sampling: bitwise for a given seed, at any thread count.** Noisy shots on
+  shallow Clifford circuits are drawn in batches of 512, each from its own ChaCha8 stream
+  keyed on the batch index, readout flips included. The batches depend on the shot count
+  alone.
 - **Native block sampling: bitwise for a given seed, at any thread count.** The sparse,
   factored and product-state samplers draw shots in blocks of 256, each block from its
   own ChaCha8 stream keyed on the block index. The blocks depend on the shot count

@@ -293,27 +293,23 @@ fn correlated_bit_flip_after_pairs(circuit: &Circuit, p: f64) -> noise::NoiseMod
         .unwrap()
 }
 
-// Above the crossover the explicit device kind resolves hard, and a
-// device-resident statevector reads no two-qubit reduced density matrix, so
-// the plan must be declined at routing, not on the first Kraus event.
+// Above the crossover the explicit device kind resolves hard, and the device reads the
+// pair's reduced density matrix itself, so routing must keep the plan there.
 #[test]
-fn statevector_gpu_two_qubit_kraus_declines_at_routing() {
+fn statevector_gpu_two_qubit_kraus_routes_to_the_device() {
     let circuit = measured_chain_circuit(16);
     let noise = correlated_bit_flip_after_pairs(&circuit, 0.1);
-    let Err(err) = decide_noisy(
+    let route = decide_noisy(
         &statevector_gpu_stub(),
         &circuit,
         &noise,
         &ResolvedLimits::process_default(),
-    ) else {
-        panic!("a device statevector plan with a two-qubit Kraus channel passed routing");
+    )
+    .unwrap();
+    let NoisyRoute::Trajectory(plan) = route else {
+        panic!("a two-qubit Kraus channel must run as trajectories");
     };
-    match err {
-        crate::error::PrismError::IncompatibleBackend { reason, .. } => {
-            assert!(reason.contains("two-qubit Kraus"), "{reason}");
-        }
-        other => panic!("expected IncompatibleBackend, got {other}"),
-    }
+    assert!(plan.is_gpu());
 }
 
 // Below the crossover the explicit device kind resolves to the host, which

@@ -33,9 +33,9 @@ struct Mat4x4Broadcast {
 /// 4-element groups simultaneously.
 #[cfg(target_arch = "x86_64")]
 #[derive(Clone)]
-struct Mat4x4Broadcast256 {
-    rr: [__m256d; 16],
-    ii: [__m256d; 16],
+pub(super) struct Mat4x4Broadcast256 {
+    pub(super) rr: [__m256d; 16],
+    pub(super) ii: [__m256d; 16],
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -679,6 +679,8 @@ pub(crate) struct PreparedGate2q {
     pub(super) tier: SimdTier,
     #[cfg(target_arch = "x86_64")]
     structure: Matrix4Structure,
+    #[cfg(target_arch = "x86_64")]
+    gauged: bool,
     #[cfg(target_arch = "aarch64")]
     broadcast: Mat4x4Broadcast,
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
@@ -701,11 +703,13 @@ impl PreparedGate2q {
             } else {
                 None
             };
+            let gauged = broadcast256.is_some() && super::gate2q_gauged::is_gauged(mat);
             Self {
                 broadcast,
                 broadcast256,
                 tier,
                 structure,
+                gauged,
             }
         }
         #[cfg(target_arch = "aarch64")]
@@ -877,6 +881,13 @@ impl PreparedGate2q {
                             &self.broadcast,
                         );
                     }
+                    SimdTier::Avx2Fma if self.gauged && n_iter >= 2 && avx2_2q_enabled() => {
+                        // SAFETY: `gauged` implies broadcast256 is Some (constructor invariant).
+                        let mat256 = self.broadcast256.as_ref().unwrap_unchecked();
+                        super::gate2q_gauged::apply_gauged_loop_avx2(
+                            base, n_iter, lo, hi, mask0, mask1, mat256,
+                        );
+                    }
                     SimdTier::Avx2Fma if avx2_2q_enabled() => {
                         // SAFETY: broadcast256 is Some whenever tier is Avx2Fma (constructor invariant).
                         let mat256 = self.broadcast256.as_ref().unwrap_unchecked();
@@ -969,6 +980,13 @@ impl PreparedGate2q {
                         mask1,
                         mat256,
                         &self.broadcast,
+                    );
+                }
+                SimdTier::Avx2Fma if self.gauged && n_iter >= 2 && avx2_2q_enabled() => {
+                    // SAFETY: `gauged` implies broadcast256 is Some (constructor invariant).
+                    let mat256 = self.broadcast256.as_ref().unwrap_unchecked();
+                    super::gate2q_gauged::apply_gauged_loop_avx2(
+                        base, n_iter, run_lo, run_hi, mask0, mask1, mat256,
                     );
                 }
                 SimdTier::Avx2Fma if avx2_2q_enabled() => {

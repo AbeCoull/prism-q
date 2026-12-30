@@ -83,11 +83,12 @@ elements does no dispatch:
   (Multi2q tiles in cache, with the AVX2 kernel over paired groups when available),
   `apply_group_ptr` (4 scattered indices).
 
-The 2q tiled AVX2 path processes groups `k` and `k + 1` together when the lower target
-qubit is above 0, so each row load is contiguous. It falls back to the 128-bit FMA
-kernel for `lo == 0` or without AVX2+FMA. For A/B timing, `PRISM_NO_AVX2_2Q` forces the
-128-bit FMA path and `PRISM_NO_REORDER` disables the `Fused2q` reordering that fills
-each tile.
+The 2q tiled AVX2 path processes groups `k` and `k + 1` together, with contiguous row loads
+when the lower target qubit is above 0 and a transpose in and out when it is 0. It falls
+back to the 128-bit FMA kernel without AVX2+FMA. A matrix in the shape the
+[wire gauge](./fusion.md#wire-gauge) leaves takes a shorter AVX2 kernel. For A/B timing,
+`PRISM_NO_AVX2_2Q` forces the 128-bit FMA path and `PRISM_NO_REORDER` disables the
+`Fused2q` reordering that fills each tile.
 
 ## Determinism
 

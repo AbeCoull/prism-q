@@ -602,6 +602,15 @@ impl StatevectorBackend {
         instructions: &[Instruction],
     ) -> crate::error::Result<()> {
         use crate::backend::Backend;
+        #[cfg(target_arch = "x86_64")]
+        let gauged;
+        #[cfg(target_arch = "x86_64")]
+        let instructions = if !self.is_gpu_resident() && gauge::enabled(self.num_qubits) {
+            gauged = gauge::gauge_dense_2q(instructions, self.num_qubits);
+            &*gauged
+        } else {
+            instructions
+        };
         if !self.is_gpu_resident() && schedule::enabled(self.num_qubits) {
             return self.apply_mixed_schedule(instructions);
         }

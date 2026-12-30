@@ -50,6 +50,8 @@
 //! Two-qubit gate and measurement loops use the SIMD bulk helpers
 //! (`negate_slice`, `swap_slices`, `norm_sqr_sum`, `zero_slice`).
 
+#[cfg(target_arch = "x86_64")]
+mod gauge;
 pub(crate) mod kernels;
 pub(crate) mod pinned;
 pub(crate) mod schedule;

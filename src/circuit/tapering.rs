@@ -266,7 +266,7 @@ impl SignedPauli {
         let za = self.z.get(a);
         let xb = self.x.get(b);
         let zb = self.z.get(b);
-        if xa && xb && (za == zb) {
+        if xa && xb && (za != zb) {
             self.neg = !self.neg;
         }
         if xa {
@@ -1268,7 +1268,9 @@ pub(crate) fn taper_circuit(
 mod tests {
     use super::*;
     use crate::CircuitBuilder;
+    use crate::gates::{adjoint_4x4, kron_2x2, mat_mul_4x4};
     use crate::sim::gradient::run_expectation_gradient;
+    use crate::test_support::{assert_mat_close, pauli_matrix};
     use crate::{BackendKind, Limits, simulate};
 
     fn z2_gauge_fixture(n: usize, r_sym: usize) -> (Circuit, Parameters, PauliObservable) {
@@ -1324,6 +1326,43 @@ mod tests {
         }
         let _ = obs.add_term(0.45, vec![PauliTerm::x(0)]);
         (circ, params, obs)
+    }
+
+    #[test]
+    fn clifford_conjugation_matches_matrices() {
+        let dense = |p: SignedPauli| {
+            let [hi, lo] = [0, 1].map(|q| pauli_matrix(p.x.get(q), p.z.get(q)));
+            let sign = if p.neg { -1.0 } else { 1.0 };
+            kron_2x2(&hi, &lo).map(|row| row.map(|v| v * sign))
+        };
+        let cases = [
+            (ElemClifford::X(0), Gate::X),
+            (ElemClifford::Y(0), Gate::Y),
+            (ElemClifford::Z(0), Gate::Z),
+            (ElemClifford::H(0), Gate::H),
+            (ElemClifford::S(0), Gate::S),
+            (ElemClifford::Sdg(0), Gate::Sdg),
+            (ElemClifford::SX(0), Gate::SX),
+            (ElemClifford::SXdg(0), Gate::SXdg),
+            (ElemClifford::Cx(0, 1), Gate::Cx),
+            (ElemClifford::Cz(0, 1), Gate::Cz),
+            (ElemClifford::Swap(0, 1), Gate::Swap),
+        ];
+        for (op, gate) in cases {
+            let u = match gate.num_qubits() {
+                1 => kron_2x2(&gate.matrix_2x2(), &Gate::Id.matrix_2x2()),
+                _ => gate.matrix_4x4(),
+            };
+            for (l, r, inverse) in [(u, adjoint_4x4(&u), false), (adjoint_4x4(&u), u, true)] {
+                for bits in 0..16u64 {
+                    let mut p = SignedPauli::identity();
+                    (p.x, p.z) = (Bits128([bits & 3, 0]), Bits128([bits >> 2, 0]));
+                    let want = mat_mul_4x4(&mat_mul_4x4(&l, &dense(p)), &r);
+                    op.apply_conj(&mut p, inverse);
+                    assert_mat_close(&dense(p), &want, 1e-14);
+                }
+            }
+        }
     }
 
     #[test]

@@ -5510,10 +5510,12 @@ fn statevector_gpu_pauli_grouped_and_damping_noisy_shots_match_cpu() {
 
     let Some(f) = Fixture::try_new() else { return };
     let n = 14;
-    let mut depol_circ = prism_q::circuits::random_circuit(n, 6, 42);
+    // Deep enough that the host shares dense runs as the device does. A shallow circuit
+    // takes its early measurement route, which draws other records from the same seed.
+    let mut depol_circ = prism_q::circuits::random_circuit(n, 48, 42);
     depol_circ.num_classical_bits = n;
     depol_circ.measure_all();
-    let depol_noise = NoiseModel::uniform_depolarizing(&depol_circ, 0.005);
+    let depol_noise = NoiseModel::uniform_depolarizing(&depol_circ, 0.001);
 
     let cpu_depol = sim::simulate(&depol_circ)
         .backend(BackendKind::Statevector)
@@ -6411,21 +6413,24 @@ fn gpu_batched_noisy_trajectories_match_cpu_14q() {
     use prism_q::{BackendKind, NoiseModel, simulate};
 
     let Some(f) = Fixture::try_new() else { return };
-    let mut circuit = prism_q::circuits::hardware_efficient_ansatz(14, 3, 42);
+    // Deep enough that the host shares dense runs as the device does. A shallow circuit
+    // takes its early measurement route, which draws other records from the same seed.
+    // The shot count puts several errors on one instruction, which the device batches.
+    let mut circuit = prism_q::circuits::hardware_efficient_ansatz(14, 16, 42);
     circuit.measure_all();
-    let noise = NoiseModel::uniform_depolarizing(&circuit, 0.01);
+    let noise = NoiseModel::uniform_depolarizing(&circuit, 0.0015);
 
     let cpu = simulate(&circuit)
         .backend(BackendKind::Statevector)
         .noise(&noise)
         .seed(42)
-        .shots(64)
+        .shots(512)
         .unwrap();
     let gpu = simulate(&circuit)
         .gpu(f.ctx.clone())
         .noise(&noise)
         .seed(42)
-        .shots(64)
+        .shots(512)
         .unwrap();
     assert_eq!(cpu.shots, gpu.shots);
 }

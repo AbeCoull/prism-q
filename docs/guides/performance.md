@@ -72,12 +72,22 @@ caps. `auto_mps_bond_dim` (default 256) has no variable.
 | `max_sparse_qubits` | `PRISM_MAX_SPARSE_QUBITS` | detected | Sparse amplitude map cap (`2^q` entries) |
 | `max_factored_merge_qubits` | `PRISM_MAX_FACTORED_MERGE_QUBITS` | detected | Factored merged block width |
 | `max_mps_workspace_qubits` | `PRISM_MAX_MPS_WORKSPACE_QUBITS` | detected | MPS contraction workspace (`2^q` amplitudes) |
-| `max_tn_peak_qubits` | `PRISM_MAX_TN_PEAK_QUBITS` | detected | Largest planned tensor-network intermediate (`2^q` elements) |
+| `max_tn_peak_qubits` | `PRISM_MAX_TN_PEAK_QUBITS` | detected | Largest planned tensor-network intermediate (`2^q` elements); also limits the workers of an observable set, see below |
 | `max_tn_slices` | `PRISM_MAX_TN_SLICES` | `1024` | Max tensor-network slices to fit the peak cap (`1` disables slicing) |
 | `max_stabilizer_cluster_qubits` | `PRISM_MAX_STABILIZER_CLUSTER_QUBITS` | detected | Factored stabilizer merged cluster width |
 | `max_qec_reference_qubits` | `PRISM_MAX_QEC_REFERENCE_QUBITS` | `20` | Widest `EXP_VAL` program sent to the reference runner (not a memory cap) |
 | `max_amplitude_branches` | `PRISM_MAX_AMPLITUDE_BRANCHES` | `20` | Distinct rays one bitstring may hold in `AmplitudeEvaluator` (`2^b`, not a memory cap) |
 | `min_fidelity_estimate` | none | `None` | Certified Fubini-Study fidelity lower bound floor for MPS runs; aborts mid-circuit if truncation drops below it (not a memory cap) |
+
+Observables of one tensor network request can contract side by side, so memory grows with
+the worker count. `Z` on every qubit and `ZZ` on every neighbouring pair of a 100-qubit
+brickwork circuit of depth 16 peaked at about 1.3 GB resident on 24 workers, against
+0.2 GB with the plans contracted in turn. The worker count is limited by an estimate of
+what the workers hold, not an exact total: it may reach half the `max_tn_peak_qubits` cap,
+at most a quarter of physical memory by default. A set whose plans all peak under `2^18`
+elements skips that estimate while one largest intermediate for each worker fits the cap.
+Lowering `max_tn_peak_qubits` or `memory_budget_bytes` reduces memory once the estimate
+reaches its limit, and can slice plans that peak above the cap.
 
 ### Tuning (environment only)
 

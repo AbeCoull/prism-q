@@ -108,6 +108,8 @@ use crate::limits::ResolvedLimits;
 use rayon::prelude::*;
 
 mod backend_impl;
+#[cfg(feature = "parallel")]
+mod concurrent;
 pub(crate) mod expectation;
 mod frontier;
 mod fuse;

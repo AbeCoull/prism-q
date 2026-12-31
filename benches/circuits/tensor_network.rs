@@ -322,9 +322,10 @@ fn bench_tn_grid_expectation(c: &mut Criterion) {
 /// `local` asks for `Z` on every qubit and `ZZ` on every neighbouring pair, `pairs` for
 /// `ZZ` half the register apart. Every plan of the `hea_l3_local`, `brick_d8_local` and
 /// `brick_d8_pairs` rows peaks under 2^18 elements, so those rows weigh planning and small
-/// contractions. `grid_d8_local` also has plans past that peak and plans that go through
-/// refinement. `few_2` and `few_4` plan two and four small observables in turn, and
-/// `few_2_d8` is just past the size from which planning runs across workers.
+/// contractions. `brick_d14_local` mixes in plans past that peak, and `grid_d8_local` also
+/// has plans that go through refinement. `few_2` and `few_4` plan two and four small
+/// observables in turn, and `few_2_d8` is just past the size from which planning runs across
+/// workers.
 fn bench_tn_observable_set(c: &mut Criterion) {
     let mut group = c.benchmark_group("tn/observable_set");
     configure_group(&mut group);
@@ -357,6 +358,12 @@ fn bench_tn_observable_set(c: &mut Criterion) {
             256,
             circuits::brickwork_circuit(256, 8, SEED),
             pairs(256),
+        ),
+        (
+            "brick_d14_local",
+            100,
+            circuits::brickwork_circuit(100, 14, SEED),
+            local(100),
         ),
         (
             "grid_d8_local",

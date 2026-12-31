@@ -193,7 +193,7 @@ fn malformed_gates_return_typed_errors() {
 }
 
 #[cfg(feature = "parallel")]
-fn on_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+pub(super) fn on_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
     rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()

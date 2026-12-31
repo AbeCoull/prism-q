@@ -154,7 +154,7 @@ fn test_probs_zero_state() {
 fn test_pruning() {
     let mut b = SparseBackend::new(42);
     b.init(1, 0).unwrap();
-    b.state_u64_mut().insert(1, Complex64::new(1e-20, 0.0));
+    b.insert_u64(1, Complex64::new(1e-20, 0.0));
     assert_eq!(b.state_u64().len(), 2);
     b.prune();
     assert_eq!(b.state_u64().len(), 1);
@@ -204,7 +204,7 @@ fn test_zero_epsilon_still_drops_exact_zeros() {
     let mut b = SparseBackend::new(42);
     b.set_prune_epsilon(0.0);
     b.init(1, 0).unwrap();
-    b.state_u64_mut().insert(1, Complex64::new(0.0, 0.0));
+    b.insert_u64(1, Complex64::new(0.0, 0.0));
     let zero = Complex64::new(0.0, 0.0);
     let half = Complex64::new(0.5, 0.0);
     b.apply_1q_matrix(0, &[[half, zero], [zero, half]]).unwrap();
@@ -338,7 +338,7 @@ fn test_antidiagonal_fused_amplitudes() {
 fn test_antidiagonal_subunit_prunes() {
     let mut b = SparseBackend::new(42);
     b.init(1, 0).unwrap();
-    b.state_u64_mut().insert(1, Complex64::new(1.5e-14, 0.0));
+    b.insert_u64(1, Complex64::new(1.5e-14, 0.0));
     let zero = Complex64::new(0.0, 0.0);
     let half = Complex64::new(0.5, 0.0);
     b.apply_1q_matrix(0, &[[zero, half], [half, zero]]).unwrap();

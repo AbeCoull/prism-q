@@ -1,7 +1,6 @@
 //! Native projection, measurement, normalization, and checkpoint helpers for
 //! [`SparseBackend`].
 
-use num_complex::Complex64;
 use rand::RngExt;
 use rand_chacha::ChaCha8Rng;
 
@@ -27,7 +26,7 @@ fn project_sparse<K: BasisKey>(
         });
     }
     let scale = if normalize { 1.0 / prob.sqrt() } else { 1.0 };
-    s.state.retain(|idx, amp| {
+    s.entries.retain(|idx, amp| {
         let matches = idx.has_bit(qubit) == outcome;
         if matches && normalize {
             *amp *= scale;
@@ -41,7 +40,7 @@ fn measure_sparse<K: BasisKey>(s: &mut SparseState<K>, qubit: usize, rng: &mut C
     let prob_one = s.masked_prob(qubit, true);
     let outcome = rng.random::<f64>() < prob_one;
     let inv_norm = crate::backend::measurement_inv_norm(outcome, prob_one);
-    s.state.retain(|idx, amp| {
+    s.entries.retain(|idx, amp| {
         let matches = idx.has_bit(qubit) == outcome;
         if matches {
             *amp *= inv_norm;
@@ -52,16 +51,14 @@ fn measure_sparse<K: BasisKey>(s: &mut SparseState<K>, qubit: usize, rng: &mut C
 }
 
 fn normalize_sparse<K: BasisKey>(s: &mut SparseState<K>) -> Result<f64> {
-    let norm_sq: f64 = s.state.values().map(Complex64::norm_sqr).sum();
+    let norm_sq = s.entries.norm_sqr();
     if !norm_sq.is_finite() || norm_sq <= PROJECT_ZERO_EPS {
         return Err(PrismError::InvalidParameter {
             message: format!("cannot normalize sparse state with squared norm {norm_sq:.3e}"),
         });
     }
     let inv = 1.0 / norm_sq.sqrt();
-    for amp in s.state.values_mut() {
-        *amp *= inv;
-    }
+    s.entries.scale_each(|_, amp| *amp *= inv);
     Ok(norm_sq)
 }
 
@@ -110,15 +107,9 @@ impl SparseBackend {
 
     pub(crate) fn clone_logical(&self) -> Self {
         let storage = match &self.storage {
-            SparseStorage::U64(s) => {
-                SparseStorage::U64(SparseState::from_map(s.num_qubits, s.state.clone()))
-            }
-            SparseStorage::U128(s) => {
-                SparseStorage::U128(SparseState::from_map(s.num_qubits, s.state.clone()))
-            }
-            SparseStorage::Wide(s) => {
-                SparseStorage::Wide(SparseState::from_map(s.num_qubits, s.state.clone()))
-            }
+            SparseStorage::U64(s) => SparseStorage::U64(s.clone_logical()),
+            SparseStorage::U128(s) => SparseStorage::U128(s.clone_logical()),
+            SparseStorage::Wide(s) => SparseStorage::Wide(s.clone_logical()),
         };
         Self {
             num_qubits: self.num_qubits,
@@ -135,10 +126,10 @@ impl SparseBackend {
 
     pub(crate) fn memory_usage_bytes(&self) -> usize {
         let map_bytes = match &self.storage {
-            SparseStorage::U64(s) => s.state.capacity() * (std::mem::size_of::<u64>() + 24),
-            SparseStorage::U128(s) => s.state.capacity() * (std::mem::size_of::<u128>() + 24),
+            SparseStorage::U64(s) => s.entries.capacity() * (std::mem::size_of::<u64>() + 24),
+            SparseStorage::U128(s) => s.entries.capacity() * (std::mem::size_of::<u128>() + 24),
             SparseStorage::Wide(s) => {
-                s.state.capacity() * (std::mem::size_of::<super::key::WideKey>() + 32)
+                s.entries.capacity() * (std::mem::size_of::<super::key::WideKey>() + 32)
             }
         };
         map_bytes + self.classical_bits.capacity() * std::mem::size_of::<bool>()

@@ -588,6 +588,43 @@ if ab_run triage-passes-stamp 0 STUB_PANIC=none -- --passes --ref HEAD --profile
     fi
 fi
 
+# --ref-cache builds the reference once per key. The cargo here copies the stub
+# and logs each build, so the log counts them.
+mkdir -p "$SCRATCH/bin"
+cat > "$SCRATCH/bin/cargo" <<'CARGO'
+#!/usr/bin/env bash
+echo "$*" >> "$CARGO_LOG"
+cp "$CARGO_STUB_EXE" "$CARGO_LOG.exe"
+printf '{"reason":"compiler-artifact","target":{"name":"circuits"},"executable":"%s"}\n' "$CARGO_LOG.exe"
+CARGO
+chmod +x "$SCRATCH/bin/cargo"
+
+# cache_run LABEL BUILDS SOURCE [ENV=VALUE...] -- [bench_ab.sh OPTIONS]: an A/B
+# through the shared cache leaves BUILDS builds in the log and says SOURCE. The
+# stub fails the smoke test, so each run ends once it has its binaries.
+cache_run() {
+    local label="$1" builds="$2" source="$3" got
+    shift 3
+    ab_run "$label" 4 PATH="$SCRATCH/bin:$PATH" CARGO_LOG="$SCRATCH/cargo.log" \
+        CARGO_STUB_EXE="$STUB" STUB_PANIC=a PRISM_BENCH_VARIANT=a "$@" \
+        --passes --ref-exe "" --ref-cache "$SCRATCH/ref-cache" || return
+    got="$(wc -l < "$SCRATCH/cargo.log" | tr -d '[:space:]')"
+    if [[ "$got" == "$builds" ]] && grep -q "^>>> $source" "$AB_DIR/log"; then
+        PASS=$((PASS + 1)); printf 'ok    %-34s %s build(s) so far\n' "ab-$label" "$got"
+    else
+        FAIL=$((FAIL + 1)); printf 'FAIL  %-34s %s build(s), want %s\n' "ab-$label" "$got" "$builds"
+        sed 's/^/      /' "$AB_DIR/log"
+    fi
+}
+cache_run ref-cache-miss 1 "building ref" -- --ref "$C2"
+cache_run ref-cache-hit 1 "using the cached" -- --ref "$C2"
+cache_run ref-cache-features 2 "building ref" -- --ref "$C2" --features "parallel gpu"
+cache_run ref-cache-feature-order 2 "using the cached" -- --ref "$C2" --features "gpu,parallel"
+cache_run ref-cache-commit 3 "building ref" -- --ref "$C1"
+cache_run ref-cache-rustflags 4 "building ref" RUSTFLAGS=-Ctarget-cpu=native -- --ref "$C2"
+rm -f "$SCRATCH"/ref-cache/*.exe
+cache_run ref-cache-lost-exe 5 "building ref" -- --ref "$C2"
+
 dir="$SCRATCH/interleave-triage-needs-light"
 mkdir -p "$dir"
 table 6 target:x/a:1000:1:0.005:0 control:c/a:800:1:0.005:0 > "$dir/raw.tsv"

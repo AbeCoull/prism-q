@@ -119,6 +119,12 @@
 #                   check it, so key whatever cache supplies it on the ref sha,
 #                   the toolchain, and the feature list. The sha already pins the
 #                   lockfile it was built from.
+#   --ref-cache     directory of reference executables kept between runs. A hit
+#                   skips the reference build and the worktree; a miss builds as
+#                   usual and stores the result. Entries are keyed on the resolved
+#                   commit, bench target, profile, feature set, rustc version, and
+#                   the cargo configuration and variables that change codegen.
+#                   --ref-exe takes precedence.
 #   --build-only    build the working-tree bench binary, copy it to this path,
 #                   and exit without measuring. The producer side of --ref-exe:
 #                   the build runs through the same code path as the A/B's own
@@ -241,6 +247,7 @@ PROFILE="bench"
 FEATURES="parallel"
 REF_DIR=""
 REF_EXE=""
+REF_CACHE=""
 BUILD_ONLY=""
 BUILD_DIR=""
 NEW_EXE=""
@@ -275,6 +282,7 @@ while [[ $# -gt 0 ]]; do
         --features)    FEATURES="$2"; shift 2 ;;
         --ref-dir)     REF_DIR="$2"; shift 2 ;;
         --ref-exe)     REF_EXE="$2"; shift 2 ;;
+        --ref-cache)   REF_CACHE="$2"; shift 2 ;;
         --build-only)  BUILD_ONLY="$2"; shift 2 ;;
         --build-dir)   BUILD_DIR="$2"; shift 2 ;;
         --new-exe)     NEW_EXE="$2"; shift 2 ;;
@@ -494,6 +502,24 @@ build_bench_exe() {
 
     cp "$exe" "$out"
     echo "    $out"
+}
+
+# What decides the bytes of the reference binary, one fact per line: the commit
+# pins the sources, the lockfile and the toolchain file, and the rest is what the
+# command line, the environment and cargo's own configuration add.
+ref_cache_key() {
+    local config
+    echo "commit $(git rev-parse "$REF_SHA^{commit}")"
+    echo "bench $BENCH"
+    echo "profile $PROFILE"
+    echo "features $(printf '%s' "$FEATURES" | tr -s ', ' '\n' | sort -u | tr '\n' ' ')"
+    rustc -vV
+    env | grep -E '^(RUSTFLAGS|CARGO_ENCODED_RUSTFLAGS|CARGO_BUILD_|CARGO_PROFILE_|CARGO_TARGET_.*_(LINKER|RUSTFLAGS)=)' \
+        | grep -v '^CARGO_BUILD_JOBS=' | sort || true
+    for config in "${CARGO_HOME:-$HOME/.cargo}"/config{,.toml}; do
+        [[ -f "$config" ]] && echo "config $(git hash-object --no-filters "$config")"
+    done
+    return 0
 }
 
 # Extract `full_id<TAB>mean_ns<TAB>samples<TAB>segment` for every row a pass
@@ -898,6 +924,13 @@ else
     NEW_PROVENANCE="built from the working tree"
 fi
 
+REF_CACHED=""
+if [[ -n "$REF_CACHE" && -z "$REF_EXE" ]]; then
+    mkdir -p "$REF_CACHE"
+    ref_cache_key > "$WORKDIR/ref.key"
+    REF_CACHED="$REF_CACHE/$BENCH-$REF_SHA-$(git hash-object --no-filters "$WORKDIR/ref.key" | cut -c1-12)"
+fi
+
 if [[ -n "$REF_EXE" ]]; then
     if [[ ! -f "$REF_EXE" ]]; then
         echo "Error: --ref-exe '$REF_EXE' does not exist." >&2
@@ -907,6 +940,11 @@ if [[ -n "$REF_EXE" ]]; then
     cp "$REF_EXE" "$WORKDIR/exe-ref"
     chmod +x "$WORKDIR/exe-ref"
     REF_PROVENANCE="supplied via \`--ref-exe\`, not built here"
+elif [[ -n "$REF_CACHED" && -f "$REF_CACHED.exe" ]] && cmp -s "$WORKDIR/ref.key" "$REF_CACHED.key"; then
+    echo ">>> using the cached reference executable $REF_CACHED.exe"
+    cp "$REF_CACHED.exe" "$WORKDIR/exe-ref"
+    chmod +x "$WORKDIR/exe-ref"
+    REF_PROVENANCE="reused from \`--ref-cache\`, built earlier at \`$REF_SHA\`"
 else
     if [[ -d "$REF_DIR/.git" || -f "$REF_DIR/.git" ]]; then
         echo ">>> reusing reference worktree $REF_DIR"
@@ -919,6 +957,11 @@ else
 
     build_bench_exe "$REF_DIR" "$WORKDIR/exe-ref" "ref"
     REF_PROVENANCE="built from a worktree at \`$REF_DIR\`"
+    if [[ -n "$REF_CACHED" ]]; then
+        cp "$WORKDIR/exe-ref" "$REF_CACHED.$$.tmp"
+        mv -f "$REF_CACHED.$$.tmp" "$REF_CACHED.exe"
+        cp "$WORKDIR/ref.key" "$REF_CACHED.key"
+    fi
 
     # Only meaningful when a second build follows the first: it catches an editor
     # save landing between them, which would leave two binaries that no longer

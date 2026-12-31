@@ -239,6 +239,7 @@ baseline and comparing later.
 ./scripts/bench_ab.sh --filter '^factored/noise_kraus/'
 ./scripts/bench_ab.sh -f '^density_matrix/' -r main -b circuits
 ./scripts/bench_ab.sh -f '^sparse/' --ref-dir /tmp/prism-q-ref   # cache the reference build
+./scripts/bench_ab.sh -f '^sparse/' --ref-cache /tmp/prism-q-refs # build each reference once
 ./scripts/bench_ab.sh --build-only /tmp/ref-circuits             # build a reference to reuse
 ./scripts/bench_ab.sh -f '^sparse/' --ref-exe /tmp/ref-circuits  # skip the reference build
 ./scripts/bench_ab.sh -f '^x/affected/' -c '^x/control/'         # controls at 10 samples
@@ -277,6 +278,11 @@ consumes one, skipping the reference build. `--new-exe` does the same for the wo
 tree, and `--build-dir` points `--build-only` at another checkout. Nothing checks that a
 supplied executable was built from what it claims, so whatever stores it owns that
 claim; the report records how each binary arrived.
+
+`--ref-cache DIR` does that bookkeeping for the reference. It stores the binary under the
+commit, bench target, profile, feature set, rustc version and codegen settings it was
+built with, and later runs against the same reference copy it instead of building it. The
+directory is never pruned: each entry is one executable of 15 to 36 MB.
 
 `--interleave` keeps the builds and hands the smoke test and the measurement to the
 interleaved runner below in its two-binary mode: short invocations in A B B A rounds,

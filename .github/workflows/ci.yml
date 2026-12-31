@@ -263,7 +263,8 @@ jobs:
   # fusion floors) switch on above the widths the correctness corpora reach.
   # `prism_lowered_thresholds` drops those crossovers so the route ledger and the
   # differential binaries drive every route at small widths. The cfg changes
-  # constants only.
+  # constants only. The suites are small enough to run unoptimized, and compiling them
+  # optimized took most of the job.
   check-lowered-thresholds:
     name: Test (lowered route thresholds)
     needs: changes
@@ -282,7 +283,7 @@ jobs:
 
       - name: Route ledger and differential suites
         run: >-
-          cargo nextest run --locked --features "$CI_FEATURES"
+          cargo nextest run --locked --cargo-profile quick --features "$CI_FEATURES"
           --lib --test integration --test backend_equivalence
           -E '(kind(lib) & test(route_ledger)) | binary(backend_equivalence) | test(/^(degenerate_inputs|conformance_matrix|backend_matrix|measurement_matrix|golden_small_circuits|differential_wide|sampling_contract|fuzz_replay)::/)'
 
@@ -1367,6 +1368,22 @@ jobs:
           fi
       - name: Doc tests
         run: cargo test --locked --doc --features "$CI_FEATURES"
+
+  # Unoptimized frames on the 1 MiB main thread Windows gives a program. Apart from
+  # `test-windows` because it shares no build with those tests.
+  windows-examples:
+    name: Debug examples (Windows x64)
+    needs: changes
+    if: needs.changes.outputs.cross_platform == 'true'
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: $/.github/actions/setup-rust
       - name: Debug examples on the main thread
         run: |
           examples=(bell_state qft shots backends noise gradients qec_memory dynamic_circuits)
@@ -1630,6 +1647,7 @@ jobs:
       - gpu-check
       - test-macos-arm
       - test-windows
+      - windows-examples
       - public-api
       - instruction-counts
     runs-on: ubuntu-latest

@@ -425,6 +425,27 @@ fn bench_noisy_sampling(c: &mut Criterion) {
             });
         },
     );
+    bench_noisy_shots(
+        &mut group,
+        BenchmarkId::new("compiled_readout", "clifford_100q_100k"),
+        BackendKind::Auto,
+        &clifford,
+        &readout_noise,
+        100_000,
+        SEED,
+    );
+
+    // An average event rate of 5% or more takes the grouped flip tables.
+    let grouped_noise = prism_q::NoiseModel::uniform_depolarizing(&clifford, 0.06);
+    bench_noisy_shots(
+        &mut group,
+        BenchmarkId::new("compiled_grouped", "clifford_100q_10k"),
+        BackendKind::Auto,
+        &clifford,
+        &grouped_noise,
+        10_000,
+        SEED,
+    );
 
     for n in [12usize, 16] {
         let circuit = with_terminal_measurements(circuits::clifford_heavy_circuit(n, 10, SEED));

@@ -121,8 +121,8 @@ payloads change whenever its width differs from the comparison run's.
   once keep the rule, since a shot's pattern, outcome and readout flips all draw from its
   own seed. So do damping runs that walk the shared no-jump state once: a shot copies the
   walk where its own draws leave it, whichever worker walked that far. Pauli noise on a
-  Clifford circuit usually takes the compiled family instead, and on the noisy compiled
-  sampler its shots depend on the pool width (see compiled sampling below).
+  Clifford circuit usually takes the compiled family instead (see noisy compiled sampling
+  below).
 - **Native block sampling: bitwise for a given seed, at any thread count.** The sparse,
   factored and product-state samplers draw shots in blocks of 256, each block from its
   own ChaCha8 stream keyed on the block index. The blocks depend on the shot count
@@ -166,11 +166,7 @@ payloads change whenever its width differs from the comparison run's.
   `rayon::current_num_threads()`, so another pool width yields a different, equally
   distributed shot set. Pin the width when byte-identical payloads matter across
   machines: `RAYON_NUM_THREADS` on the global path, the `ThreadPool::with_threads` width
-  on the scoped one. The noisy compiled sampler, which takes Pauli noise on most
-  Clifford circuits, draws its scalar and pair noise passes in fixed 512-shot units
-  seeded from the master stream, so those noise passes do not depend on pool width or the
-  `parallel` feature (circuits with random noiseless measurements still inherit the BTS
-  stage's pool width dependence). Within a stream the AVX-512, AVX2, NEON and scalar kernels lay the
+  on the scoped one. Within a stream the AVX-512, AVX2, NEON and scalar kernels lay the
   same four xoshiro lanes over the shot words, so an x86 host and an Apple or Graviton
   host draw the same shots from one seed;
   `tests/integration/qec_ir.rs` pins the noiseless fingerprint on every CI platform.
@@ -178,6 +174,15 @@ payloads change whenever its width differs from the comparison run's.
   one platform and can differ across C libraries on the rare draw that lands within an
   ulp of a threshold.
   The GPU analogue is documented in the [GPU guide](../guides/gpu.md).
+- **Noisy compiled sampling: bitwise for a given seed, at any thread count.** The sampler
+  that takes Pauli noise on most Clifford circuits does not use the batched stage above on
+  the host. Random measurement bits come off one stream in shot order. Noise is drawn in
+  units of 512 shots and readout flips in units of 1024, each unit from its own ChaCha8
+  stream seeded off the sampler's in unit order. At an average event rate of 5% or more
+  the single-qubit events instead come off one stream, in tiles of 4096 shots, and only
+  their XOR into the records is parallel. One route keeps the pool width dependence: a
+  circuit with a guarded gate and no gate noise outside the guards can take its random
+  bits from the batched sampler.
 - **SPD analytic estimates: stable to about 1e-12 between runs.** Hash-order term
   accumulation moves the last ulp even at a fixed thread count, and tests carry that
   tolerance.

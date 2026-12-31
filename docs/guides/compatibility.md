@@ -182,3 +182,10 @@ Seeded output has changed in these releases:
   statevector cap. Those circuits move from the statevector, or past the cap from the MPS,
   and a prepared circuit moves with them on the bindings that make it Clifford. Fixed-seed
   shots, counts and measured bits on those circuits changed.
+- 0.42.0: the noisy compiled sampler draws readout flips in units of 1024 shots, each from
+  its own stream, where one stream served every shot in order. Fixed-seed shots, counts
+  and marginals changed on Clifford circuits that take this sampler with readout error,
+  above 1024 shots in one call or one chunk, and in every later chunk of such a run. Runs
+  whose calls and chunks all hold 1024 shots or fewer do not change, nor do runs without
+  readout error or guarded circuits whose gates or noise land shot by shot where the guard
+  holds.

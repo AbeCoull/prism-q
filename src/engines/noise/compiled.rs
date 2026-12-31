@@ -7,11 +7,13 @@ use rand_chacha::ChaCha8Rng;
 use crate::circuit::{Circuit, Instruction, SmallVec};
 use crate::engines::compiled::{
     LUT_GROUP_SIZE, PackedShots, batch_propagate_backward, build_xor_group_table,
-    compile_measurements, xor_words,
+    compile_measurements, xor_mask_shot_major, xor_words,
 };
 use crate::engines::shots::ShotsResult;
 use crate::error::Result;
 use crate::metadata::{Engine, ResolvedBackend, RouteRule, RunMetadata};
+#[cfg(feature = "parallel")]
+use crate::platform::MIN_PAR_ELEMS;
 
 #[cfg(feature = "gpu")]
 use super::gpu_cache::GpuNoiseCache;
@@ -21,9 +23,15 @@ use super::{NoiseEvent, NoiseModel};
 /// depend on Rayon pool width or the `parallel` feature.
 const NOISE_SHOT_UNIT: usize = 512;
 
+/// Shot unit of the readout pass. Every record draws at least once per unit, so at low
+/// rates a shorter unit spends most of its draws on units with no flip.
+pub(super) const READOUT_SHOT_UNIT: usize = 1024;
+
 /// Minimum total shots before fanning fixed noise units across Rayon workers.
-#[cfg(feature = "parallel")]
 const NOISE_PAR_MIN_SHOTS: usize = 2048;
+
+/// Expected readout draws, about 10 ns each, below which the pass stays on one thread.
+const READOUT_PAR_MIN_DRAWS: f64 = 4096.0;
 
 /// Rows a two-qubit event stores: the propagated X and Z components of each
 /// of its two targets, in the order `x0, z0, x1, z1`. The 15 branches are
@@ -555,6 +563,49 @@ pub(super) fn apply_readout_packed(
     }
 }
 
+/// Run `apply(unit, shots, rng)` over shot-major `accum` in units of `unit_shots`.
+///
+/// A lone unit draws from `rng`; several draw from streams seeded off it in unit order,
+/// so the draws depend on neither the pool width nor the `parallel` feature.
+fn for_each_shot_unit(
+    accum: &mut [u64],
+    m_words: usize,
+    unit_shots: usize,
+    par_min_shots: usize,
+    rng: &mut ChaCha8Rng,
+    apply: impl Fn(&mut [u64], usize, &mut ChaCha8Rng) + Sync,
+) {
+    if accum.is_empty() {
+        return;
+    }
+    let num_shots = accum.len() / m_words;
+    let num_units = num_shots.div_ceil(unit_shots);
+    if num_units == 1 {
+        apply(accum, num_shots, rng);
+        return;
+    }
+    let seeds: Vec<u64> = (0..num_units).map(|_| rand::RngExt::random(rng)).collect();
+    let run_unit = |(uid, unit): (usize, &mut [u64])| {
+        let mut rng = ChaCha8Rng::seed_from_u64(seeds[uid]);
+        apply(unit, unit.len() / m_words, &mut rng);
+    };
+    let unit_words = unit_shots * m_words;
+
+    #[cfg(not(feature = "parallel"))]
+    let _ = par_min_shots;
+    #[cfg(feature = "parallel")]
+    if num_shots >= par_min_shots {
+        use rayon::prelude::*;
+        accum
+            .par_chunks_mut(unit_words)
+            .enumerate()
+            .for_each(run_unit);
+        return;
+    }
+
+    accum.chunks_mut(unit_words).enumerate().for_each(run_unit);
+}
+
 pub(super) struct NoiseFlipLut {
     data: Vec<u64>,
     m_words: usize,
@@ -673,29 +724,14 @@ impl NoisyCompiledSampler {
         let (mut accum, m_words) = self.noiseless.sample_bulk_words_shot_major(num_shots);
         self.apply_noise_bulk(&mut accum, num_shots, m_words);
 
-        let ref_bits_packed = self.noiseless.ref_bits_packed();
+        xor_mask_shot_major(
+            &mut accum,
+            num_shots,
+            m_words,
+            self.noiseless.ref_bits_packed(),
+        );
 
-        #[cfg(feature = "parallel")]
-        if num_shots >= 256 {
-            use rayon::prelude::*;
-            accum
-                .par_chunks_mut(m_words)
-                .with_min_len(crate::backend::chunk_min_len(m_words))
-                .for_each(|shot| xor_words(shot, ref_bits_packed));
-        } else {
-            for s in 0..num_shots {
-                let shot_base = s * m_words;
-                xor_words(&mut accum[shot_base..shot_base + m_words], ref_bits_packed);
-            }
-        }
-
-        #[cfg(not(feature = "parallel"))]
-        for s in 0..num_shots {
-            let shot_base = s * m_words;
-            xor_words(&mut accum[shot_base..shot_base + m_words], ref_bits_packed);
-        }
-
-        apply_readout_packed(&mut accum, num_shots, m_words, &self.readout, &mut self.rng);
+        self.apply_readout_bulk(&mut accum, m_words);
 
         (accum, m_words)
     }
@@ -1094,20 +1130,9 @@ impl NoisyCompiledSampler {
 
             self.apply_noise_bulk(&mut accum_buf, this_batch, m_words);
 
-            crate::engines::compiled::xor_mask_shot_major(
-                &mut accum_buf,
-                this_batch,
-                m_words,
-                &ref_bits_packed,
-            );
+            xor_mask_shot_major(&mut accum_buf, this_batch, m_words, &ref_bits_packed);
 
-            apply_readout_packed(
-                &mut accum_buf,
-                this_batch,
-                m_words,
-                &self.readout,
-                &mut self.rng,
-            );
+            self.apply_readout_bulk(&mut accum_buf, m_words);
 
             let data = std::mem::take(&mut accum_buf);
             let packed = PackedShots::from_shot_major(data, this_batch, self.num_measurements);
@@ -1182,7 +1207,14 @@ impl NoisyCompiledSampler {
             if self.z_lut.is_some() {
                 self.apply_noise_bulk_grouped(accum, num_shots, m_words);
             } else {
-                self.apply_noise_bulk_scalar(accum, num_shots, m_words);
+                for_each_shot_unit(
+                    accum,
+                    m_words,
+                    NOISE_SHOT_UNIT,
+                    NOISE_PAR_MIN_SHOTS,
+                    &mut self.rng,
+                    |unit, n, rng| Self::apply_noise_range(&self.events, unit, n, m_words, rng),
+                );
             }
         }
 
@@ -1190,78 +1222,36 @@ impl NoisyCompiledSampler {
         // single-qubit pass above keeps the row order the LUT and the device
         // buffers were built against.
         if self.events.has_pairs() {
-            self.apply_pair_noise_bulk(accum, num_shots, m_words);
+            for_each_shot_unit(
+                accum,
+                m_words,
+                NOISE_SHOT_UNIT,
+                NOISE_PAR_MIN_SHOTS,
+                &mut self.rng,
+                |unit, n, rng| Self::apply_pair_noise_range(&self.events, unit, n, m_words, rng),
+            );
         }
     }
 
-    fn apply_noise_bulk_scalar(&mut self, accum: &mut [u64], num_shots: usize, m_words: usize) {
-        self.apply_range_units(
+    fn apply_readout_bulk(&mut self, accum: &mut [u64], m_words: usize) {
+        if self.readout.is_empty() {
+            return;
+        }
+        let draws_per_shot: f64 = self.readout.iter().map(|e| e.p01.max(e.p10)).sum();
+        for_each_shot_unit(
             accum,
-            num_shots,
             m_words,
-            NOISE_SHOT_UNIT,
-            Self::apply_noise_range,
+            READOUT_SHOT_UNIT,
+            (READOUT_PAR_MIN_DRAWS / draws_per_shot) as usize,
+            &mut self.rng,
+            |unit, n, rng| apply_readout_packed(unit, n, m_words, &self.readout, rng),
         );
-    }
-
-    fn apply_pair_noise_bulk(&mut self, accum: &mut [u64], num_shots: usize, m_words: usize) {
-        self.apply_range_units(
-            accum,
-            num_shots,
-            m_words,
-            NOISE_SHOT_UNIT,
-            Self::apply_pair_noise_range,
-        );
-    }
-
-    fn apply_range_units(
-        &mut self,
-        accum: &mut [u64],
-        num_shots: usize,
-        m_words: usize,
-        unit_shots: usize,
-        apply: fn(&FlatNoiseSensitivity, &mut [u64], usize, usize, usize, &mut ChaCha8Rng),
-    ) {
-        if num_shots == 0 || m_words == 0 {
-            return;
-        }
-        let num_units = num_shots.div_ceil(unit_shots);
-        if num_units == 1 {
-            apply(&self.events, accum, 0, num_shots, m_words, &mut self.rng);
-            return;
-        }
-        let seeds: Vec<u64> = (0..num_units)
-            .map(|_| rand::RngExt::random(&mut self.rng))
-            .collect();
-        let events = &self.events;
-        let chunk_words = unit_shots * m_words;
-
-        #[cfg(feature = "parallel")]
-        if num_units >= 2 && num_shots >= NOISE_PAR_MIN_SHOTS {
-            use rayon::prelude::*;
-            accum
-                .par_chunks_mut(chunk_words)
-                .enumerate()
-                .for_each(|(uid, chunk)| {
-                    let chunk_shots = chunk.len() / m_words;
-                    let mut rng = ChaCha8Rng::seed_from_u64(seeds[uid]);
-                    apply(events, chunk, 0, chunk_shots, m_words, &mut rng);
-                });
-            return;
-        }
-
-        for (uid, chunk) in accum.chunks_mut(chunk_words).enumerate() {
-            let chunk_shots = chunk.len() / m_words;
-            let mut rng = ChaCha8Rng::seed_from_u64(seeds[uid]);
-            apply(events, chunk, 0, chunk_shots, m_words, &mut rng);
-        }
     }
 
     fn apply_noise_range(
         events: &FlatNoiseSensitivity,
         accum: &mut [u64],
-        start: usize,
-        end: usize,
+        num_shots: usize,
         m_words: usize,
         rng: &mut ChaCha8Rng,
     ) {
@@ -1274,8 +1264,8 @@ impl NoisyCompiledSampler {
                 rng,
                 split.p_event(),
                 ln_1mp,
-                start,
-                end,
+                0,
+                num_shots,
                 accum,
                 |accum, shot, r, dense| {
                     let letter = split.letter(r, dense);
@@ -1288,14 +1278,13 @@ impl NoisyCompiledSampler {
         }
     }
 
-    /// Draw the two-qubit events over `[start, end)`. One branch of 15 per
+    /// Draw the two-qubit events over `num_shots`. One branch of 15 per
     /// firing shot, thinned exactly as the single-qubit pass thins its own
     /// events.
     fn apply_pair_noise_range(
         events: &FlatNoiseSensitivity,
         accum: &mut [u64],
-        start: usize,
-        end: usize,
+        num_shots: usize,
         m_words: usize,
         rng: &mut ChaCha8Rng,
     ) {
@@ -1309,8 +1298,8 @@ impl NoisyCompiledSampler {
                 rng,
                 p,
                 ln_1mp,
-                start,
-                end,
+                0,
+                num_shots,
                 accum,
                 |accum, shot, r, dense| {
                     if dense && r >= p {
@@ -1359,14 +1348,23 @@ impl NoisyCompiledSampler {
             let z_lut = self.z_lut.as_ref().unwrap();
             let x_lut = self.x_lut.as_ref().unwrap();
 
-            for s in 0..tile_n {
-                let shot_base = (tile_start + s) * m_words;
-                let mask_base = s * e_words;
-                let shot_accum = &mut accum[shot_base..shot_base + m_words];
+            let flip_shot = |(s, shot): (usize, &mut [u64])| {
+                let mask = s * e_words..(s + 1) * e_words;
+                z_lut.apply_masked(shot, &z_mask[mask.clone()]);
+                x_lut.apply_masked(shot, &x_mask[mask]);
+            };
+            let tile = &mut accum[tile_start * m_words..tile_end * m_words];
 
-                z_lut.apply_masked(shot_accum, &z_mask[mask_base..mask_base + e_words]);
-                x_lut.apply_masked(shot_accum, &x_mask[mask_base..mask_base + e_words]);
+            #[cfg(feature = "parallel")]
+            {
+                use rayon::prelude::*;
+                tile.par_chunks_mut(m_words)
+                    .enumerate()
+                    .with_min_len(MIN_PAR_ELEMS.div_ceil(z_lut.total_groups()))
+                    .for_each(flip_shot);
             }
+            #[cfg(not(feature = "parallel"))]
+            tile.chunks_mut(m_words).enumerate().for_each(flip_shot);
         }
     }
 }

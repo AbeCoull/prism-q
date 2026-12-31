@@ -447,3 +447,212 @@ fn a_non_pauli_channel_is_rejected_by_the_build() {
         "{err:?}"
     );
 }
+
+fn density_matrix_marginals(circuit: &Circuit, noise: &NoiseModel) -> Vec<f64> {
+    let mut unmeasured = Circuit::new(circuit.num_qubits, 0);
+    let mut unmeasured_noise = NoiseModel {
+        after_gate: Vec::new(),
+        readout: Vec::new(),
+    };
+    let mut measured_qubits = Vec::new();
+    for (idx, instr) in circuit.instructions.iter().enumerate() {
+        match instr {
+            Instruction::Measure {
+                qubit,
+                classical_bit,
+            } => {
+                assert!(
+                    noise.after_gate[idx].is_empty(),
+                    "helper expects noise only on non-measurement slots"
+                );
+                measured_qubits.push((*qubit, *classical_bit));
+            }
+            _ => {
+                unmeasured.instructions.push(instr.clone());
+                unmeasured_noise
+                    .after_gate
+                    .push(noise.after_gate[idx].clone());
+            }
+        }
+    }
+    let mut out = vec![0.5f64; circuit.num_classical_bits];
+    for (qubit, cbit) in measured_qubits {
+        let rdm = crate::sim::simulate(&unmeasured)
+            .backend(crate::sim::BackendKind::DensityMatrix)
+            .noise(&unmeasured_noise)
+            .seed(42)
+            .reduced_density_matrix(&[qubit])
+            .unwrap();
+        let p = rdm.data[3].re;
+        out[cbit] = match noise.readout.get(cbit).and_then(Option::as_ref) {
+            Some(err) => p * (1.0 - err.p10) + (1.0 - p) * err.p01,
+            None => p,
+        };
+    }
+    out
+}
+
+#[test]
+fn analytical_marginals_depolarizing_1q_matches_density_matrix() {
+    let mut circuit = Circuit::new(1, 1);
+    circuit.add_gate(crate::gates::Gate::Id, &[0]);
+    circuit.add_measure(0, 0);
+
+    for (p, expected) in [(0.75, 0.5), (1.0, 2.0 / 3.0), (0.3, 0.2)] {
+        let noise = NoiseModel::uniform_depolarizing(&circuit, p);
+        let analytical = noisy_marginals_analytical(&circuit, &noise, 42).unwrap();
+        let dm = density_matrix_marginals(&circuit, &noise);
+        assert!(
+            (analytical[0] - expected).abs() < 1e-12,
+            "p={p}: got {}, expected {expected}",
+            analytical[0]
+        );
+        assert!(
+            (analytical[0] - dm[0]).abs() < 1e-12,
+            "p={p}: analytical {} vs density matrix {}",
+            analytical[0],
+            dm[0]
+        );
+    }
+}
+
+#[test]
+fn analytical_marginals_asymmetric_pauli_all_axes_match_density_matrix() {
+    let (px, py, pz) = (0.4, 0.3, 0.2);
+
+    // Z-sensitive observable at Id(0): flipped by X or Y (px + py = 0.7).
+    let mut c_z = Circuit::new(1, 1);
+    c_z.add_gate(crate::gates::Gate::Id, &[0]);
+    c_z.add_measure(0, 0);
+    let mut n_z = NoiseModel::uniform_depolarizing(&c_z, 0.0);
+    n_z.after_gate.iter_mut().for_each(Vec::clear);
+    n_z.after_gate[0].push(crate::sim::noise::NoiseEvent::pauli(0, px, py, pz));
+
+    // X-sensitive observable at Id(0): flipped by Y or Z (py + pz = 0.5).
+    let mut c_x = Circuit::new(1, 1);
+    c_x.add_gate(crate::gates::Gate::H, &[0]);
+    c_x.add_gate(crate::gates::Gate::Id, &[0]);
+    c_x.add_gate(crate::gates::Gate::H, &[0]);
+    c_x.add_measure(0, 0);
+    let mut n_x = NoiseModel::uniform_depolarizing(&c_x, 0.0);
+    n_x.after_gate.iter_mut().for_each(Vec::clear);
+    n_x.after_gate[1].push(crate::sim::noise::NoiseEvent::pauli(0, px, py, pz));
+
+    // Y-sensitive observable at Id(0): flipped by X or Z (px + pz = 0.6).
+    let mut c_y = Circuit::new(1, 1);
+    c_y.add_gate(crate::gates::Gate::H, &[0]);
+    c_y.add_gate(crate::gates::Gate::S, &[0]);
+    c_y.add_gate(crate::gates::Gate::Id, &[0]);
+    c_y.add_gate(crate::gates::Gate::Sdg, &[0]);
+    c_y.add_gate(crate::gates::Gate::H, &[0]);
+    c_y.add_measure(0, 0);
+    let mut n_y = NoiseModel::uniform_depolarizing(&c_y, 0.0);
+    n_y.after_gate.iter_mut().for_each(Vec::clear);
+    n_y.after_gate[2].push(crate::sim::noise::NoiseEvent::pauli(0, px, py, pz));
+
+    for (label, circuit, noise, expected) in [
+        ("Z-sensitive", &c_z, &n_z, px + py),
+        ("X-sensitive", &c_x, &n_x, py + pz),
+        ("Y-sensitive", &c_y, &n_y, px + pz),
+    ] {
+        let analytical = noisy_marginals_analytical(circuit, noise, 42).unwrap();
+        let dm = density_matrix_marginals(circuit, noise);
+        assert!(
+            (analytical[0] - expected).abs() < 1e-12,
+            "{label}: analytical {} vs expected {expected}",
+            analytical[0]
+        );
+        assert!(
+            (analytical[0] - dm[0]).abs() < 1e-12,
+            "{label}: analytical {} vs dm {}",
+            analytical[0],
+            dm[0]
+        );
+    }
+}
+
+#[test]
+fn analytical_marginals_multi_qubit_depolarizing_and_asymmetric_match_density_matrix() {
+    // 3-qubit Clifford circuit with deterministic outcomes so every measurement
+    // has nontrivial sensitivity to X, Y, and Z components of earlier noise events.
+    let mut circuit = Circuit::new(3, 3);
+    circuit.add_gate(crate::gates::Gate::X, &[0]);
+    circuit.add_gate(crate::gates::Gate::H, &[1]);
+    circuit.add_gate(crate::gates::Gate::S, &[1]);
+    circuit.add_gate(crate::gates::Gate::Cx, &[0, 2]);
+    circuit.add_gate(crate::gates::Gate::Cz, &[1, 2]);
+    circuit.add_gate(crate::gates::Gate::Id, &[0]);
+    circuit.add_gate(crate::gates::Gate::Id, &[1]);
+    circuit.add_gate(crate::gates::Gate::Id, &[2]);
+    circuit.add_gate(crate::gates::Gate::Cz, &[1, 2]);
+    circuit.add_gate(crate::gates::Gate::Cx, &[0, 2]);
+    circuit.add_gate(crate::gates::Gate::Sdg, &[1]);
+    circuit.add_gate(crate::gates::Gate::H, &[1]);
+    circuit.measure_all();
+
+    // High-rate uniform depolarizing on all gates.
+    let depol = NoiseModel::uniform_depolarizing(&circuit, 0.45);
+    let a_depol = noisy_marginals_analytical(&circuit, &depol, 42).unwrap();
+    let d_depol = density_matrix_marginals(&circuit, &depol);
+    for bit in 0..3 {
+        assert!(
+            (a_depol[bit] - d_depol[bit]).abs() < 1e-12,
+            "depol bit {bit}: analytical {} vs dm {}",
+            a_depol[bit],
+            d_depol[bit]
+        );
+    }
+
+    // Asymmetric Pauli noise including multiple independent events in the same slot.
+    let mut asym = NoiseModel::uniform_depolarizing(&circuit, 0.0);
+    asym.after_gate.iter_mut().for_each(Vec::clear);
+    asym.after_gate[0].push(crate::sim::noise::NoiseEvent::pauli(0, 0.35, 0.25, 0.15));
+    asym.after_gate[3].push(crate::sim::noise::NoiseEvent::pauli(0, 0.12, 0.41, 0.09));
+    asym.after_gate[3].push(crate::sim::noise::NoiseEvent::pauli(2, 0.22, 0.18, 0.31));
+    asym.after_gate[5].push(crate::sim::noise::NoiseEvent::pauli(0, 0.50, 0.30, 0.10));
+    asym.after_gate[5].push(crate::sim::noise::NoiseEvent::pauli(0, 0.10, 0.20, 0.30));
+    asym.after_gate[6].push(crate::sim::noise::NoiseEvent::pauli(1, 0.15, 0.45, 0.25));
+    asym.after_gate[7].push(crate::sim::noise::NoiseEvent::pauli(2, 0.33, 0.11, 0.22));
+    asym.set_bit_readout_error(0, 0.04, 0.07);
+    asym.set_bit_readout_error(1, 0.09, 0.02);
+    asym.set_bit_readout_error(2, 0.05, 0.06);
+
+    let a_asym = noisy_marginals_analytical(&circuit, &asym, 42).unwrap();
+    let d_asym = density_matrix_marginals(&circuit, &asym);
+    for bit in 0..3 {
+        assert!(
+            (a_asym[bit] - d_asym[bit]).abs() < 1e-12,
+            "asym bit {bit}: analytical {} vs dm {}",
+            a_asym[bit],
+            d_asym[bit]
+        );
+    }
+}
+
+#[test]
+fn analytical_marginals_shared_event_different_sensitivities_match_density_matrix() {
+    // At Id(0), measurement 0 has X sensitivity on q0 (after H(0)), while
+    // measurement 1 has Z sensitivity on q0 (via Cx(0, 1)).
+    let mut circuit = Circuit::new(2, 2);
+    circuit.add_gate(crate::gates::Gate::H, &[0]);
+    circuit.add_gate(crate::gates::Gate::Id, &[0]);
+    circuit.add_gate(crate::gates::Gate::Cx, &[0, 1]);
+    circuit.add_gate(crate::gates::Gate::H, &[0]);
+    circuit.add_gate(crate::gates::Gate::Cx, &[0, 1]);
+    circuit.measure_all();
+
+    let mut noise = NoiseModel::uniform_depolarizing(&circuit, 0.0);
+    noise.after_gate.iter_mut().for_each(Vec::clear);
+    noise.after_gate[1].push(crate::sim::noise::NoiseEvent::pauli(0, 0.45, 0.35, 0.10));
+
+    let analytical = noisy_marginals_analytical(&circuit, &noise, 42).unwrap();
+    let dm = density_matrix_marginals(&circuit, &noise);
+    for bit in 0..2 {
+        assert!(
+            (analytical[bit] - dm[bit]).abs() < 1e-12,
+            "bit {bit}: analytical {} vs dm {}",
+            analytical[bit],
+            dm[bit]
+        );
+    }
+}

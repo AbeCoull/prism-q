@@ -232,12 +232,7 @@ impl CampsBackend {
             return Ok(samples);
         }
 
-        let initial_zero_sites: Vec<bool> = (0..n)
-            .map(|q| {
-                self.mps
-                    .is_site_strictly_zero(q, disentangle::ZERO_SITE_TOL_SQ)
-            })
-            .collect();
+        let initial_zero_sites: Vec<bool> = (0..n).map(|q| self.is_free_zero_site(q)).collect();
         let words_per_shot = samples.words_per_shot();
         let sample_one = |ws: &mut disentangle::SamplingWorkspace,
                           shot: usize,

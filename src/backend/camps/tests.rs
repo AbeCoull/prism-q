@@ -1,5 +1,5 @@
 use std::collections::{HashSet, VecDeque};
-use std::f64::consts::FRAC_PI_8;
+use std::f64::consts::{FRAC_PI_8, PI};
 
 use num_complex::Complex64;
 use rand::RngExt;
@@ -1205,4 +1205,377 @@ fn purity_tensor_symmetry_matches_bruteforce_and_scoped_disentangling_is_exact()
     let report = camps_tight.bond_report().unwrap();
     assert!(report.peak <= 4);
     assert!(camps_tight.coset_disentangle_count() > 0 || camps_tight.ofd_count() > 0);
+}
+
+fn reconstruct_zyz(alpha: f64, phi: f64, theta: f64, lam: f64) -> [[Complex64; 2]; 2] {
+    let phase = Complex64::from_polar(1.0, alpha);
+    let prod = matmul(
+        &Gate::Rz(phi).matrix_2x2(),
+        &matmul(&Gate::Ry(theta).matrix_2x2(), &Gate::Rz(lam).matrix_2x2()),
+    );
+    [
+        [prod[0][0] * phase, prod[0][1] * phase],
+        [prod[1][0] * phase, prod[1][1] * phase],
+    ]
+}
+
+fn negate_2x2(u: [[Complex64; 2]; 2]) -> [[Complex64; 2]; 2] {
+    [[-u[0][0], -u[0][1]], [-u[1][0], -u[1][1]]]
+}
+
+#[test]
+fn zyz_angles_preserves_exact_global_phase_and_cu_matches_statevector() {
+    let mut matrices: Vec<(&str, [[Complex64; 2]; 2])> = vec![
+        ("id", Gate::Id.matrix_2x2()),
+        ("neg_id", negate_2x2(Gate::Id.matrix_2x2())),
+        ("x", Gate::X.matrix_2x2()),
+        ("neg_x", negate_2x2(Gate::X.matrix_2x2())),
+        ("y", Gate::Y.matrix_2x2()),
+        ("neg_y", negate_2x2(Gate::Y.matrix_2x2())),
+        ("z", Gate::Z.matrix_2x2()),
+        ("neg_z", negate_2x2(Gate::Z.matrix_2x2())),
+        ("h", Gate::H.matrix_2x2()),
+        ("neg_h", negate_2x2(Gate::H.matrix_2x2())),
+        ("s", Gate::S.matrix_2x2()),
+        ("sdg", Gate::Sdg.matrix_2x2()),
+        ("t", Gate::T.matrix_2x2()),
+        ("tdg", Gate::Tdg.matrix_2x2()),
+    ];
+    for theta in [
+        -2.0 * PI,
+        -1.5 * PI,
+        -PI,
+        -0.5 * PI,
+        0.0,
+        0.5 * PI,
+        PI,
+        1.5 * PI,
+        2.0 * PI,
+        3.0 * PI,
+    ] {
+        matrices.push(("rx", Gate::Rx(theta).matrix_2x2()));
+        matrices.push(("ry", Gate::Ry(theta).matrix_2x2()));
+        matrices.push(("rz", Gate::Rz(theta).matrix_2x2()));
+        matrices.push(("p", Gate::P(theta).matrix_2x2()));
+    }
+
+    for (label, u) in &matrices {
+        let (alpha, phi, theta, lam) = super::disentangle::zyz_angles(u);
+        let got = reconstruct_zyz(alpha, phi, theta, lam);
+        for r in 0..2 {
+            for c in 0..2 {
+                let diff = (got[r][c] - u[r][c]).norm();
+                assert!(
+                    diff < 1e-12,
+                    "zyz_angles({label}) entry [{r}][{c}]: got={}, want={}, diff={diff:.3e}",
+                    got[r][c],
+                    u[r][c]
+                );
+            }
+        }
+    }
+
+    let mut rng = ChaCha8Rng::seed_from_u64(0x5EED_C0DE);
+    for i in 0..200 {
+        let a = rng.random_range(-3.0 * PI..3.0 * PI);
+        let p = rng.random_range(-3.0 * PI..3.0 * PI);
+        let t = match i % 20 {
+            0 => 0.0,
+            1 => PI,
+            _ => rng.random_range(0.0..PI),
+        };
+        let l = rng.random_range(-3.0 * PI..3.0 * PI);
+        let u = reconstruct_zyz(a, p, t, l);
+        let (alpha, phi, theta, lam) = super::disentangle::zyz_angles(&u);
+        let got = reconstruct_zyz(alpha, phi, theta, lam);
+        for r in 0..2 {
+            for c in 0..2 {
+                let diff = (got[r][c] - u[r][c]).norm();
+                assert!(
+                    diff < 1e-12,
+                    "random U(2) #{i} entry [{r}][{c}]: got={}, want={}, diff={diff:.3e}",
+                    got[r][c],
+                    u[r][c]
+                );
+            }
+        }
+    }
+
+    // Specific CRz(1.5*PI) and CRz(2.0*PI) regressions against StatevectorBackend.
+    let obs2 = vec![
+        vec![PauliTerm::x(0)],
+        vec![PauliTerm::y(0)],
+        vec![PauliTerm::z(0)],
+        vec![PauliTerm::x(1)],
+        vec![PauliTerm::y(1)],
+        vec![PauliTerm::z(1)],
+        vec![PauliTerm::x(0), PauliTerm::x(1)],
+    ];
+    for &(label, theta) in &[("crz_1.5pi", 1.5 * PI), ("crz_2pi", 2.0 * PI)] {
+        let mut b = CircuitBuilder::new(2);
+        b.h(0).crz(theta, 0, 1);
+        let circ = b.build();
+
+        let mut sv = StatevectorBackend::new(SEED);
+        run_on(&mut sv, &circ).unwrap();
+        let mut camps = CampsBackend::new(SEED, 32);
+        run_on(&mut camps, &circ).unwrap();
+
+        let overlap = camps.overlap_sq(&sv).unwrap();
+        assert!((overlap - 1.0).abs() < 1e-12, "{label}: overlap={overlap}");
+        let sv_exp = sv.pauli_expectations(&obs2).unwrap();
+        let camps_exp = camps.pauli_expectations(&obs2).unwrap();
+        for (idx, (&a, &e)) in camps_exp.iter().zip(&sv_exp).enumerate() {
+            assert!(
+                (a - e).abs() < 1e-12,
+                "{label} obs[{idx}]: camps={a}, sv={e}"
+            );
+        }
+    }
+
+    // Randomized SU(2) and U(2) controlled-unitary checks vs StatevectorBackend.
+    for case in 0..40 {
+        let alpha = if case % 2 == 0 {
+            0.0
+        } else {
+            rng.random_range(-PI..PI)
+        };
+        let phi = rng.random_range(-2.0 * PI..2.0 * PI);
+        let theta = match case {
+            0 => 0.0,
+            1 => PI,
+            _ => rng.random_range(0.0..PI),
+        };
+        let lam = rng.random_range(-2.0 * PI..2.0 * PI);
+        let u = reconstruct_zyz(alpha, phi, theta, lam);
+
+        let mut b = CircuitBuilder::new(2);
+        b.h(0)
+            .ry(rng.random_range(-PI..PI), 1)
+            .rz(rng.random_range(-PI..PI), 1)
+            .cu(u, 0, 1);
+        let circ = b.build();
+
+        let mut sv = StatevectorBackend::new(SEED);
+        run_on(&mut sv, &circ).unwrap();
+        let mut camps = CampsBackend::new(SEED, 32);
+        run_on(&mut camps, &circ).unwrap();
+
+        let overlap = camps.overlap_sq(&sv).unwrap();
+        assert!(
+            (overlap - 1.0).abs() < 1e-12,
+            "random CU case {case}: overlap={overlap}"
+        );
+        let sv_exp = sv.pauli_expectations(&obs2).unwrap();
+        let camps_exp = camps.pauli_expectations(&obs2).unwrap();
+        for (idx, (&a, &e)) in camps_exp.iter().zip(&sv_exp).enumerate() {
+            assert!(
+                (a - e).abs() < 1e-12,
+                "random CU case {case} obs[{idx}]: camps={a}, sv={e}"
+            );
+        }
+    }
+}
+
+#[test]
+fn non_canonical_skewed_site_norms_do_not_trigger_zero_site_shortcuts() {
+    // Build U = (I x H) * CPhase(0.6) * (Ry(2.0) x H) so |psi> = U|00> has zero |01>
+    // amplitude, coset 0 (identity) strictly maximizes 2-Renyi purity (keeping prefix = I
+    // and bond dimension = 2), and skewed non-unitary diagonal ops retain O(1) |11> weight.
+    let id2 = Gate::Id.matrix_2x2();
+    let h2 = Gate::H.matrix_2x2();
+    let ry_h = kron_2x2(&Gate::Ry(2.0).matrix_2x2(), &h2);
+    let ih = kron_2x2(&id2, &h2);
+    let mut cphase = [[ZERO; 4]; 4];
+    cphase[0][0] = ONE;
+    cphase[1][1] = ONE;
+    cphase[2][2] = ONE;
+    cphase[3][3] = Complex64::from_polar(1.0, 0.6);
+    let prep_2q = matmul(&ih, &matmul(&cphase, &ry_h));
+
+    let mut prep_circ = Circuit::new(2, 0);
+    prep_circ.add_gate(Gate::Fused2q(Box::new(prep_2q)), &[0, 1]);
+
+    // Skew site 0's |1> slice down by 1e-13, then boost site 1's |1> slice by 1e13 (with
+    // unit normalization). Because |01> = 0, the physical state is unit-norm with O(1)
+    // |11> weight, while site 0 is non-canonical with local w1 / w0 ~ 1e-26 <= ZERO_SITE_TOL_SQ.
+    let norm = (1.0f64.cos().powi(2) + (1.0f64.sin() * 0.3f64.sin()).powi(2)).sqrt();
+    let inv_norm = 1.0 / norm;
+    let skew_q0 = [
+        [Complex64::new(inv_norm, 0.0), ZERO],
+        [ZERO, Complex64::new(1e-13 * inv_norm, 0.0)],
+    ];
+    let skew_q1 = [[ONE, ZERO], [ZERO, Complex64::new(1e13, 0.0)]];
+    let make_sv_base = || {
+        let mut sv = StatevectorBackend::new(SEED);
+        run_on(&mut sv, &prep_circ).unwrap();
+        sv.apply_1q_matrix(0, &skew_q0).unwrap();
+        sv.apply_1q_matrix(1, &skew_q1).unwrap();
+        sv
+    };
+    let sv_base = make_sv_base();
+    let mut camps_base = CampsBackend::new(SEED, 32);
+    run_on(&mut camps_base, &prep_circ).unwrap();
+    camps_base.apply_1q_matrix(0, &skew_q0).unwrap();
+    camps_base.apply_1q_matrix(1, &skew_q1).unwrap();
+
+    assert!(
+        camps_base.mps.center_site().is_none(),
+        "expected non-canonical MPS after skewing both sites"
+    );
+    assert!(
+        camps_base.mps.site_product_vector(0).is_none(),
+        "expected entangled bond at site 0"
+    );
+    assert!(
+        camps_base
+            .mps
+            .is_site_strictly_zero(0, super::disentangle::ZERO_SITE_TOL_SQ),
+        "test setup must trigger raw local zero-site check on skewed site 0"
+    );
+    assert!(
+        !camps_base.is_free_zero_site(0),
+        "guarded zero-site check must reject non-canonical entangled site"
+    );
+
+    let true_p1_q0 = sv_base.qubit_probability(0).unwrap();
+    assert!(
+        true_p1_q0 > 0.15,
+        "expected significant physical |1> weight on q0, got {true_p1_q0}"
+    );
+    // Conditioning from the 1e13 skew factor amplifies machine-epsilon SVD rounding on
+    // the zero |01> component to O(1e-3) in amplitude (O(1e-6) in squared overlap),
+    // whereas an unsound zero-site shortcut produces O(0.1) overlap errors.
+    let base_overlap = camps_base.overlap_sq(&sv_base).unwrap();
+    assert!(
+        (base_overlap - 1.0).abs() < 1e-5,
+        "base overlap={base_overlap}"
+    );
+
+    // 1. Pauli rotations: both X-anchor (OFD) and Z-drop paths on skewed q0.
+    for (label, terms) in [
+        ("pauli_rot_x_anchor", vec![PauliTerm::x(0), PauliTerm::z(1)]),
+        ("pauli_rot_z_drop", vec![PauliTerm::z(0), PauliTerm::x(1)]),
+    ] {
+        let mut sv = make_sv_base();
+        let mut camps = camps_base.clone();
+        let mut b = CircuitBuilder::new(2);
+        b.pauli_rotation(0.73, &terms);
+        let c = b.build();
+        for inst in &c.instructions {
+            sv.apply(inst).unwrap();
+            camps.apply(inst).unwrap();
+        }
+        let overlap = camps.overlap_sq(&sv).unwrap();
+        assert!((overlap - 1.0).abs() < 1e-5, "{label}: overlap={overlap}");
+    }
+
+    // 2. Diagonal 1q Kraus: both X-anchor (after H0, CX01 -> Z1 maps to X0 Z1) and
+    //    Z-drop (after CX01 -> Z1 maps to Z0 Z1) in apply_diagonal_1q_twisted.
+    let diag_op = [[ONE, ZERO], [ZERO, Complex64::new(0.65, 0.25)]];
+    for (label, add_h0) in [("diag_kraus_x_anchor", true), ("diag_kraus_z_drop", false)] {
+        let mut sv = make_sv_base();
+        let mut camps = camps_base.clone();
+        if add_h0 {
+            let h_inst = crate::circuit::Instruction::Gate {
+                gate: Gate::H,
+                targets: crate::circuit::SmallVec::from_slice(&[0]),
+            };
+            sv.apply(&h_inst).unwrap();
+            camps.apply(&h_inst).unwrap();
+        }
+        let cx_inst = crate::circuit::Instruction::Gate {
+            gate: Gate::Cx,
+            targets: crate::circuit::SmallVec::from_slice(&[0, 1]),
+        };
+        sv.apply(&cx_inst).unwrap();
+        camps.apply(&cx_inst).unwrap();
+
+        sv.apply_1q_matrix(1, &diag_op).unwrap();
+        camps.apply_1q_matrix(1, &diag_op).unwrap();
+        let overlap = camps.overlap_sq(&sv).unwrap();
+        assert!((overlap - 1.0).abs() < 1e-5, "{label}: overlap={overlap}");
+    }
+
+    // 3. Direct measurement (measure_z_with_rng): Z-drop on q0 and X-anchor on q1 after H0+CX01.
+    let num_trials = 600usize;
+    let mut ones_z = 0usize;
+    for s in 0..num_trials {
+        let mut camps = camps_base.clone();
+        let mut rng = ChaCha8Rng::seed_from_u64(1000 + s as u64);
+        if camps.measure_z_with_rng(0, &mut rng).unwrap() {
+            ones_z += 1;
+        }
+    }
+    let freq_z = ones_z as f64 / num_trials as f64;
+    assert!(
+        (freq_z - true_p1_q0).abs() < 0.06,
+        "measure_z_with_rng Z-drop on skewed q0: got {freq_z:.4}, want {true_p1_q0:.4}"
+    );
+
+    // Apply S(1), H(1), H(0), CX(0, 1) so Z1 conjugates to -X0 Y1 (X on skewed site 0,
+    // with physical P(q1 = |1>) far from the 0.5 OFD shortcut value).
+    let mut sv_hx = make_sv_base();
+    let mut camps_hx = camps_base.clone();
+    for inst in [
+        crate::circuit::Instruction::Gate {
+            gate: Gate::S,
+            targets: crate::circuit::SmallVec::from_slice(&[1]),
+        },
+        crate::circuit::Instruction::Gate {
+            gate: Gate::H,
+            targets: crate::circuit::SmallVec::from_slice(&[1]),
+        },
+        crate::circuit::Instruction::Gate {
+            gate: Gate::H,
+            targets: crate::circuit::SmallVec::from_slice(&[0]),
+        },
+        crate::circuit::Instruction::Gate {
+            gate: Gate::Cx,
+            targets: crate::circuit::SmallVec::from_slice(&[0, 1]),
+        },
+    ] {
+        sv_hx.apply(&inst).unwrap();
+        camps_hx.apply(&inst).unwrap();
+    }
+    let true_p1_hx_q1 = sv_hx.qubit_probability(1).unwrap();
+    assert!(
+        (true_p1_hx_q1 - 0.5).abs() > 0.2,
+        "expected P(q1=|1>) far from 0.5, got {true_p1_hx_q1}"
+    );
+    let mut ones_x = 0usize;
+    for s in 0..num_trials {
+        let mut camps = camps_hx.clone();
+        let mut rng = ChaCha8Rng::seed_from_u64(5000 + s as u64);
+        if camps.measure_z_with_rng(1, &mut rng).unwrap() {
+            ones_x += 1;
+        }
+    }
+    let freq_x = ones_x as f64 / num_trials as f64;
+    assert!(
+        (freq_x - true_p1_hx_q1).abs() < 0.06,
+        "measure_z_with_rng X-anchor on skewed q0: got {freq_x:.4}, want {true_p1_hx_q1:.4}"
+    );
+
+    // 4. Sequential sampler (initial_zero_sites + sample_one_shot): both base and H0+CX01.
+    let num_shots = 2000usize;
+    let seq_base = camps_base
+        .sample_basis_states_sequential(num_shots, SEED)
+        .unwrap();
+    let seq_p1_q0 =
+        (0..num_shots).filter(|&s| seq_base.bit(s, 0)).count() as f64 / num_shots as f64;
+    assert!(
+        (seq_p1_q0 - true_p1_q0).abs() < 0.04,
+        "sequential sampler on skewed base q0: got {seq_p1_q0:.4}, want {true_p1_q0:.4}"
+    );
+
+    let seq_hx = camps_hx
+        .sample_basis_states_sequential(num_shots, SEED)
+        .unwrap();
+    let seq_p1_hx_q1 =
+        (0..num_shots).filter(|&s| seq_hx.bit(s, 1)).count() as f64 / num_shots as f64;
+    assert!(
+        (seq_p1_hx_q1 - true_p1_hx_q1).abs() < 0.04,
+        "sequential sampler on skewed H0+CX01 q1: got {seq_p1_hx_q1:.4}, want {true_p1_hx_q1:.4}"
+    );
 }

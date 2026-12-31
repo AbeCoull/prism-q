@@ -202,8 +202,7 @@ impl CampsBackend {
 
         // 1. Try Optimization-Free Disentangling (OFD): find a free |0> qubit with X/Y.
         if let Some(&anchor) = support.iter().find(|&&q| {
-            matches!(twisted.pauli_at(q), PauliKind::X | PauliKind::Y)
-                && self.mps.is_site_strictly_zero(q, ZERO_SITE_TOL_SQ)
+            matches!(twisted.pauli_at(q), PauliKind::X | PauliKind::Y) && self.is_free_zero_site(q)
         }) {
             let cascade = build_xy_anchor_cascade(&twisted, anchor, n);
             // Control `anchor` is in |0>, so every controlled gate in `cascade` acts as
@@ -227,8 +226,7 @@ impl CampsBackend {
         let eff_support: Vec<usize> = support
             .into_iter()
             .filter(|&q| {
-                !(matches!(twisted.pauli_at(q), PauliKind::Z)
-                    && self.mps.is_site_strictly_zero(q, ZERO_SITE_TOL_SQ))
+                !(matches!(twisted.pauli_at(q), PauliKind::Z) && self.is_free_zero_site(q))
             })
             .collect();
 
@@ -340,8 +338,7 @@ impl CampsBackend {
         // OFD works for any linear combination c0*I + c_p*P whenever a free |0> anchor
         // carries X or Y, keeping bond dimension unchanged.
         if let Some(&anchor) = support.iter().find(|&&q| {
-            matches!(twisted.pauli_at(q), PauliKind::X | PauliKind::Y)
-                && self.mps.is_site_strictly_zero(q, ZERO_SITE_TOL_SQ)
+            matches!(twisted.pauli_at(q), PauliKind::X | PauliKind::Y) && self.is_free_zero_site(q)
         }) {
             return self.apply_diagonal_1q_ofd(qubit, twisted, anchor, c0, c1);
         }
@@ -349,8 +346,7 @@ impl CampsBackend {
         let eff_support: Vec<usize> = support
             .into_iter()
             .filter(|&q| {
-                !(matches!(twisted.pauli_at(q), PauliKind::Z)
-                    && self.mps.is_site_strictly_zero(q, ZERO_SITE_TOL_SQ))
+                !(matches!(twisted.pauli_at(q), PauliKind::Z) && self.is_free_zero_site(q))
             })
             .collect();
         self.apply_diagonal_1q_on_eff(twisted, &eff_support, c0, c_p)
@@ -427,9 +423,13 @@ impl CampsBackend {
     }
 
     #[inline]
+    pub(super) fn is_free_zero_site(&self, q: usize) -> bool {
+        is_trusted_zero_site_mps(&self.mps, q, ZERO_SITE_TOL_SQ)
+    }
+
+    #[inline]
     fn is_trusted_zero_site(&self, q: usize) -> bool {
-        (self.mps.center_site().is_some() || self.mps.site_product_vector(q).is_some())
-            && self.mps.is_site_strictly_zero(q, EXPECTATION_ZERO_TOL_SQ)
+        is_trusted_zero_site_mps(&self.mps, q, EXPECTATION_ZERO_TOL_SQ)
     }
 
     /// Exact `<Z_q>` evaluated in the Clifford frame, short-circuiting on `|0>` sites.
@@ -815,8 +815,7 @@ impl CampsBackend {
 
         // 1. Free-qubit OFD measurement: zero MPS operations and zero bond growth.
         if let Some(&anchor) = support.iter().find(|&&q| {
-            matches!(twisted.pauli_at(q), PauliKind::X | PauliKind::Y)
-                && self.mps.is_site_strictly_zero(q, ZERO_SITE_TOL_SQ)
+            matches!(twisted.pauli_at(q), PauliKind::X | PauliKind::Y) && self.is_free_zero_site(q)
         }) {
             let cascade = build_xy_anchor_cascade(&twisted, anchor, n);
             fold_cascade_inverse(&mut self.prefix, &cascade);
@@ -871,8 +870,7 @@ impl CampsBackend {
         let mut eff: Vec<usize> = support
             .into_iter()
             .filter(|&q| {
-                !(matches!(twisted.pauli_at(q), PauliKind::Z)
-                    && self.mps.is_site_strictly_zero(q, ZERO_SITE_TOL_SQ))
+                !(matches!(twisted.pauli_at(q), PauliKind::Z) && self.is_free_zero_site(q))
             })
             .collect();
 
@@ -1117,9 +1115,11 @@ impl CampsBackend {
 
             let is_zero = |j: usize, mps_dirty: bool, mps: &Option<MpsBackend>| -> bool {
                 if mps_dirty {
-                    mps.as_ref()
-                        .expect("mps initialized when dirty")
-                        .is_site_strictly_zero(j, ZERO_SITE_TOL_SQ)
+                    is_trusted_zero_site_mps(
+                        mps.as_ref().expect("mps initialized when dirty"),
+                        j,
+                        ZERO_SITE_TOL_SQ,
+                    )
                 } else {
                     initial_zero_sites[j]
                 }
@@ -1309,8 +1309,18 @@ impl SamplingWorkspace {
     }
 }
 
+/// Return `true` only when `mps` has a valid orthogonality center or `q` is an
+/// unentangled product site, and `q`'s `|1>` slice vanishes within `tol_sq`.
+/// Without canonical gauge or trivial bonds, an un-reorthogonalized `apply_1q_matrix`
+/// on another site can leave skewed bond norms that mask non-zero `|1>` weight.
+#[inline]
+pub(super) fn is_trusted_zero_site_mps(mps: &MpsBackend, q: usize, tol_sq: f64) -> bool {
+    (mps.center_site().is_some() || mps.site_product_vector(q).is_some())
+        && mps.is_site_strictly_zero(q, tol_sq)
+}
+
 /// Decompose a 2x2 unitary `U` into `(alpha, phi, theta, lam)` such that
-/// `U = e^{i alpha} Rz(phi) Ry(theta) Rz(lam)`.
+/// `U = e^{i alpha} Rz(phi) Ry(theta) Rz(lam)` with exact global phase.
 pub(super) fn zyz_angles(u: &[[Complex64; 2]; 2]) -> (f64, f64, f64, f64) {
     let det = u[0][0] * u[1][1] - u[0][1] * u[1][0];
     let alpha = 0.5 * det.arg();
@@ -1329,9 +1339,28 @@ pub(super) fn zyz_angles(u: &[[Complex64; 2]; 2]) -> (f64, f64, f64, f64) {
         let arg_b = b.arg();
         (arg_b - arg_a, -arg_b - arg_a)
     };
-    let wrap = |x: f64| {
-        let w = x.rem_euclid(TAU);
-        if w > PI { w - TAU } else { w }
+    // Wrap into (-pi, pi] and track full 2*pi turns removed. Because
+    // Rz(x - 2*pi*k) = (-1)^k Rz(x), an odd total turn count flips the sign of
+    // Rz(phi) Ry(theta) Rz(lam) and must shift alpha by pi.
+    let wrap_angle = |x: f64| -> (f64, i64) {
+        let mut turns = (x / TAU).round() as i64;
+        let mut w = x - (turns as f64) * TAU;
+        if w <= -PI {
+            w += TAU;
+            turns -= 1;
+        } else if w > PI {
+            w -= TAU;
+            turns += 1;
+        }
+        (w, turns)
     };
-    (wrap(alpha), wrap(phi), theta, wrap(lam))
+    let (phi_w, phi_turns) = wrap_angle(phi);
+    let (lam_w, lam_turns) = wrap_angle(lam);
+    let alpha_shifted = if ((phi_turns + lam_turns) & 1) != 0 {
+        alpha + PI
+    } else {
+        alpha
+    };
+    let (alpha_w, _) = wrap_angle(alpha_shifted);
+    (alpha_w, phi_w, theta, lam_w)
 }

@@ -391,6 +391,8 @@ pub(in crate::sim) fn collect_shots(
     #[cfg(feature = "parallel")]
     if num_shots > 1 && shots_split_across_workers(kind, states) {
         use rayon::prelude::*;
+        #[cfg(test)]
+        super::batch::WORKER_SPLITS.with(|c| c.set(c.get() + 1));
         let runs: Vec<Result<(Vec<bool>, RunMetadata)>> = (0..num_shots)
             .into_par_iter()
             .map(|i| crate::backend::with_serial_kernels(|| shot(mix_seed(seed, i))))

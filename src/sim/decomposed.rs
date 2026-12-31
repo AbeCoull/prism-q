@@ -50,6 +50,8 @@ fn run_blocks_maybe_par<T: Send>(
         if all_small && k >= 2 {
             use rayon::prelude::*;
             crate::backend::init_thread_pool();
+            #[cfg(test)]
+            super::batch::WORKER_SPLITS.with(|c| c.set(c.get() + 1));
             return (0..k)
                 .into_par_iter()
                 .map(|i| run(i, super::mix_seed(seed, i)))

@@ -124,10 +124,15 @@ pub(in crate::sim) fn gpu_request(
 /// a scheduling decision and the later per-block resolution. Multi-block
 /// drivers consult it before spreading work across threads; GPU backends
 /// share one CUDA stream per context and must not execute concurrently.
+///
+/// The density matrix has no crossover, and `AutoGpu` reaches it only through
+/// `classical_shadows` from a start mixture. No driver that asks here runs one:
+/// noise, reset channels and start mixtures elsewhere need a density-matrix kind.
 #[cfg(feature = "gpu")]
 pub(in crate::sim) fn may_resolve_to_gpu(kind: &BackendKind, num_qubits: usize) -> bool {
     GPU_CAPABLE_FAMILIES.into_iter().any(|family| {
-        gpu_request(kind, family).is_some()
+        !(kind.is_auto() && family == Family::DensityMatrix)
+            && gpu_request(kind, family).is_some()
             && gpu_capability(family).is_some_and(|cap| num_qubits >= (cap.min_qubits)())
     })
 }

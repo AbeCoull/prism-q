@@ -571,7 +571,8 @@ impl PreparedCircuit {
     }
 
     /// [`shots`](Self::shots) on each binding in order, split as
-    /// [`run_many`](Self::run_many) splits.
+    /// [`run_many`](Self::run_many) splits, except in order where `num_shots` is enough
+    /// for a GPU kind's Clifford sampler to use the device.
     ///
     /// # Errors
     /// The error of the first failing binding in list order.
@@ -581,13 +582,14 @@ impl PreparedCircuit {
         num_shots: usize,
         seed: u64,
     ) -> Result<Vec<ShotsResult>> {
-        self.map_split(bindings, |prepared, values| {
+        let split = self.splits_shots(num_shots);
+        self.map_split_if(split, bindings, |prepared, values| {
             prepared.shots(values.as_ref(), num_shots, seed)
         })
     }
 
     /// [`sample_counts`](Self::sample_counts) on each binding in order, split as
-    /// [`run_many`](Self::run_many) splits.
+    /// [`shots_many`](Self::shots_many) splits.
     ///
     /// # Errors
     /// The error of the first failing binding in list order.
@@ -597,7 +599,8 @@ impl PreparedCircuit {
         num_shots: usize,
         seed: u64,
     ) -> Result<Vec<CountsResult>> {
-        self.map_split(bindings, |prepared, values| {
+        let split = self.splits_shots(num_shots);
+        self.map_split_if(split, bindings, |prepared, values| {
             prepared.sample_counts(values.as_ref(), num_shots, seed)
         })
     }
@@ -1159,6 +1162,11 @@ impl PreparedCircuit {
         }
     }
 
+    /// [`splits_runs`](Self::splits_runs) for a batch that samples `num_shots` per run.
+    pub(crate) fn splits_shots(&self, num_shots: usize) -> bool {
+        self.splits_runs() && !super::batch::may_sample_on_device(&self.kind, num_shots)
+    }
+
     /// Whether gradient rows split across Rayon workers: where runs split, and only
     /// below the width where the kernels inside one row parallelize.
     fn splits_gradient_rows(&self) -> bool {
@@ -1198,6 +1206,8 @@ impl PreparedCircuit {
         if split && items.len() > 1 {
             use rayon::prelude::*;
             use std::sync::atomic::{AtomicUsize, Ordering};
+            #[cfg(test)]
+            super::batch::WORKER_SPLITS.with(|c| c.set(c.get() + 1));
             let num_workers = rayon::current_num_threads().max(1).min(items.len());
             if self.workers.len() < num_workers {
                 let Self {

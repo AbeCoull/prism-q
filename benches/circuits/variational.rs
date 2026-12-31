@@ -1,6 +1,6 @@
 use super::common::{
-    SEED, configure_group, configure_group_timed, heisenberg_hamiltonian, ising_hamiltonian,
-    run_with, z_chain_hamiltonian, zz_chain_observables,
+    SEED, binding_points, configure_group, configure_group_timed, heisenberg_hamiltonian,
+    ising_hamiltonian, run_with, z_chain_hamiltonian, zz_chain_observables,
 };
 use criterion::{BenchmarkId, Criterion};
 use prism_q::backend::Backend;
@@ -550,19 +550,6 @@ fn bench_batch_sweep(c: &mut Criterion) {
     }
 
     group.finish();
-}
-
-/// `count` bindings for `params`, each drawn uniformly from `[0, 2pi)` on its
-/// own seeded stream.
-pub(super) fn binding_points(params: &Parameters, count: u64) -> Vec<Vec<f64>> {
-    (0..count)
-        .map(|k| {
-            let mut rng = ChaCha8Rng::seed_from_u64(SEED.wrapping_add(k));
-            (0..params.num_slots())
-                .map(|_| rng.random::<f64>() * std::f64::consts::TAU)
-                .collect()
-        })
-        .collect()
 }
 
 /// Twenty energy evaluations of a two-layer ansatz, the inner loop of a

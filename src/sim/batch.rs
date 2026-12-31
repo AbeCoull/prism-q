@@ -65,6 +65,9 @@ thread_local! {
 #[cfg(test)]
 thread_local! {
     pub(super) static TENSOR_EXPECTATION_DECISIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// Times this thread handed a batch, binding sweep, shot loop or set of independent
+    /// blocks to Rayon workers. A split nested in a worker counts on the worker's thread.
+    pub(super) static WORKER_SPLITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 pub(super) struct ShiftTensorScope {
@@ -783,8 +786,8 @@ pub(super) fn prepared_expectations(
 /// sweep of a two-layer hardware-efficient ansatz ran 3.2x to 4.8x faster than a
 /// loop over [`simulate`] at 4 to 12 qubits on a four-core i7-6700K, and one circuit
 /// per core beat the kernels' own threads at 14 and 16. A wider circuit, a density
-/// matrix from 9 qubits, or a GPU or distributed kind keeps the whole batch on one
-/// thread.
+/// matrix from 9 qubits, an explicit GPU or distributed kind, or `AutoGpu` from its
+/// lowest device crossover (14 qubits by default) keeps the whole batch on one thread.
 ///
 /// On one thread the saving is the backend construction and its `2^n`
 /// allocation, which `init` reuses when the next circuit has the same width;
@@ -809,6 +812,8 @@ pub fn run_batch(circuits: &[Circuit], kind: BackendKind, seed: u64) -> Result<V
             .all(|c| runs_split_across_workers(&kind, c.num_qubits))
     {
         use rayon::prelude::*;
+        #[cfg(test)]
+        WORKER_SPLITS.with(|c| c.set(c.get() + 1));
         let outcomes: Vec<Result<RunOutcome>> = circuits
             .par_iter()
             .map_init(
@@ -869,11 +874,12 @@ pub(super) fn run_batch_entry(
 
 /// Whether separate runs of `num_qubits`-wide circuits on `kind` should split across
 /// Rayon workers: only below `RUN_SPLIT_QUBITS`, counting a density matrix at
-/// twice its width since each worker holds a state, and never on a kind bound to one
-/// device or rank context.
+/// twice its width since each worker holds a state, and never where a run could execute
+/// on a device or rank context the workers would share. A caller that samples shots also
+/// asks [`may_sample_on_device`].
 #[cfg(feature = "parallel")]
 pub(crate) fn runs_split_across_workers(kind: &BackendKind, num_qubits: usize) -> bool {
-    if bound_to_one_context(kind) {
+    if bound_to_one_context(kind, num_qubits) {
         return false;
     }
     let width = if kind.is_density_matrix() {
@@ -892,10 +898,23 @@ pub(super) fn shots_split_across_workers(
     kind: &BackendKind,
     states: &[(ResolvedBackend, usize)],
 ) -> bool {
-    !bound_to_one_context(kind)
-        && states
-            .iter()
-            .all(|&(family, width)| state_splits_across_workers(family, width))
+    states.iter().all(|&(family, width)| {
+        !bound_to_one_context(kind, width) && state_splits_across_workers(family, width)
+    })
+}
+
+/// Whether sampling `num_shots` on `kind` could launch on a device at any circuit width:
+/// the compiled Clifford samplers take their crossover from the shot count.
+pub(super) fn may_sample_on_device(kind: &BackendKind, num_shots: usize) -> bool {
+    #[cfg(not(feature = "gpu"))]
+    let _ = num_shots;
+    match kind {
+        #[cfg(feature = "gpu")]
+        BackendKind::AutoGpu { .. } | BackendKind::StabilizerGpu { .. } => {
+            num_shots >= crate::gpu::bts_min_shots()
+        }
+        _ => false,
+    }
 }
 
 #[cfg(feature = "parallel")]
@@ -935,12 +954,17 @@ pub(super) fn stabilizer_shots_split_across_workers(
 #[cfg(feature = "parallel")]
 pub(crate) use crate::backend::state_splits_across_workers;
 
+/// Whether a run on `kind` holding states of up to `num_qubits` could execute on a
+/// context that takes one thread at a time. `AutoGpu` is bound from its lowest crossover.
 #[cfg(feature = "parallel")]
-pub(super) fn bound_to_one_context(kind: &BackendKind) -> bool {
+fn bound_to_one_context(kind: &BackendKind, num_qubits: usize) -> bool {
+    #[cfg(not(feature = "gpu"))]
+    let _ = num_qubits;
     match kind {
         #[cfg(feature = "gpu")]
-        BackendKind::AutoGpu { .. }
-        | BackendKind::StatevectorGpu { .. }
+        BackendKind::AutoGpu { .. } => dispatch::may_resolve_to_gpu(kind, num_qubits),
+        #[cfg(feature = "gpu")]
+        BackendKind::StatevectorGpu { .. }
         | BackendKind::DensityMatrixGpu { .. }
         | BackendKind::StabilizerGpu { .. } => true,
         #[cfg(feature = "distributed")]

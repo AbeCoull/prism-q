@@ -6434,3 +6434,103 @@ fn gpu_batched_noisy_trajectories_match_cpu_14q() {
         .unwrap();
     assert_eq!(cpu.shots, gpu.shots);
 }
+
+fn run_bits(outcome: &prism_q::RunOutcome) -> Vec<u64> {
+    let dense = outcome.probabilities.as_ref().expect("probabilities");
+    dense.to_vec().into_iter().map(f64::to_bits).collect()
+}
+
+#[test]
+fn auto_gpu_batch_and_sweep_below_the_crossover_match_auto_bit_for_bit() {
+    use prism_q::circuits::{hardware_efficient_ansatz, independent_random_blocks};
+    use prism_q::sim::run_batch;
+    use prism_q::{BackendKind, Parameters, Placement, PreparedCircuit, simulate};
+
+    let Some(f) = Fixture::try_new() else { return };
+    let auto_gpu = BackendKind::AutoGpu {
+        context: f.ctx.clone(),
+    };
+    let widest = prism_q::gpu::min_qubits().saturating_sub(1).min(13);
+    for n in [4, 8, widest]
+        .into_iter()
+        .filter(|&n| (2..=widest).contains(&n))
+    {
+        let batch: Vec<_> = (0..32)
+            .map(|k| hardware_efficient_ansatz(n, 2, 42 + k))
+            .collect();
+        let host = run_batch(&batch, BackendKind::Auto, 42).unwrap();
+        let device_kind = run_batch(&batch, auto_gpu.clone(), 42).unwrap();
+        for (k, (a, b)) in host.iter().zip(&device_kind).enumerate() {
+            assert_eq!(b.metadata.placement, Placement::Host, "{n}q circuit {k}");
+            assert_eq!(run_bits(a), run_bits(b), "{n}q circuit {k}");
+        }
+
+        let template = hardware_efficient_ansatz(n, 2, 42);
+        let params = Parameters::all_rotations(&template);
+        let points: Vec<Vec<f64>> = (0..32)
+            .map(|k| {
+                (0..params.num_slots())
+                    .map(|slot| 0.1 + 0.07 * k as f64 + 0.03 * slot as f64)
+                    .collect()
+            })
+            .collect();
+        let sweep = |kind: BackendKind| {
+            PreparedCircuit::with_backend(template.clone(), params.clone(), kind)
+                .unwrap()
+                .run_many(&points, 42)
+                .unwrap()
+        };
+        let host = sweep(BackendKind::Auto);
+        for (k, (a, b)) in host.iter().zip(&sweep(auto_gpu.clone())).enumerate() {
+            assert_eq!(b.metadata.placement, Placement::Host, "{n}q binding {k}");
+            assert_eq!(run_bits(a), run_bits(b), "{n}q binding {k}");
+        }
+    }
+
+    // Wider than the crossover in total, with every independent block below it.
+    if widest >= 4 {
+        let blocks = independent_random_blocks(4, 4, 10, 42);
+        let run = |kind: BackendKind| simulate(&blocks).backend(kind).seed(42).run().unwrap();
+        let (host, device_kind) = (run(BackendKind::Auto), run(auto_gpu));
+        assert_eq!(device_kind.metadata.placement, Placement::Host, "blocks");
+        assert_eq!(run_bits(&host), run_bits(&device_kind), "blocks");
+    }
+}
+
+// One circuit that reaches the device keeps the whole batch on one thread, since the
+// context takes one thread at a time.
+#[test]
+fn auto_gpu_batch_mixing_widths_across_the_crossover_matches_solo_runs() {
+    use prism_q::circuits::hardware_efficient_ansatz;
+    use prism_q::sim::run_batch;
+    use prism_q::{BackendKind, Placement, simulate};
+
+    let Some(f) = Fixture::try_new() else { return };
+    let auto_gpu = BackendKind::AutoGpu {
+        context: f.ctx.clone(),
+    };
+    let floor = prism_q::gpu::min_qubits();
+    let widths = [
+        floor.saturating_sub(6).max(2),
+        floor.max(2),
+        floor.max(2) + 2,
+    ];
+    let batch: Vec<_> = (0..24)
+        .map(|k| hardware_efficient_ansatz(widths[k % 3], 2, 42 + k as u64))
+        .collect();
+    let batched = run_batch(&batch, auto_gpu.clone(), 42).unwrap();
+    for (k, (circuit, outcome)) in batch.iter().zip(&batched).enumerate() {
+        let expected = if circuit.num_qubits < floor {
+            Placement::Host
+        } else {
+            Placement::Device
+        };
+        assert_eq!(outcome.metadata.placement, expected, "circuit {k}");
+        let solo = simulate(circuit)
+            .backend(auto_gpu.clone())
+            .seed(42)
+            .run()
+            .unwrap();
+        assert_eq!(run_bits(&solo), run_bits(outcome), "circuit {k}");
+    }
+}

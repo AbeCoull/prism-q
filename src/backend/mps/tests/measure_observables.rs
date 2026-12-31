@@ -1563,3 +1563,73 @@ fn reduced_density_gemm_matches_statevector_across_centers_and_gaps() {
         }
     }
 }
+
+#[test]
+fn u1_postselection_and_normalize_invalidate_cached_sym_chain() {
+    let mut c = Circuit::new(4, 0);
+    c.add_gate(Gate::X, &[0]);
+    c.add_gate(Gate::X, &[2]);
+    c.add_pauli_rotation(0.7, &[PauliTerm::x(0), PauliTerm::x(1)]);
+    c.add_pauli_rotation(0.7, &[PauliTerm::y(0), PauliTerm::y(1)]);
+    c.add_pauli_rotation(0.5, &[PauliTerm::x(2), PauliTerm::x(3)]);
+    c.add_pauli_rotation(0.5, &[PauliTerm::y(2), PauliTerm::y(3)]);
+    c.add_pauli_rotation(0.4, &[PauliTerm::x(1), PauliTerm::x(2)]);
+    c.add_pauli_rotation(0.4, &[PauliTerm::y(1), PauliTerm::y(2)]);
+
+    // Session flow: U(1) prefix populates sym_chain, then unnormalized project
+    // followed by normalize must clear it before sampling.
+    let mut session =
+        crate::Session::new(4, crate::BackendKind::Mps { max_bond_dim: 64 }, 42).unwrap();
+    session.apply_circuit(&c).unwrap();
+    let p = session.project(0, true, false).unwrap();
+    assert!(p > 0.05 && p < 0.95, "unexpected branch prob {p}");
+
+    let norm_sq = session.normalize().unwrap();
+    assert!((norm_sq - p).abs() < 1e-12, "norm_sq={norm_sq} vs p={p}");
+
+    let post_norm_shots = session.sample(100).unwrap();
+    assert!(
+        post_norm_shots.iter().all(|&bits| (bits & 1) == 1),
+        "normalized postselection must keep q0 == 1 in all sampled shots"
+    );
+
+    // Direct backend checks: verify sym_chain is populated by the U(1) prefix
+    // and cleared independently by project_qubit(normalize=false) and normalize_state.
+    let mut mps_proj = MpsBackend::new(42, 64);
+    mps_proj.init(4, 0).unwrap();
+    mps_proj.apply_instructions(&c.instructions).unwrap();
+    assert!(
+        mps_proj.sym_chain.is_some(),
+        "fixture must populate cached U(1) sym_chain"
+    );
+
+    let mut mps_norm = MpsBackend::new(42, 64);
+    mps_norm.init(4, 0).unwrap();
+    mps_norm.apply_instructions(&c.instructions).unwrap();
+    assert!(mps_norm.sym_chain.is_some());
+    mps_norm.normalize_state().unwrap();
+    assert!(
+        mps_norm.sym_chain.is_none(),
+        "normalize_state must clear cached sym_chain"
+    );
+
+    mps_proj.project_qubit(0, true, false).unwrap();
+    assert!(
+        mps_proj.sym_chain.is_none(),
+        "unnormalized project_qubit must clear cached sym_chain"
+    );
+    let samples = mps_proj.sample_basis_states(100, 99).unwrap();
+    for shot in 0..100 {
+        assert!(
+            samples.bit(shot, 0),
+            "shot {shot} sampled q0=0 after projecting q0=1"
+        );
+    }
+
+    // Impossible postselection must error without corrupting the state.
+    assert!(mps_proj.project_qubit(0, false, false).is_err());
+    let after_err = mps_proj.sample_basis_states(32, 100).unwrap();
+    for shot in 0..32 {
+        assert!(after_err.bit(shot, 0));
+    }
+}

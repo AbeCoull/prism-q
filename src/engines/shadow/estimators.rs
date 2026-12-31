@@ -1011,6 +1011,12 @@ impl ClassicalShadow {
 
         match &self.data {
             ShadowData::LocalPauli(data) => {
+                if data.schedule != PauliSchedule::Uniform {
+                    return Err(PrismError::InvalidParameter {
+                        message: "reduced density matrix reconstruction requires a uniform random shadow ensemble"
+                            .to_string(),
+                    });
+                }
                 let accum_chunk = |range: std::ops::Range<usize>| -> Vec<Complex64> {
                     let mut sum = vec![Complex64::new(0.0, 0.0); len];
                     let mut mats = Vec::with_capacity(k);
@@ -1151,5 +1157,48 @@ impl ClassicalShadow {
                 Ok((total, metadata))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::circuit::Circuit;
+    use crate::engines::shadow::ShadowEnsemble;
+    use crate::sim::simulate;
+
+    #[test]
+    fn reduced_density_matrix_rejects_derandomized_pauli_shadow() {
+        let circuit = Circuit::new(1, 0);
+        let mut obs = PauliObservable::new();
+        obs.add_term(1.0, vec![PauliTerm::z(0)]).unwrap();
+
+        let shadow = simulate(&circuit)
+            .seed(42)
+            .classical_shadows(ShadowEnsemble::derandomized_pauli(obs), 64)
+            .unwrap();
+
+        let err = shadow.estimate_reduced_density_matrix(&[0]).unwrap_err();
+        assert!(
+            matches!(err, PrismError::InvalidParameter { .. }),
+            "expected InvalidParameter for derandomized shadow RDM, got {err:?}"
+        );
+    }
+
+    #[test]
+    fn reduced_density_matrix_accepts_uniform_local_pauli_shadow() {
+        let circuit = Circuit::new(1, 0);
+        let shadow = simulate(&circuit)
+            .seed(42)
+            .classical_shadows(ShadowEnsemble::LocalPauli, 512)
+            .unwrap();
+
+        let rdm = shadow.estimate_reduced_density_matrix(&[0]).unwrap();
+        assert_eq!(rdm.data.len(), 4);
+        assert!(
+            (rdm.data[0].re - 1.0).abs() < 0.2 && rdm.data[3].re.abs() < 0.2,
+            "uniform shadow RDM on |0> out of tolerance: {:?}",
+            rdm.data
+        );
     }
 }

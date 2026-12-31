@@ -248,3 +248,180 @@ fn supersite_gate_left_of_the_previous_one_discards_only_the_schmidt_tail() {
         "discarded {discarded:.6e}, fidelity lost {lost:.6e}, Schmidt tail {tail:.6e}"
     );
 }
+
+fn assert_supersite_matches_statevector(patch_sizes: &[usize], circuit: &Circuit) {
+    let n = circuit.num_qubits;
+    let mut sv = StatevectorBackend::new(0);
+    sv.init(n, 0).unwrap();
+    sv.apply_instructions(&circuit.instructions).unwrap();
+
+    let opts = SuperSiteOptions::default()
+        .with_max_bond_dim(64)
+        .with_svd_epsilon(0.0);
+    let mut ss = SuperSiteState::new(patch_sizes, opts).unwrap();
+    ss.apply_circuit(circuit).unwrap();
+    let exported = ss.export_statevector().unwrap();
+
+    let max_err = sv
+        .state
+        .iter()
+        .zip(exported.iter())
+        .map(|(a, b)| (*a - *b).norm())
+        .fold(0.0f64, f64::max);
+    assert!(max_err < 1e-12, "max amplitude error {max_err:.3e}");
+}
+
+#[test]
+fn supersite_remaps_unfused_diagonal_batch_on_nonzero_offset_patch() {
+    let mut c = Circuit::new(4, 0);
+    c.add_gate(Gate::X, &[2]);
+    c.add_gate(Gate::X, &[3]);
+    let i = Complex64::new(0.0, 1.0);
+    let mut diag = vec![ZERO; 16];
+    diag[0] = ONE;
+    diag[5] = i;
+    diag[10] = -ONE;
+    diag[15] = i;
+    c.add_unitary(diag, &[2, 3]).unwrap();
+
+    let opts = SuperSiteOptions::default()
+        .with_max_bond_dim(16)
+        .with_svd_epsilon(0.0);
+    let mut ss = SuperSiteState::new(&[2, 2], opts).unwrap();
+    ss.apply_circuit(&c).unwrap();
+    let exported = ss.export_statevector().unwrap();
+    assert!(
+        (exported[12] - i).norm() < 1e-12,
+        "expected amp[12] = 0+1i, got {:?}",
+        exported[12]
+    );
+    assert_supersite_matches_statevector(&[2, 2], &c);
+}
+
+#[test]
+fn supersite_remaps_all_batch_and_fused_gates_on_nonzero_offset_patch() {
+    use crate::gates::{
+        BatchPhaseData, BatchRzzData, DiagEntry, DiagonalBatchData, Multi2qData, MultiFusedData,
+        MultiPauliRotData,
+    };
+    use smallvec::smallvec;
+
+    // Build a circuit with gates confined to patch 1 (qubits 2..5, offset = 2),
+    // exercising fused circuits and every embedded-qubit Gate variant directly.
+    let mut c = Circuit::new(5, 0);
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::Ry(0.4), &[1]);
+    c.add_gate(Gate::H, &[2]);
+    c.add_gate(Gate::Rx(0.7), &[3]);
+    c.add_gate(Gate::Ry(-0.5), &[4]);
+    c.add_gate(Gate::Cx, &[2, 3]);
+    c.add_gate(Gate::Rzz(0.3), &[3, 4]);
+    c.add_gate(Gate::Cz, &[2, 4]);
+
+    // Pre-fused circuit passed into SuperSiteState::apply_circuit.
+    let fused = fuse_circuit(&c, true);
+    assert_supersite_matches_statevector(&[2, 3], &fused);
+
+    // Direct test of every embedded-qubit Gate variant on patch 1 (offset = 2).
+    let mut direct = Circuit::new(5, 0);
+    direct.add_gate(Gate::H, &[2]);
+    direct.add_gate(Gate::H, &[3]);
+    direct.add_gate(Gate::H, &[4]);
+
+    let rx = Gate::Rx(0.6).matrix_2x2();
+    let ry = Gate::Ry(-0.8).matrix_2x2();
+    direct.instructions.push(Instruction::Gate {
+        gate: Gate::MultiFused(Box::new(MultiFusedData::new(vec![(2, rx), (4, ry)]))),
+        targets: smallvec![2, 4],
+    });
+
+    direct.instructions.push(Instruction::Gate {
+        gate: Gate::BatchPhase(Box::new(BatchPhaseData::new([
+            (3, Complex64::from_polar(1.0, 0.45)),
+            (4, Complex64::from_polar(1.0, -0.75)),
+        ]))),
+        targets: smallvec![2, 3, 4],
+    });
+
+    direct.instructions.push(Instruction::Gate {
+        gate: Gate::BatchRzz(Box::new(BatchRzzData::new(vec![
+            (2, 3, 0.35),
+            (3, 4, -0.55),
+        ]))),
+        targets: smallvec![2, 3, 4],
+    });
+
+    direct.instructions.push(Instruction::Gate {
+        gate: Gate::DiagonalBatch(Box::new(DiagonalBatchData::new(vec![
+            DiagEntry::Phase1q {
+                qubit: 2,
+                d0: ONE,
+                d1: Complex64::from_polar(1.0, 0.25),
+            },
+            DiagEntry::Phase2q {
+                q0: 2,
+                q1: 3,
+                phase: Complex64::from_polar(1.0, 0.9),
+            },
+            DiagEntry::Parity2q {
+                q0: 3,
+                q1: 4,
+                same: Complex64::from_polar(1.0, -0.2),
+                diff: Complex64::from_polar(1.0, 0.2),
+            },
+        ]))),
+        targets: smallvec![2, 3, 4],
+    });
+
+    let cx_mat = Gate::Cx.matrix_4x4();
+    let rzz_mat = Gate::Rzz(0.5).matrix_4x4();
+    direct.instructions.push(Instruction::Gate {
+        gate: Gate::Multi2q(Box::new(Multi2qData::new(vec![
+            (2, 3, cx_mat),
+            (3, 4, rzz_mat),
+        ]))),
+        targets: smallvec![2, 3, 4],
+    });
+
+    direct.instructions.push(Instruction::Gate {
+        gate: Gate::MultiPauliRot(Box::new(MultiPauliRotData {
+            rotations: vec![
+                ((1 << 2) | (1 << 3), (1 << 3) | (1 << 4), 0.4),
+                (1 << 4, (1 << 2) | (1 << 4), -0.65),
+            ],
+        })),
+        targets: smallvec![2, 3, 4],
+    });
+
+    direct.instructions.push(Instruction::Gate {
+        gate: Gate::QftBlock {
+            start: 2,
+            num: 3,
+            inverse: false,
+            swaps: true,
+            big_endian: false,
+        },
+        targets: smallvec![2, 3, 4],
+    });
+
+    assert_supersite_matches_statevector(&[2, 3], &direct);
+}
+
+#[test]
+fn supersite_rejects_batch_gate_with_cross_patch_embedded_qubit() {
+    use crate::gates::BatchPhaseData;
+    use smallvec::smallvec;
+
+    let mut c = Circuit::new(4, 0);
+    c.instructions.push(Instruction::Gate {
+        gate: Gate::BatchPhase(Box::new(BatchPhaseData::new([(
+            1,
+            Complex64::new(-1.0, 0.0),
+        )]))),
+        targets: smallvec![2],
+    });
+
+    let mut ss = SuperSiteState::new(&[2, 2], SuperSiteOptions::default()).unwrap();
+    let err = ss.apply_circuit(&c).unwrap_err();
+    assert!(matches!(err, PrismError::BackendUnsupported { .. }));
+}

@@ -130,6 +130,23 @@ fn bench_qec_decoder_compare(c: &mut Criterion) {
             );
         }
     }
+    // Circuit-level noise gives over a hundred distinct edge weights, so few edges
+    // saturate together.
+    let mut circuit9 =
+        QecProgram::surface_memory(9, 9, QecBasis::Z, &QecCircuitNoise::uniform(0.005)).unwrap();
+    circuit9.set_options(bench_options(COMPARE_SHOTS));
+    let circuit9_model = circuit9
+        .detector_error_model()
+        .unwrap()
+        .decompose_graphlike()
+        .unwrap();
+    let circuit9_dets = run_qec_program(&circuit9).unwrap().detectors;
+    let circuit9_uf = UnionFindDecoder::from_model(&circuit9_model).unwrap();
+    group.bench_with_input(
+        BenchmarkId::new("uf/surface_circuit_d9_r9_p5e-3", COMPARE_SHOTS),
+        &circuit9_dets,
+        |b, input| b.iter(|| black_box(circuit9_uf.decode_packed(black_box(input)).unwrap())),
+    );
     for (tag, p) in [("p1e-3", 0.001), ("p1e-2", 0.01)] {
         let program = color_code_memory_d3(3, p, COMPARE_SHOTS);
         let model = program.detector_error_model().unwrap();

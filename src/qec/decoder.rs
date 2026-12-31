@@ -15,10 +15,26 @@ use super::splitting::{SplittingEstimate, SplittingOptions, estimate_splitting};
 use crate::error::{PrismError, Result};
 use crate::sim::compiled::{PackedShots, ShotLayout};
 
+mod growth;
+#[cfg(test)]
+mod tests;
+
+use growth::DecodeScratch;
+
 pub(super) const BOUNDARY: u32 = u32::MAX;
 const EDGE_NONE: u32 = u32::MAX;
 const VERTEX_NONE: u32 = u32::MAX;
 const GROWTH_EPS: f64 = 1e-9;
+/// Above `-ln` of the smallest positive `f64`, so every edge saturates in finite time.
+const MAX_UF_WEIGHT: f64 = 745.0;
+/// Largest product of distinct weights and mean detector degree for which clusters grow
+/// by rounds. The weights bound the rounds and the degree is what a round revisits at
+/// each detector. A distance-9 repetition code with every weight different has product
+/// 146 and visits as many edges by rounds as by events. A distance-3 surface code under
+/// circuit noise has 336 and visits 1.4 times as many, yet rounds are faster there
+/// because a visit through the event queue costs more. At distance 5 the product is 747,
+/// rounds visit 2.3 times as many and events are faster.
+const MAX_ROUND_WORK: usize = 512;
 /// Finite sentinel weight for unheralded erasure-only edges (`p_bg == 0.0`).
 const NO_HERALD_UF_WEIGHT: f64 = 50.0;
 
@@ -31,6 +47,14 @@ fn uf_edge_weight(p: f64) -> f64 {
     } else {
         ((1.0 - p) / p).ln().min(NO_HERALD_UF_WEIGHT)
     }
+}
+
+/// Number of weights that differ by more than [`GROWTH_EPS`].
+fn distinct_weights(edge_weight: &[f64]) -> usize {
+    let mut sorted = edge_weight.to_vec();
+    sorted.sort_unstable_by(f64::total_cmp);
+    sorted.dedup_by(|b, a| *b - *a <= GROWTH_EPS);
+    sorted.len()
 }
 
 #[derive(Debug, Clone)]
@@ -59,12 +83,13 @@ impl UfHeraldScratch {
 ///
 /// Detectors are vertices. A two-detector mechanism becomes an internal edge
 /// and a one-detector mechanism a boundary edge, each weighted `ln((1-p)/p)`
-/// clamped at zero. Mechanisms flipping no detector cannot enter the graph;
-/// their probability mass bounds the logical error rate any decoder over the
-/// model can reach. Mechanisms sharing one detector set collapse to the most
-/// probable of them. Decoding uses no randomness: growth, fusion, and peeling
-/// break every tie by ascending edge index in mechanism order, so equal
-/// inputs give equal outputs on any thread count.
+/// clamped to `[0, 745]`, or to `[0, 50]` in a heralded model. Mechanisms
+/// flipping no detector cannot enter the graph; their probability mass bounds
+/// the logical error rate any decoder over the model can reach. Mechanisms
+/// sharing one detector set collapse to the most probable of them. Decoding
+/// uses no randomness: edges that saturate together merge to the same clusters
+/// in any order, and peeling breaks ties by ascending edge index in mechanism
+/// order, so equal inputs give equal outputs on any thread count.
 #[derive(Debug, Clone)]
 pub struct UnionFindDecoder {
     num_detectors: usize,
@@ -76,6 +101,10 @@ pub struct UnionFindDecoder {
     edge_obs: Vec<u64>,
     adj_offsets: Vec<u32>,
     adj_edge: Vec<u32>,
+    /// Far endpoint of each `adj_edge` entry, [`BOUNDARY`] for a boundary edge.
+    adj_other: Vec<u32>,
+    /// Whether to grow clusters by rounds, fixed by [`MAX_ROUND_WORK`].
+    by_rounds: bool,
     herald: Option<Box<UfHeraldTable>>,
 }
 
@@ -99,7 +128,7 @@ impl UnionFindDecoder {
         } = graphlike_edges(model, "union-find")?;
         let edge_weight: Vec<f64> = edge_p
             .iter()
-            .map(|&p| ((1.0 - p) / p).ln().max(0.0))
+            .map(|&p| ((1.0 - p) / p).ln().clamp(0.0, MAX_UF_WEIGHT))
             .collect();
         Ok(Self::from_edge_weights(
             num_detectors,
@@ -173,17 +202,22 @@ impl UnionFindDecoder {
         }
         let mut cursor = adj_offsets.clone();
         let mut adj_edge = vec![0u32; *adj_offsets.last().unwrap() as usize];
+        let mut adj_other = vec![0u32; adj_edge.len()];
         for edge in 0..edge_u.len() {
             let u = edge_u[edge] as usize;
             adj_edge[cursor[u] as usize] = edge as u32;
+            adj_other[cursor[u] as usize] = edge_v[edge];
             cursor[u] += 1;
             if edge_v[edge] != BOUNDARY {
                 let v = edge_v[edge] as usize;
                 adj_edge[cursor[v] as usize] = edge as u32;
+                adj_other[cursor[v] as usize] = edge_u[edge];
                 cursor[v] += 1;
             }
         }
 
+        let by_rounds =
+            distinct_weights(&edge_weight) * adj_edge.len() <= MAX_ROUND_WORK * num_detectors;
         Self {
             num_detectors,
             num_observables,
@@ -194,6 +228,8 @@ impl UnionFindDecoder {
             edge_obs,
             adj_offsets,
             adj_edge,
+            adj_other,
+            by_rounds,
             herald,
         }
     }
@@ -349,8 +385,7 @@ impl UnionFindDecoder {
         out_row: &mut [u64],
         s: &mut DecodeScratch,
     ) -> std::result::Result<(), Stuck> {
-        s.stamp += 1;
-        s.shot_stamp = s.stamp;
+        s.shot_stamp += 1;
 
         s.defects.clear();
         for (word_index, &bits) in row.iter().enumerate() {
@@ -365,15 +400,13 @@ impl UnionFindDecoder {
             return Ok(());
         }
 
-        s.active.clear();
         let mut i = 0;
         while i < s.defects.len() {
             let defect = s.defects[i];
             i += 1;
-            s.activate(defect);
-            s.parity[defect as usize] = true;
+            self.activate(s, defect);
+            s.cluster[defect as usize].parity = true;
             s.defect_stamp[defect as usize] = s.shot_stamp;
-            s.active.push(defect);
         }
 
         self.grow_clusters(edge_weight, s)?;
@@ -391,134 +424,14 @@ impl UnionFindDecoder {
         Ok(())
     }
 
-    // Each round grows every active cluster's non-saturated incident edges by
-    // one shared increment: the minimum slack over those edges, divided by how
-    // many active clusters touch the edge, so at least one edge saturates per
-    // round and the loop is bounded by the edge count.
-    fn grow_clusters(
-        &self,
-        edge_weight: &[f64],
-        s: &mut DecodeScratch,
-    ) -> std::result::Result<(), Stuck> {
-        loop {
-            s.stamp += 1;
-            let round = s.stamp;
-
-            let mut live = 0usize;
-            let mut i = 0;
-            while i < s.active.len() {
-                let root = s.find(s.active[i]);
-                i += 1;
-                if s.seen_stamp[root as usize] == round {
-                    continue;
-                }
-                s.seen_stamp[root as usize] = round;
-                if s.parity[root as usize] && !s.boundary[root as usize] {
-                    s.active[live] = root;
-                    live += 1;
-                }
-            }
-            s.active.truncate(live);
-            if s.active.is_empty() {
-                return Ok(());
-            }
-
-            s.touched.clear();
-            for &root in &s.active {
-                let mut grew = false;
-                let mut lowest = root;
-                let mut v = root;
-                while v != VERTEX_NONE {
-                    lowest = lowest.min(v);
-                    let begin = self.adj_offsets[v as usize] as usize;
-                    let end = self.adj_offsets[v as usize + 1] as usize;
-                    for &edge in &self.adj_edge[begin..end] {
-                        let e = edge as usize;
-                        if s.edge_stamp[e] == s.shot_stamp && s.edge_saturated[e] {
-                            continue;
-                        }
-                        grew = true;
-                        if s.touch_stamp[e] == round {
-                            s.touch_count[e] += 1;
-                        } else {
-                            s.touch_stamp[e] = round;
-                            s.touch_count[e] = 1;
-                            s.touched.push(edge);
-                        }
-                    }
-                    v = s.list_next[v as usize];
-                }
-                if !grew {
-                    return Err(Stuck { detector: lowest });
-                }
-            }
-
-            let mut delta = f64::INFINITY;
-            for &edge in &s.touched {
-                let e = edge as usize;
-                let growth = if s.edge_stamp[e] == s.shot_stamp {
-                    s.edge_growth[e]
-                } else {
-                    0.0
-                };
-                let step = (edge_weight[e] - growth) / f64::from(s.touch_count[e]);
-                if step < delta {
-                    delta = step;
-                }
-            }
-
-            s.fused.clear();
-            for &edge in &s.touched {
-                let e = edge as usize;
-                if s.edge_stamp[e] != s.shot_stamp {
-                    s.edge_stamp[e] = s.shot_stamp;
-                    s.edge_growth[e] = 0.0;
-                    s.edge_saturated[e] = false;
-                }
-                s.edge_growth[e] += f64::from(s.touch_count[e]) * delta;
-                if s.edge_growth[e] + GROWTH_EPS >= edge_weight[e] {
-                    s.fused.push(e as u32);
-                }
-            }
-            s.fused.sort_unstable();
-            let mut i = 0;
-            while i < s.fused.len() {
-                let edge = s.fused[i];
-                i += 1;
-                s.edge_saturated[edge as usize] = true;
-                let u = self.edge_u[edge as usize];
-                let v = self.edge_v[edge as usize];
-                s.activate(u);
-                if v == BOUNDARY {
-                    let root = s.find(u);
-                    s.boundary[root as usize] = true;
-                    s.boundary_edge[root as usize] = s.boundary_edge[root as usize].min(edge);
-                } else {
-                    s.activate(v);
-                    let ru = s.find(u);
-                    let rv = s.find(v);
-                    if ru != rv {
-                        s.union(ru, rv);
-                    }
-                }
-            }
-        }
-    }
-
     // Spanning-forest peel: leaves flush their defect through the tree edge
     // toward the root, which is the interior endpoint of the designated
     // boundary edge when the cluster touches the boundary.
     fn peel_cluster(&self, root: u32, out_row: &mut [u64], s: &mut DecodeScratch) {
-        let start = if s.boundary[root as usize] {
-            self.edge_u[s.boundary_edge[root as usize] as usize]
+        let start = if s.cluster[root as usize].boundary {
+            self.edge_u[s.cluster[root as usize].boundary_edge as usize]
         } else {
-            let mut lowest = root;
-            let mut v = root;
-            while v != VERTEX_NONE {
-                lowest = lowest.min(v);
-                v = s.list_next[v as usize];
-            }
-            lowest
+            s.lowest_member(root)
         };
 
         s.order.clear();
@@ -530,7 +443,7 @@ impl UnionFindDecoder {
             let end = self.adj_offsets[v as usize + 1] as usize;
             for &edge in &self.adj_edge[begin..end] {
                 let e = edge as usize;
-                if s.edge_stamp[e] != s.shot_stamp || !s.edge_saturated[e] {
+                if s.saturated_stamp[e] != s.shot_stamp {
                     continue;
                 }
                 if self.edge_v[e] == BOUNDARY {
@@ -565,8 +478,8 @@ impl UnionFindDecoder {
 
         if s.defect_stamp[start as usize] == s.shot_stamp {
             s.defect_stamp[start as usize] = 0;
-            debug_assert!(s.boundary[root as usize]);
-            self.xor_edge_observables(s.boundary_edge[root as usize], out_row);
+            debug_assert!(s.cluster[root as usize].boundary);
+            self.xor_edge_observables(s.cluster[root as usize].boundary_edge, out_row);
         }
     }
 
@@ -1351,107 +1264,5 @@ impl Stuck {
                 self.detector
             ),
         }
-    }
-}
-
-/// Reusable per-shot decode state. Vertex and edge slots are validated by
-/// stamp comparison against the current shot or round, so nothing is cleared
-/// between shots and untouched slots cost nothing.
-pub(super) struct DecodeScratch {
-    stamp: u64,
-    shot_stamp: u64,
-    parent: Vec<u32>,
-    size: Vec<u32>,
-    parity: Vec<bool>,
-    boundary: Vec<bool>,
-    boundary_edge: Vec<u32>,
-    list_tail: Vec<u32>,
-    list_next: Vec<u32>,
-    vertex_stamp: Vec<u64>,
-    seen_stamp: Vec<u64>,
-    defect_stamp: Vec<u64>,
-    dfs_stamp: Vec<u64>,
-    peeled_stamp: Vec<u64>,
-    edge_stamp: Vec<u64>,
-    edge_growth: Vec<f64>,
-    edge_saturated: Vec<bool>,
-    touch_stamp: Vec<u64>,
-    touch_count: Vec<u8>,
-    defects: Vec<u32>,
-    active: Vec<u32>,
-    touched: Vec<u32>,
-    fused: Vec<u32>,
-    stack: Vec<u32>,
-    order: Vec<(u32, u32, u32)>,
-}
-
-impl DecodeScratch {
-    fn new(decoder: &UnionFindDecoder) -> Self {
-        let vertices = decoder.num_detectors;
-        let edges = decoder.edge_u.len();
-        Self {
-            stamp: 0,
-            shot_stamp: 0,
-            parent: vec![0; vertices],
-            size: vec![0; vertices],
-            parity: vec![false; vertices],
-            boundary: vec![false; vertices],
-            boundary_edge: vec![0; vertices],
-            list_tail: vec![0; vertices],
-            list_next: vec![0; vertices],
-            vertex_stamp: vec![0; vertices],
-            seen_stamp: vec![0; vertices],
-            defect_stamp: vec![0; vertices],
-            dfs_stamp: vec![0; vertices],
-            peeled_stamp: vec![0; vertices],
-            edge_stamp: vec![0; edges],
-            edge_growth: vec![0.0; edges],
-            edge_saturated: vec![false; edges],
-            touch_stamp: vec![0; edges],
-            touch_count: vec![0; edges],
-            defects: Vec::new(),
-            active: Vec::new(),
-            touched: Vec::new(),
-            fused: Vec::new(),
-            stack: Vec::new(),
-            order: Vec::new(),
-        }
-    }
-
-    fn activate(&mut self, v: u32) {
-        let at = v as usize;
-        if self.vertex_stamp[at] == self.shot_stamp {
-            return;
-        }
-        self.vertex_stamp[at] = self.shot_stamp;
-        self.parent[at] = v;
-        self.size[at] = 1;
-        self.parity[at] = false;
-        self.boundary[at] = false;
-        self.boundary_edge[at] = EDGE_NONE;
-        self.list_tail[at] = v;
-        self.list_next[at] = VERTEX_NONE;
-    }
-
-    fn find(&mut self, v: u32) -> u32 {
-        uf_find(&mut self.parent, v as usize) as u32
-    }
-
-    fn union(&mut self, a: u32, b: u32) {
-        let (big, small) = if self.size[a as usize] > self.size[b as usize]
-            || (self.size[a as usize] == self.size[b as usize] && a < b)
-        {
-            (a, b)
-        } else {
-            (b, a)
-        };
-        let (big_at, small_at) = (big as usize, small as usize);
-        self.parent[small_at] = big;
-        self.size[big_at] += self.size[small_at];
-        self.parity[big_at] ^= self.parity[small_at];
-        self.boundary[big_at] |= self.boundary[small_at];
-        self.boundary_edge[big_at] = self.boundary_edge[big_at].min(self.boundary_edge[small_at]);
-        self.list_next[self.list_tail[big_at] as usize] = small;
-        self.list_tail[big_at] = self.list_tail[small_at];
     }
 }

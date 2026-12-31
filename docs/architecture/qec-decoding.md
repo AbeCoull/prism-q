@@ -139,11 +139,12 @@ decoders.
 Weighted cluster growth with peeling (Delfosse and Nickerson, arXiv:1709.06218).
 `UnionFindDecoder::from_model` compiles a graphlike model: detectors become vertices, a
 two-detector mechanism an internal edge, a one-detector mechanism a boundary edge, each
-weighted `ln((1-p)/p)` clamped at zero. A mechanism with more than two detectors is
-rejected with a pointer to `decompose_graphlike`.
+weighted `ln((1-p)/p)` clamped to `[0, 745]`. A mechanism with more than two detectors
+is rejected with a pointer to `decompose_graphlike`.
 
-Decoding is deterministic: no randomness, ties break by ascending edge index in
-mechanism order, and serial and Rayon results are identical. Under the `parallel`
+Decoding is deterministic: no randomness, edges that saturate together merge to the same
+clusters in any order, peeling breaks ties by ascending edge index in mechanism order,
+and serial and Rayon results are identical. Under the `parallel`
 feature, batches of at least 1024 shots decode in parallel over 256-shot chunks with no
 per-shot allocation. A model with no observables decodes serially at any batch size.
 

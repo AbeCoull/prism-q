@@ -1873,3 +1873,93 @@ fn measurement_support_matches_the_pivot_row_before_collapse() {
     assert_eq!(batched.xz[..rows], single.xz[..rows]);
     assert_eq!(batched.phase[..2 * n], single.phase[..2 * n]);
 }
+
+#[test]
+fn lazy_destab_rejects_unitary_tableau_queries_before_and_after_materialization() {
+    use crate::pauli::PauliTerm;
+
+    // S(0) maps X_0 -> +Y_0; CX(0, 1) maps Z_1 -> +Z_0 Z_1.
+    // Eager mode tracks the full Clifford unitary and returns exact images.
+    let mut eager_s = StabilizerBackend::new(42);
+    eager_s.init(2, 1).unwrap();
+    eager_s
+        .apply(&Instruction::Gate {
+            gate: Gate::S,
+            targets: smallvec::smallvec![0],
+        })
+        .unwrap();
+    assert_eq!(
+        eager_s.conjugate_pauli(&[PauliTerm::x(0)]).unwrap(),
+        (vec![PauliTerm::y(0)], 1)
+    );
+
+    let mut eager_cx = StabilizerBackend::new(42);
+    eager_cx.init(2, 1).unwrap();
+    eager_cx
+        .apply(&Instruction::Gate {
+            gate: Gate::Cx,
+            targets: smallvec::smallvec![0, 1],
+        })
+        .unwrap();
+    assert_eq!(
+        eager_cx.conjugate_pauli(&[PauliTerm::z(1)]).unwrap(),
+        (vec![PauliTerm::z(0), PauliTerm::z(1)], 1)
+    );
+
+    // Lazy mode evolves only stabilizer generators, so unitary queries must fail
+    // rather than materializing arbitrary destabilizers and returning wrong results.
+    for (gate, targets, probe) in [
+        (Gate::S, smallvec::smallvec![0], vec![PauliTerm::x(0)]),
+        (Gate::Cx, smallvec::smallvec![0, 1], vec![PauliTerm::z(1)]),
+    ] {
+        let mut lazy = StabilizerBackend::new_lazy(42);
+        lazy.init(2, 1).unwrap();
+        lazy.apply(&Instruction::Gate { gate, targets }).unwrap();
+
+        for err in [
+            lazy.conjugate_pauli(&probe).unwrap_err(),
+            lazy.conjugate_pauli_inverse(&probe).unwrap_err(),
+            lazy.invert_tableau()
+                .err()
+                .expect("invert_tableau must fail"),
+            lazy.inverted_basis_state(&[0])
+                .err()
+                .expect("inverted_basis_state must fail"),
+        ] {
+            assert!(
+                matches!(err, PrismError::BackendUnsupported { .. }),
+                "expected BackendUnsupported in lazy mode, got {err:?}"
+            );
+        }
+
+        // State queries remain valid under lazy destabilizers.
+        let obs = vec![vec![PauliTerm::z(0)], vec![PauliTerm::z(1)]];
+        assert_eq!(lazy.pauli_expectations(&obs).unwrap(), vec![1.0, 1.0]);
+        assert_eq!(lazy.probabilities().unwrap(), vec![1.0, 0.0, 0.0, 0.0]);
+        assert!(lazy.export_tableau().is_ok());
+
+        // Triggering materialization via measurement clears `lazy_destab`, but the
+        // reconstructed rows still do not represent the Clifford unitary U.
+        lazy.apply(&Instruction::Measure {
+            qubit: 1,
+            classical_bit: 0,
+        })
+        .unwrap();
+        assert!(!lazy.lazy_destab);
+        for err in [
+            lazy.conjugate_pauli(&probe).unwrap_err(),
+            lazy.conjugate_pauli_inverse(&probe).unwrap_err(),
+            lazy.invert_tableau()
+                .err()
+                .expect("invert_tableau must still fail after materialization"),
+            lazy.inverted_basis_state(&[0])
+                .err()
+                .expect("inverted_basis_state must still fail after materialization"),
+        ] {
+            assert!(
+                matches!(err, PrismError::BackendUnsupported { .. }),
+                "expected BackendUnsupported after materialization, got {err:?}"
+            );
+        }
+    }
+}

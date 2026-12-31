@@ -1,10 +1,9 @@
 use super::common::{
-    SEED, amplitude_damping_kraus, bench_noisy_shots, bench_run, bench_shots, configure_group,
-    correlated_zz_kraus, h_conjugated_zz_kraus, non_clifford_noise_circuit, run_shots_with_noise,
-    with_terminal_measurements,
+    SEED, amplitude_damping_kraus, bench_noisy_shots, bench_run, bench_shots, binding_points,
+    configure_group, correlated_zz_kraus, h_conjugated_zz_kraus, non_clifford_noise_circuit,
+    run_shots_with_noise, with_terminal_measurements,
 };
 use super::statevector::{HARDWARE_BASIS_REWRITES, hardware_basis_circuit};
-use super::variational::binding_points;
 use criterion::{BenchmarkId, Criterion};
 use num_complex::Complex64;
 use prism_q::backend::Backend;

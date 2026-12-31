@@ -14,7 +14,7 @@ use num_complex::Complex64;
 use prism_q::circuit::Circuit;
 use prism_q::gates::Gate;
 use prism_q::sim;
-use prism_q::{BackendKind, PauliObservable, PauliTerm, TrotterOrder, circuits};
+use prism_q::{BackendKind, Parameters, PauliObservable, PauliTerm, TrotterOrder, circuits};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::hint::black_box;
@@ -136,6 +136,19 @@ pub fn configure_group_timed(
         group.warm_up_time(warm_up);
         group.measurement_time(measurement);
     }
+}
+
+/// `count` bindings for `params`, each drawn uniformly from `[0, 2pi)` on its
+/// own seeded stream.
+pub fn binding_points(params: &Parameters, count: u64) -> Vec<Vec<f64>> {
+    (0..count)
+        .map(|k| {
+            let mut rng = ChaCha8Rng::seed_from_u64(SEED.wrapping_add(k));
+            (0..params.num_slots())
+                .map(|_| rng.random::<f64>() * std::f64::consts::TAU)
+                .collect()
+        })
+        .collect()
 }
 
 /// Transverse-field Ising energy: a `ZZ` chain plus an `X` field, two commuting

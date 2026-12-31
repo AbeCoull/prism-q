@@ -29,13 +29,13 @@ use prism_q::gates::Gate;
 use prism_q::gpu::GpuContext;
 use prism_q::{
     BackendKind, CompiledSampler, NoiseChannel, NoiseEvent, NoiseModel, Parameters,
-    PauliObservable, PauliTerm, StabilizerBackend, StatevectorBackend, sim,
+    PauliObservable, PauliTerm, PreparedCircuit, StabilizerBackend, StatevectorBackend, sim,
 };
 
 mod common;
 use common::{
     SEED, amplitude_damping_kraus, bench_expectation, bench_marginals, bench_noisy_shots,
-    bench_run, bench_run_sweep, bench_shots, configure_group, correlated_zz_kraus,
+    bench_run, bench_run_sweep, bench_shots, binding_points, configure_group, correlated_zz_kraus,
     h_conjugated_zz_kraus, heisenberg_hamiltonian, is_fast, ising_hamiltonian, mid_measure_circuit,
     run_with, with_terminal_measurements, z_chain_hamiltonian,
 };
@@ -1648,6 +1648,46 @@ fn bench_gpu_auto_real(c: &mut Criterion) {
     ctrl_group.finish();
 }
 
+/// `AutoGpu` work that stays on the host and splits across cores: the 200-point
+/// `hea_l2_sweep` batches and one circuit of independent blocks. `run_batch/14` sits at
+/// the device crossover, runs in order, and is the control.
+fn bench_gpu_auto_host_split(c: &mut Criterion) {
+    const POINTS: u64 = 200;
+
+    let Some(ctx) = shared_ctx() else { return };
+    let auto_gpu = BackendKind::AutoGpu { context: ctx };
+
+    let mut group = c.benchmark_group("gpu/auto_host_split");
+    configure_group(&mut group);
+
+    for n in [8, 12, 14] {
+        let sweep: Vec<Circuit> = (0..POINTS)
+            .map(|k| circuits::hardware_efficient_ansatz(n, 2, SEED + k))
+            .collect();
+        group.bench_with_input(BenchmarkId::new("run_batch", n), &sweep, |b, sweep| {
+            b.iter(|| black_box(sim::run_batch(sweep, auto_gpu.clone(), SEED).unwrap()));
+        });
+    }
+
+    for n in [8, 12] {
+        let template = circuits::hardware_efficient_ansatz(n, 2, SEED);
+        let params = Parameters::all_rotations(&template);
+        let points = binding_points(&params, POINTS);
+        let mut prepared =
+            PreparedCircuit::with_backend(template, params, auto_gpu.clone()).unwrap();
+        group.bench_function(BenchmarkId::new("prepared_many", n), |b| {
+            b.iter(|| black_box(prepared.run_many(&points, SEED).unwrap()));
+        });
+    }
+
+    let blocks = circuits::independent_random_blocks(4, 12, 10, SEED);
+    group.bench_function(BenchmarkId::new("blocks_run", "4x12"), |b| {
+        b.iter(|| black_box(run_with(auto_gpu.clone(), &blocks, SEED).unwrap()));
+    });
+
+    group.finish();
+}
+
 // ============================================================================
 // GPU SpectralDm forward evolution and noisy reverse-mode adjoint gradients
 // ============================================================================
@@ -2791,6 +2831,7 @@ criterion_group! {
         bench_gpu_throughput,
         bench_gpu_real_statevector,
         bench_gpu_auto_real,
+        bench_gpu_auto_host_split,
         bench_gpu_floor,
         bench_gpu_readout,
         bench_gpu_sample,

@@ -682,3 +682,95 @@ fn noisy_shot_plan_reports_the_pair_export_cap() {
         assert!(default.is_none(), "{default:?}");
     }
 }
+
+#[test]
+fn repeated_measure_folds_pending_norm_without_overflow() {
+    relax_min_local_qubits();
+    let max_pending = super::super::apply::MAX_PENDING_NORM;
+    let h0 = crate::circuit::Instruction::Gate {
+        gate: Gate::H,
+        targets: crate::circuit::smallvec![0],
+    };
+    let m0 = crate::circuit::Instruction::Measure {
+        qubit: 0,
+        classical_bit: 0,
+    };
+    let m_zero_local = crate::circuit::Instruction::Measure {
+        qubit: 1,
+        classical_bit: 1,
+    };
+    let m_zero_global = crate::circuit::Instruction::Measure {
+        qubit: 2,
+        classical_bit: 2,
+    };
+
+    for size in [1usize, 2, 4] {
+        let per_rank = run_ranks(size, |ctx| {
+            let mut backend = DistributedStatevectorBackend::new(ctx, SEED);
+            backend.init(3, 3).expect("init");
+            let mut saw_zero = false;
+            let mut saw_one = false;
+            for _ in 0..1030 {
+                backend.apply(&h0).expect("H(0)");
+                backend.apply(&m0).expect("Measure(0)");
+                if backend.classical_results()[0] {
+                    saw_one = true;
+                } else {
+                    saw_zero = true;
+                }
+                assert!(
+                    backend.inner.pending_norm.is_finite()
+                        && backend.inner.pending_norm <= max_pending,
+                    "size {size}: pending_norm must stay bounded, got {}",
+                    backend.inner.pending_norm
+                );
+            }
+            assert!(
+                saw_zero && saw_one,
+                "size {size}: expected both 0 and 1 outcomes"
+            );
+
+            // Qubits 1 (local) and 2 (global for size >= 2) are still in |0>.
+            // Without folding pending_norm, norm_sq overflows to +inf after 1024
+            // halvings and 0.0 * inf produces NaN / forces outcome = true.
+            let p1_local = backend.qubit_probability(1).expect("p1 local");
+            let p1_global = backend.qubit_probability(2).expect("p1 global");
+            assert!(
+                p1_local.is_finite() && p1_local.abs() < 1e-12,
+                "size {size}: local |0> probability expected 0, got {p1_local}"
+            );
+            assert!(
+                p1_global.is_finite() && p1_global.abs() < 1e-12,
+                "size {size}: global |0> probability expected 0, got {p1_global}"
+            );
+
+            backend.apply(&m_zero_local).expect("Measure(1)");
+            backend.apply(&m_zero_global).expect("Measure(2)");
+            assert!(
+                !backend.classical_results()[1],
+                "size {size}: measuring local |0> must yield 0"
+            );
+            assert!(
+                !backend.classical_results()[2],
+                "size {size}: measuring global |0> must yield 0"
+            );
+
+            let probs = backend.probabilities().expect("probabilities");
+            assert!(
+                probs.iter().all(|p| p.is_finite() && *p >= 0.0),
+                "size {size}: non-finite probabilities {probs:?}"
+            );
+            let total: f64 = probs.iter().sum();
+            assert!(
+                (total - 1.0).abs() < 1e-12,
+                "size {size}: probs sum {total} != 1.0"
+            );
+            (backend.classical_results().to_vec(), probs)
+        });
+
+        for result in &per_rank[1..] {
+            assert_eq!(result.0, per_rank[0].0, "size {size}: rank bits diverged");
+            assert_eq!(result.1, per_rank[0].1, "size {size}: rank probs diverged");
+        }
+    }
+}

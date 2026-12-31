@@ -24,6 +24,11 @@ use crate::circuit::{Instruction, SmallVec, smallvec};
 use crate::error::Result;
 use crate::gates::{Gate, is_diagonal_2x2};
 
+/// Deferred norm factor past which [`DistributedStatevectorBackend::scale_pending_norm`]
+/// folds `pending_norm` into the local shard amplitudes, matching
+/// [`StatevectorBackend`](crate::backend::statevector::StatevectorBackend).
+pub(super) const MAX_PENDING_NORM: f64 = 1e32;
+
 impl DistributedStatevectorBackend {
     pub(super) fn apply_global_1q(
         &mut self,
@@ -775,6 +780,11 @@ impl DistributedStatevectorBackend {
             return self.inner.gpu_scale_pending_norm(factor);
         }
         self.inner.pending_norm *= factor;
+        if self.inner.pending_norm > MAX_PENDING_NORM {
+            let scale = Complex64::new(self.inner.pending_norm, 0.0);
+            self.inner.pending_norm = 1.0;
+            scale_shard(&mut self.inner.state, scale);
+        }
         Ok(())
     }
 

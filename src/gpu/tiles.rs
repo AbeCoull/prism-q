@@ -295,7 +295,7 @@ fn push_diag1<'a>(ops: &mut Vec<TileOp<'a>>, q: usize, d: [Complex64; 2]) {
 
 impl TileOp<'_> {
     /// Qubits the op reads or writes, and the subset it moves between basis states.
-    fn masks(&self) -> (u64, u64) {
+    pub(crate) fn masks(&self) -> (u64, u64) {
         let bit = |q: usize| 1u64 << q;
         match *self {
             TileOp::Mat1 { q, .. } | TileOp::Anti1 { q, .. } => (bit(q), bit(q)),
@@ -587,6 +587,31 @@ pub(crate) struct Geometry {
     pub(crate) budget: u32,
     pub(crate) max_ops: usize,
     pub(crate) max_coefs: usize,
+}
+
+impl Geometry {
+    /// Total number of qubits one tile of this geometry spans.
+    pub(crate) const fn tile_qubits(&self) -> u32 {
+        self.anchor.count_ones() + self.budget
+    }
+}
+
+/// Build the tile mask for a single op launched in a mixed tile, keeping as many anchor
+/// qubits as fit within `geometry.tile_qubits()`. Returns `None` when the op itself touches
+/// more qubits than one tile can hold.
+fn batched_single_tile_mask(support: u64, geometry: &Geometry) -> Option<u64> {
+    let width = geometry.tile_qubits();
+    if support.count_ones() > width {
+        return None;
+    }
+    let mut mask = support;
+    let mut anchor = geometry.anchor & !mask;
+    while anchor != 0 && mask.count_ones() < width {
+        let bit = anchor & anchor.wrapping_neg();
+        mask |= bit;
+        anchor ^= bit;
+    }
+    Some(mask)
 }
 
 /// One launch of a planned window. `ops` indexes [`Plan::order`].
@@ -1183,6 +1208,18 @@ impl<'a> Window<'a> {
         Ok(())
     }
 
+    /// Whether every pushed op can execute inside a batched mixed tile on `num_qubits` qubits.
+    fn can_flush_batched(&self, num_qubits: usize) -> bool {
+        let tile_width = k::MIXED_TILE_GEOMETRY.tile_qubits() as usize;
+        if num_qubits < tile_width {
+            return false;
+        }
+        self.ops.iter().all(|op| {
+            op.coefs().is_some()
+                && batched_single_tile_mask(op.masks().0, &k::MIXED_TILE_GEOMETRY).is_some()
+        })
+    }
+
     /// Plan and launch every pushed op over `batch_count` contiguous device states of
     /// `num_qubits` qubits each using `gridDim.y = batch_count` in `apply_mixed_tile_aux`.
     ///
@@ -1197,7 +1234,7 @@ impl<'a> Window<'a> {
         if self.ops.is_empty() {
             return Ok(true);
         }
-        if self.ops.iter().any(|op| op.coefs().is_none()) || num_qubits < 11 {
+        if !self.can_flush_batched(num_qubits) {
             return Ok(false);
         }
         plan_with_ozaki(
@@ -1230,7 +1267,11 @@ impl<'a> Window<'a> {
                 }
                 Step::Single(i) => {
                     let op = &self.ops[*i as usize];
-                    let tile_mask = k::MIXED_TILE_GEOMETRY.anchor | op.masks().0;
+                    let Some(tile_mask) =
+                        batched_single_tile_mask(op.masks().0, &k::MIXED_TILE_GEOMETRY)
+                    else {
+                        unreachable!("can_flush_batched rejects ops wider than a mixed tile");
+                    };
                     k::launch_apply_mixed_tile_batched(
                         ctx,
                         buffer.raw_mut(),

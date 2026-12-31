@@ -694,8 +694,10 @@ fn parse_condition<'a>(stream: &mut Stream<'_, 'a>) -> Result<Condition<'a>> {
         while stream.eat(Kind::Caret) {
             bits.push(operand(stream)?);
         }
-        let compare = comparison(stream)?;
-        return Ok(Condition::Parity { bits, compare });
+        return Ok(Condition::Parity {
+            bits,
+            compare: None,
+        });
     }
     match comparison(stream)? {
         Some((op, rhs)) => Ok(Condition::Compare {

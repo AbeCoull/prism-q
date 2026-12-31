@@ -53,24 +53,25 @@ impl<'a> Parser<'a> {
             return body.map_or(Ok(Vec::new()), |body| self.exec_box(body));
         }
 
+        let is_classical = |operand: &Operand| {
+            self.single_bit(operand).is_none()
+                && operand.register().is_some_and(|name| {
+                    !self.is_bit_name(name)
+                        && (self.classical.contains_key(name)
+                            || self.arrays.contains_key(name)
+                            || syntax_expr::eval(&Expr::Ident(name), line, None).is_ok()
+                            || self
+                                .param_vars
+                                .as_ref()
+                                .is_some_and(|vars| vars.contains_key(name)))
+                })
+        };
         let general = match &conditional.condition {
             Condition::Expr(_) => true,
             Condition::Truthy(operand)
             | Condition::Negated(operand)
-            | Condition::Compare { lhs: operand, .. } => {
-                self.single_bit(operand).is_none()
-                    && operand.register().is_some_and(|name| {
-                        !self.is_bit_name(name)
-                            && (self.classical.contains_key(name)
-                                || self.arrays.contains_key(name)
-                                || syntax_expr::eval(&Expr::Ident(name), line, None).is_ok()
-                                || self
-                                    .param_vars
-                                    .as_ref()
-                                    .is_some_and(|vars| vars.contains_key(name)))
-                    })
-            }
-            Condition::Parity { .. } => false,
+            | Condition::Compare { lhs: operand, .. } => is_classical(operand),
+            Condition::Parity { bits, .. } => bits.iter().any(is_classical),
         };
         if general {
             let expr = super::dynamic::condition_expr(&conditional.condition)?;
@@ -81,6 +82,15 @@ impl<'a> Parser<'a> {
                     conditional.else_body.as_ref()
                 };
                 return body.map_or(Ok(Vec::new()), |body| self.exec_box(body));
+            }
+            if matches!(conditional.condition, Condition::Parity { .. }) {
+                return Err(unsupported(
+                    line,
+                    format!(
+                        "condition `{expr}`, which no guard on classical bits spells; \
+                         `openqasm::parse_dynamic` evaluates it at runtime"
+                    ),
+                ));
             }
         }
         let condition = self.condition_of(&conditional.condition, line)?;

@@ -1093,3 +1093,139 @@ fn integer_bit_slices_read_as_unsigned_values() {
         assert_eq!(angles, vec![expected], "`{expression}`");
     }
 }
+
+#[test]
+fn compound_assignments_apply_operator_before_storing_target_type() {
+    let pi = std::f64::consts::PI;
+
+    let angle_src = "OPENQASM 3.0;\nqubit[1] q;\nangle a = pi / 4;\na *= -1;\nrz(a) q[0];";
+    let angle = rz_angles(angle_src)[0];
+    assert!(
+        (angle - 7.0 * pi / 4.0).abs() < 1e-12,
+        "expected 7*pi/4, got {angle}"
+    );
+    let dyn_program = parse_dynamic(angle_src).unwrap();
+    let dyn_angle = dyn_program
+        .static_circuit()
+        .expect("static dynamic circuit");
+    match &dyn_angle.instructions[0] {
+        Instruction::Gate {
+            gate: Gate::Rz(theta),
+            ..
+        } => assert!((theta - 7.0 * pi / 4.0).abs() < 1e-12),
+        other => panic!("expected Rz, got {other:?}"),
+    }
+
+    assert_eq!(rx_angle("int[4] x = 7; x /= 10; rx(x) q[0];"), 0.0);
+    assert_eq!(rx_angle("int[4] x = 7; x /= 16; rx(x) q[0];"), 0.0);
+    assert_eq!(rx_angle("int[4] x = 7; x %= 16; rx(x) q[0];"), 7.0);
+
+    // Array element compound assignments follow the same rule.
+    let arr_angle = rz_angles(
+        "OPENQASM 3.0;\nqubit[1] q;\narray[angle, 1] a = {pi / 4};\na[0] *= -1;\nrz(a[0]) q[0];",
+    )[0];
+    assert!(
+        (arr_angle - 7.0 * pi / 4.0).abs() < 1e-12,
+        "expected 7*pi/4, got {arr_angle}"
+    );
+    assert_eq!(
+        array_values(
+            "array[int[4], 3] x = {7, 7, 7};\nx[0] /= 10;\nx[1] /= 16;\nx[2] %= 16;",
+            "x",
+            3
+        ),
+        vec![0.0, 0.0, 7.0]
+    );
+
+    // A fractional result still fails when stored back into an integer.
+    let err = parse_error_of("int[4] x = 4; x += 0.5; rx(x) q[0];");
+    assert!(err.to_string().contains("expected an integer"), "{err}");
+
+    // Runtime compound assignment agrees on the same cases.
+    let runtime_src = "OPENQASM 3.0;\nqubit[2] q;\nbit[2] c;\nx q[1];\nc[1] = measure q[1];\n\
+                       int[4] x = 0;\nif (c[1]) { x = 7; }\nx /= 10;\n\
+                       if (x == 0) x q[0];\nc[0] = measure q[0];";
+    let program = parse_dynamic(runtime_src).unwrap();
+    let result = crate::simulate_program(&program).seed(1).shots(8).unwrap();
+    assert!(result.shots.iter().all(|shot| shot[0]));
+}
+
+#[test]
+fn slice_negative_bounds_and_negative_step_defaults() {
+    let head = "OPENQASM 3.0;\nqubit[4] q;\n";
+    same_instructions(
+        &format!("{head}h q[:-1:];"),
+        &format!("{head}h q[3];\nh q[2];\nh q[1];\nh q[0];"),
+    );
+    same_instructions(
+        &format!("{head}h q[:-2:];"),
+        &format!("{head}h q[3];\nh q[1];"),
+    );
+    same_instructions(
+        &format!("{head}h q[2:-1:];"),
+        &format!("{head}h q[2];\nh q[1];\nh q[0];"),
+    );
+    same_instructions(
+        &format!("{head}h q[:-1:1];"),
+        &format!("{head}h q[3];\nh q[2];\nh q[1];"),
+    );
+
+    for bad in ["h q[-5:-1];", "h q[-8:-5];", "h q[0:-1:-5];"] {
+        let err = parse(&format!("{head}{bad}")).expect_err(bad).to_string();
+        assert!(err.contains("before its start"), "`{bad}`: {err}");
+    }
+
+    assert_eq!(
+        array_values(
+            "array[int[8], 4] a = {10, 20, 30, 40};\narray[int[8], 4] r = a[:-1:];",
+            "r",
+            4
+        ),
+        vec![40.0, 30.0, 20.0, 10.0]
+    );
+    assert_eq!(
+        array_values(
+            "array[int[8], 4] a = {10, 20, 30, 40};\narray[int[8], 2] r = a[:-2:];",
+            "r",
+            2
+        ),
+        vec![40.0, 20.0]
+    );
+    assert_eq!(
+        array_values(
+            "array[int[8], 4] a = {10, 20, 30, 40};\narray[int[8], 3] r = a[2:-1:];",
+            "r",
+            3
+        ),
+        vec![30.0, 20.0, 10.0]
+    );
+    assert_eq!(
+        array_values(
+            "array[int[8], 4] a = {10, 20, 30, 40};\narray[int[8], 3] r = a[:-1:1];",
+            "r",
+            3
+        ),
+        vec![40.0, 30.0, 20.0]
+    );
+
+    for bad in [
+        "array[int[8], 4] a = {1, 2, 3, 4}; array[int[8], 5] r = a[-5:-1];",
+        "array[int[8], 4] a = {1, 2, 3, 4}; array[int[8], 4] r = a[-8:-5];",
+        "array[int[8], 4] a = {1, 2, 3, 4}; array[int[8], 2] r = a[0:-1:-5];",
+    ] {
+        let err = parse(&format!("OPENQASM 3.0;\n{bad}"))
+            .expect_err(bad)
+            .to_string();
+        assert!(err.contains("outside `a`"), "`{bad}`: {err}");
+    }
+
+    // Integer bit slices share `range_positions`.
+    assert_eq!(
+        rz_angles("OPENQASM 3.0;\nqubit q;\nuint[4] u = 0b1010;\nrz(u[:-1:]) q;"),
+        vec![5.0]
+    );
+    let err = parse("OPENQASM 3.0;\nqubit q;\nuint[4] u = 0b1010;\nrz(u[-5:-1]) q;")
+        .expect_err("out-of-bounds integer bit slice")
+        .to_string();
+    assert!(err.contains("outside `u`"), "{err}");
+}

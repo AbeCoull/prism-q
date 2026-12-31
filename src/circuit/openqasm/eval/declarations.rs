@@ -434,14 +434,13 @@ impl<'a> Parser<'a> {
             self.bind_complex(target, kind, updated, false);
             return Ok(());
         }
-        let folded = self.fold_typed(kind, value, line)?;
-        let updated = match op {
-            None => folded,
-            Some(op) => {
-                let current = self.typed_of(&Expr::Ident(target), line)?;
-                syntax_expr::arithmetic(op.binary(), current, folded, line)?
-            }
-        };
+        let updated = self.eval_assigned(
+            kind,
+            || self.typed_of(&Expr::Ident(target), line),
+            op,
+            value,
+            line,
+        )?;
         self.bind_classical(target, kind, updated, false);
         Ok(())
     }
@@ -664,11 +663,7 @@ impl<'a> Parser<'a> {
         })?;
         let kind = array.ty;
         let current = array.values[at];
-        let folded = self.fold_typed(kind, &assign.value, line)?;
-        let updated = kind.store(match assign.op {
-            None => folded,
-            Some(op) => syntax_expr::arithmetic(op.binary(), current, folded, line)?,
-        });
+        let updated = self.eval_assigned(kind, || Ok(current), assign.op, &assign.value, line)?;
         if let Some(array) = self.arrays.get_mut(assign.array) {
             Rc::make_mut(array).values[at] = updated;
         }
@@ -785,12 +780,55 @@ impl<'a> Parser<'a> {
                 line,
             ));
         }
-        Ok(kind.store(match kind {
-            ClassicalType::Int(_) | ClassicalType::Bool => {
-                ClassicalValue::Int(self.int_of(value, line)?)
+        Self::coerce_typed(kind, self.typed_of(value, line)?, line)
+    }
+
+    /// Evaluate a plain or compound assignment and coerce the result to `kind`.
+    fn eval_assigned(
+        &self,
+        kind: ClassicalType,
+        current: impl FnOnce() -> Result<ClassicalValue>,
+        op: Option<AssignOp>,
+        value: &Expr,
+        line: usize,
+    ) -> Result<ClassicalValue> {
+        if let Some(name) = self.symbol_in(value) {
+            return Err(self.symbol_error(
+                name,
+                "in a classical value; an unsupplied input binds only a gate angle",
+                line,
+            ));
+        }
+        let updated = match op {
+            None => self.typed_of(value, line)?,
+            Some(op) => {
+                let rhs = self.typed_of(value, line)?;
+                syntax_expr::arithmetic(op.binary(), current()?, rhs, line)?
             }
-            _ => self.typed_of(value, line)?,
-        }))
+        };
+        Self::coerce_typed(kind, updated, line)
+    }
+
+    fn coerce_typed(
+        kind: ClassicalType,
+        value: ClassicalValue,
+        line: usize,
+    ) -> Result<ClassicalValue> {
+        let value = match (kind, value) {
+            (ClassicalType::Int(_) | ClassicalType::Bool, ClassicalValue::Float(float))
+                if !float.is_finite() || float.fract() != 0.0 =>
+            {
+                return Err(parse_error(
+                    line,
+                    format!("expected an integer, got {float}"),
+                ));
+            }
+            (ClassicalType::Int(_) | ClassicalType::Bool, value) => {
+                ClassicalValue::Int(value.to_int())
+            }
+            (_, value) => value,
+        };
+        Ok(kind.store(value))
     }
 
     pub(super) fn declare_alias(

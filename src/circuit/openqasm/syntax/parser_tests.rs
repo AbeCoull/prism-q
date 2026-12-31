@@ -410,6 +410,28 @@ fn conditions_take_every_shape_the_language_allows() {
         },
         other => panic!("{other:?}"),
     }
+    // `==` binds tighter than `^`, so `a ^ b == 0` must parse as an expression
+    // (`a ^ (b == 0)`), not as a parenthesized parity comparison.
+    match one("if (a ^ b == 0) x q[0];") {
+        StmtKind::If(conditional) => match conditional.condition {
+            Condition::Expr(expr::Expr::Binary {
+                op: crate::circuit::dynamic::BinaryOp::BitXor,
+                left,
+                right,
+            }) => {
+                assert!(matches!(*left, expr::Expr::Ident("a")));
+                assert!(matches!(
+                    *right,
+                    expr::Expr::Binary {
+                        op: crate::circuit::dynamic::BinaryOp::Eq,
+                        ..
+                    }
+                ));
+            }
+            other => panic!("expected `a ^ (b == 0)` expression, got {other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]

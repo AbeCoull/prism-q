@@ -114,6 +114,18 @@ debug = "line-tables-only"
 debug-assertions = true
 overflow-checks = true
 
+# Unoptimized crate over optimized dependencies, for rerunning a few tests after
+# an edit. On the idle reference host the lib test binary built in 94s against
+# 242s under `[profile.test]`, and rebuilt after an edit in 11s to 45s against 54s
+# to 118s. The full suite stays on `[profile.test]`: here its heaviest tests take
+# minutes and some overflow their stacks.
+[profile.quick]
+inherits = "test"
+opt-level = 0
+
+[profile.quick.package."*"]
+opt-level = 2
+
 # Benchmarks keep full symbols but only line tables. `lto = "fat"` with
 # `codegen-units = 1` makes every bench relink expensive, and dropping type and
 # variable debug info cut the rebuild of the `circuits` target after a

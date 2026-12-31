@@ -190,7 +190,7 @@ pub fn eval_leakage_round_transition(
         for &q in &sector.lambda {
             stay_pref = stay_pref.mul_complex(noise.qutrit_unitaries[q].stay_scalar());
         }
-        let red_noise = build_reduced_noise(noise, &sector, None, None);
+        let red_noise = build_reduced_noise(noise, &sector, None, None, None);
         let f_dim = sector.fiber_dim;
         let g_dim = 1usize << sector.r_g;
         let sup_dim = 1usize << sector.r_c;
@@ -285,7 +285,7 @@ pub fn eval_leakage_round_transition(
         let d_in = code.canonical_destabilizer(s_in);
         let phi_gauge =
             project_bell_with_leak_rows(&sector.lambda, &sector.bell_state, noise, &d_in);
-        let red_noise = build_reduced_noise(noise, &sector, None, Some(&d_in));
+        let red_noise = build_reduced_noise(noise, &sector, None, Some(&d_in), None);
         let d_phase = d_in.phase_complex();
 
         let f_dim = sector.fiber_dim;
@@ -376,13 +376,14 @@ pub fn eval_leakage_round_transition(
         let sector = sector_cache.get(&lam_in).unwrap().clone();
         let d_out = code.canonical_destabilizer(s_out);
         let d_phase = d_out.phase_complex().conj();
+        let d_out_nop = d_out.without_phase();
 
-        let mut boundary_bonds: SmallVec<[&CrosstalkBond; 8]> = SmallVec::new();
-        for b in &noise.bonds {
+        let mut boundary_bonds: SmallVec<[(usize, &CrosstalkBond); 8]> = SmallVec::new();
+        for (idx, b) in noise.bonds.iter().enumerate() {
             let u_in = sector.full_to_reduced[b.u].is_none();
             let v_in = sector.full_to_reduced[b.v].is_none();
             if u_in || v_in {
-                boundary_bonds.push(b);
+                boundary_bonds.push((idx, b));
             }
         }
 
@@ -411,24 +412,35 @@ pub fn eval_leakage_round_transition(
         for b_mask in 0..num_b_masks {
             let mut w_bdry = d_phase;
             let mut p_bdry = PauliOp::identity(code.n);
-            for (bi, b) in boundary_bonds.iter().enumerate().rev() {
+            let mut active_bdry: SmallVec<[(usize, &CrosstalkBond); 8]> = SmallVec::new();
+            for (bi, &(orig_idx, b)) in boundary_bonds.iter().enumerate().rev() {
                 if ((b_mask >> bi) & 1) != 0 {
                     w_bdry *= Complex64::new(0.0, -(0.5 * b.phi).sin());
                     let mut bp = PauliOp::identity(code.n);
                     bp.set(b.u, b.pauli_u);
                     bp.set(b.v, b.pauli_v);
                     p_bdry.mul_assign(&bp);
+                    active_bdry.push((orig_idx, b));
                 } else {
                     w_bdry *= Complex64::new((0.5 * b.phi).cos(), 0.0);
                 }
             }
-            let left_full = d_out.mul(&p_bdry);
+            if w_bdry == ZERO {
+                continue;
+            }
+            let left_full = d_out_nop.mul(&p_bdry);
             let total_scalar = w_bdry * left_full.phase_complex();
             let left_nop = left_full.without_phase();
 
             let phi_gauge_bra =
                 project_bell_with_seep_cols(&sector.lambda, &sector.bell_state, noise, &left_nop);
-            let red_noise = build_reduced_noise(noise, &sector, Some(&left_nop), None);
+            let red_noise = build_reduced_noise(
+                noise,
+                &sector,
+                Some(&left_nop),
+                None,
+                Some((&d_out_nop, &active_bdry)),
+            );
 
             for z_in in 0..sup_dim {
                 for nu in 0..sector.r_c {
@@ -833,6 +845,7 @@ fn build_reduced_noise(
     sector: &LeakageSectorBasis,
     left_pauli: Option<&PauliOp>,
     right_pauli: Option<&PauliOp>,
+    seep_bond_conj: Option<(&PauliOp, &[(usize, &CrosstalkBond)])>,
 ) -> CoherentRoundNoise {
     let mut mats = Vec::with_capacity(sector.un_lambda.len());
     for &q in &sector.un_lambda {
@@ -852,11 +865,33 @@ fn build_reduced_noise(
         mats.push(m);
     }
     let mut red_bonds = Vec::new();
-    for b in &noise.bonds {
+    for (orig_j, b) in noise.bonds.iter().enumerate() {
         if let (Some(ru), Some(rv)) = (sector.full_to_reduced[b.u], sector.full_to_reduced[b.v]) {
             let mut rb = CrosstalkBond::new(ru, rv, b.pauli_u, b.pauli_v, b.phi);
-            if let Some(lp) = left_pauli {
-                rb = rb.conjugated(lp.get(b.u), lp.get(b.v));
+            if let Some((d_out_nop, active_bdry)) = seep_bond_conj {
+                // Pushing D_out and active boundary Paulis right to the single-qubit layer
+                // conjugates interior bond orig_j by D_out and by every active boundary bond
+                // applied after it (orig_b > orig_j).
+                rb = rb.conjugated(d_out_nop.get(b.u), d_out_nop.get(b.v));
+                for &(orig_b, bb) in active_bdry {
+                    if orig_b > orig_j {
+                        let pu = if bb.u == b.u {
+                            bb.pauli_u
+                        } else if bb.v == b.u {
+                            bb.pauli_v
+                        } else {
+                            PAULI_I
+                        };
+                        let pv = if bb.u == b.v {
+                            bb.pauli_u
+                        } else if bb.v == b.v {
+                            bb.pauli_v
+                        } else {
+                            PAULI_I
+                        };
+                        rb = rb.conjugated(pu, pv);
+                    }
+                }
             }
             red_bonds.push(rb);
         }

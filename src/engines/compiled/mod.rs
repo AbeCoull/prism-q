@@ -38,8 +38,7 @@ pub use accumulator::{
 pub(crate) use accumulator::{
     counts_from_chunks, for_each_chunk, marginals_from_chunks, transpose_64x64_dispatch,
 };
-#[cfg(test)]
-use bts::BTS_BATCH_SHOTS;
+pub(crate) use bts::BTS_BATCH_SHOTS;
 #[cfg(test)]
 use compile::compile_measurements_filtered;
 #[cfg(feature = "gpu")]

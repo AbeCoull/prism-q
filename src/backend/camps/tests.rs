@@ -13,6 +13,7 @@ use crate::backend::mps::{MpsBackend, svd_singular_values};
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::{Circuit, ClassicalCondition};
 use crate::gates::{Gate, kron_2x2};
+use crate::limits::{Limits, ResolvedLimits};
 use crate::pauli::PauliTerm;
 use crate::sim::{BackendKind, Query, ResolvedBackend, run_on, simulate};
 
@@ -1103,6 +1104,31 @@ fn sequential_sampler_tvd_and_determinism_across_clifford_and_magic_states() {
     let ones = (0..1000).filter(|&s| one_q.bit(s, 0)).count() as f64 / 1000.0;
     let want_p1 = 0.4f64.sin().powi(2);
     assert!((ones - want_p1).abs() < 0.05);
+}
+
+#[test]
+fn sampler_takes_its_sequential_path_past_the_probability_cap() {
+    const N: usize = 6;
+    let circuit = scrambling_brickwork_clifford_t(N, 10, 10, SEED);
+    let evolve = |limits: &ResolvedLimits| {
+        let mut camps = CampsBackend::with_limits(SEED, 64, limits);
+        run_on(&mut camps, &circuit).unwrap();
+        assert!(!camps.prefix.is_identity());
+        camps
+    };
+    let capped = |cap| ResolvedLimits::resolve(Some(&Limits::new().max_probability_qubits(cap)));
+
+    let mut uncapped = evolve(&ResolvedLimits::process_default());
+    let dense = uncapped.sample_basis_states(250, SEED).unwrap();
+    let at_cap = evolve(&capped(N)).sample_basis_states(250, SEED).unwrap();
+    assert_eq!(at_cap.words(), dense.words());
+
+    let sequential = uncapped.sample_basis_states_sequential(250, SEED).unwrap();
+    assert_ne!(sequential.words(), dense.words());
+    let past_cap = evolve(&capped(N - 1))
+        .sample_basis_states(250, SEED)
+        .unwrap();
+    assert_eq!(past_cap.words(), sequential.words());
 }
 
 #[test]

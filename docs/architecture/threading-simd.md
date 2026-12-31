@@ -132,6 +132,12 @@ payloads change whenever its width differs from the comparison run's.
   own ChaCha8 stream keyed on the block index. The blocks depend on the shot count
   alone, so filling them in parallel moves no bit. The dense sampler over factored
   block probabilities walks the same blocks. Pinned for all three backends.
+- **Terminal blocks above 64 qubits: as reproducible as the sampler each block takes.**
+  A circuit that splits into independent blocks samples each one on a seed hashed from the
+  run seed and the block index, so running blocks on separate workers moves no bit.
+  Clifford blocks draw in batches of 65,536 shots, the most the compiled sampler takes
+  from one stream, so their shots do not depend on the pool width. Pinned in
+  `src/sim/tests/shots_export.rs` for dense, Clifford and product-state blocks.
 - **Per-shot replay: bitwise for a given seed, at any thread count.** A circuit with a
   mid-circuit measurement, a condition or a region runs once per shot off the host
   statevector, and below the width where the resolved engine's own kernels go parallel

@@ -441,6 +441,7 @@ impl Backend for CampsBackend {
         if n <= DENSE_CDF_MAX_QUBITS
             && num_shots >= DENSE_CDF_MIN_SHOTS
             && dense_statevector_len(self.name(), "shot sampling", n, &self.limits).is_ok()
+            && dense_probability_len(self.name(), n, &self.limits).is_ok()
         {
             let probs = self.probabilities()?;
             let mut cdf = Vec::with_capacity(probs.len());

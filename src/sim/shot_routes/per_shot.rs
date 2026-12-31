@@ -225,6 +225,24 @@ pub(in crate::sim) fn run_shots_per_shot(
                 Ok(resolve_backend(&kind, sub, false, limits))
             })
             .collect::<Result<_>>()?;
+        if num_shots > 1
+            && circuit.num_qubits > 64
+            && circuit.has_terminal_measurements_only()
+            && !circuit.has_resets()
+            && circuit.save_count() == 0
+        {
+            return decomposed::sample_terminal_blocks(
+                &kind,
+                &block_plans,
+                comps,
+                &partitions,
+                circuit.num_classical_bits,
+                num_shots,
+                seed,
+                limits,
+            );
+        }
+
         let fused_blocks: Vec<std::borrow::Cow<'_, Circuit>> = partitions
             .iter()
             .zip(&block_plans)
@@ -234,34 +252,6 @@ pub(in crate::sim) fn run_shots_per_shot(
                 std::borrow::Cow::Owned(fuse_for_backend(&*probe, &expanded).into_owned())
             })
             .collect();
-
-        if num_shots > 1
-            && circuit.num_qubits > 64
-            && circuit.has_terminal_measurements_only()
-            && !circuit.has_resets()
-            && circuit.save_count() == 0
-            && block_plans.iter().zip(comps).all(|(plan, comp)| {
-                (plan.is_host_statevector()
-                    || matches!(
-                        plan,
-                        BackendPlan::RealStatevector {
-                            accel: dispatch::Accel::Cpu
-                        }
-                    ))
-                    && comp.len() < limits.statevector_qubits.value
-            })
-        {
-            return decomposed::sample_terminal_blocks(
-                &block_plans,
-                comps,
-                &partitions,
-                &fused_blocks,
-                circuit,
-                num_shots,
-                seed,
-                limits,
-            );
-        }
 
         let block_states: Vec<(ResolvedBackend, usize)> = block_plans
             .iter()

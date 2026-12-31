@@ -147,11 +147,7 @@ impl ShotSource {
     /// per-shot route, which builds one backend per shot and stamps its own.
     fn metadata(&self) -> Option<RunMetadata> {
         match self {
-            ShotSource::Compiled { .. } => Some(
-                RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
-                    .with_engine(Engine::CompiledSampler)
-                    .with_reason(RouteRule::CompiledCliffordSampler),
-            ),
+            ShotSource::Compiled { .. } => Some(compiled_metadata()),
             ShotSource::Guarded(_) => Some(
                 RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
                     .with_engine(Engine::NoisyCompiledSampler)
@@ -200,6 +196,12 @@ impl ShotSource {
             ShotSource::PerShot => None,
         }
     }
+}
+
+pub(super) fn compiled_metadata() -> RunMetadata {
+    RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
+        .with_engine(Engine::CompiledSampler)
+        .with_reason(RouteRule::CompiledCliffordSampler)
 }
 
 /// Provenance of a native sampler, read again after it samples: a tensor

@@ -54,6 +54,54 @@ fn assert_expectations_close(left: &[f64], right: &[f64]) {
     }
 }
 
+#[test]
+fn wide_blocks_match_auto_on_stub() {
+    let mut circuit = Circuit::new(70, 70);
+    rx_cx_chain(&mut circuit, 0..5);
+    for pair in (10..60).step_by(2) {
+        circuit.add_gate(Gate::H, &[pair]);
+        circuit.add_gate(Gate::Cx, &[pair, pair + 1]);
+    }
+    for q in 0..70 {
+        circuit.add_measure(q, 69 - q);
+    }
+    let limits = ResolvedLimits::process_default();
+    // Enough shots that one Clifford draw of them all would go to a device.
+    let shots = crate::gpu::bts_min_shots();
+    let host = run_shots_with(BackendKind::Auto, &circuit, shots, 42, &limits).unwrap();
+    let device = run_shots_with(auto_gpu_stub(), &circuit, shots, 42, &limits).unwrap();
+    assert_eq!(host.shots, device.shots);
+}
+
+#[test]
+fn device_blocks_past_the_probability_cap_replay() {
+    let accel = || dispatch::Accel::Gpu {
+        context: GpuContext::stub_for_tests(),
+        soft: true,
+    };
+    let limits = ResolvedLimits::resolve(Some(&Limits::new().max_probability_qubits(18)));
+    let replays = |plan: &BackendPlan, width| {
+        decomposed::replays_block(plan, &Circuit::new(width, 0), 1000, &limits)
+    };
+    for plan in [
+        BackendPlan::Statevector { accel: accel() },
+        BackendPlan::RealStatevector { accel: accel() },
+    ] {
+        assert!(replays(&plan, 19));
+        assert!(!replays(&plan, 18));
+    }
+    for plan in [
+        BackendPlan::Statevector {
+            accel: dispatch::Accel::Cpu,
+        },
+        BackendPlan::RealStatevector {
+            accel: dispatch::Accel::Cpu,
+        },
+    ] {
+        assert!(!replays(&plan, 19));
+    }
+}
+
 // The terminal fast path resolves the accel through the capability table.
 // On the stub the VRAM gate fails closed, so `AutoGpu` must take the
 // identical host path as `Auto`: same sampler, same RNG stream, byte-equal

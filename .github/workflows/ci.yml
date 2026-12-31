@@ -272,6 +272,9 @@ jobs:
     runs-on: ubuntu-latest
     env:
       RUSTFLAGS: --cfg prism_lowered_thresholds
+      # Unoptimized frames are larger: at the default 2 MiB a test that nests Rayon joins
+      # overflowed a worker's stack now and then.
+      RUST_MIN_STACK: 8388608
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:

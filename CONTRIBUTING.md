@@ -72,10 +72,15 @@ doctests on `cargo test --doc` until nextest doctest support is no longer experi
 
 Integration tests are modules of one binary, `tests/integration/main.rs`: add a file
 there, declare it with `mod`, and select it with a filter such as
-`cargo nextest run --features parallel -E 'test(/^backend_matrix::/)'`. A file that sets
+`cargo nextest run --features parallel --test integration -E 'test(/^backend_matrix::/)'`.
+Without `--test` or `--lib` the filter still builds every test binary. A file that sets
 an environment variable, builds the global Rayon pool, or calls `set_default_limits`
 stays its own `tests/<name>.rs` binary, since `cargo test` and `scripts/pre_pr.sh` run a
 binary's tests in one process.
+
+To rerun a few tests after an edit, add `--cargo-profile quick`, which skips optimizing the
+crate: `cargo nextest run --cargo-profile quick --features parallel --lib -E 'test(fusion)'`.
+It builds several times faster and runs slower, so keep it off the full suite.
 
 The GPU golden tests (`--test golden_gpu --test golden_gpu_density_matrix` under
 `--features "parallel gpu"`) fail without a CUDA device. On a host without a card, set

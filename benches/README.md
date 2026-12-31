@@ -138,6 +138,7 @@ These rows have no CPU twin:
 | `qec_parse` | Parsing distance-15 and distance-25 surface and color memory text written with `REPEAT` blocks |
 | `qec_compile` | Compiling distance-5, 15 and 25 surface and color memories at p = 1e-3 to their sampler without kept measurements, where the detector parity walk dominates |
 | `qec_first_shot` | Parsing a distance-5 or 25 surface memory at p = 1e-3 from text, compiling it, and drawing one shot, with measurements kept and dropped |
+| `probabilities_marginals` | `Probabilities::marginals` alone, on a dense vector at 20 and 22 qubits and on 60 qubits held as independent blocks of 1, 4 and 5 qubits |
 
 ### Decoder benchmarks (qec_decoder)
 

@@ -3,6 +3,8 @@
 //! [`Probabilities`] serves dense vectors and lazily factored per-block
 //! marginals through one interface.
 
+use smallvec::SmallVec;
+
 use crate::backend::simd::pack_masked_bits;
 
 /// Marginal distribution of one independent subsystem: `mask` marks its global
@@ -57,17 +59,8 @@ impl Probabilities {
     pub fn marginals(&self) -> Vec<(f64, f64)> {
         match self {
             Probabilities::Dense(v) => {
-                let n = v.len().ilog2() as usize;
-                let mut marginals = vec![(0.0f64, 0.0f64); n];
-                for (idx, &p) in v.iter().enumerate() {
-                    for (q, m) in marginals.iter_mut().enumerate() {
-                        if (idx >> q) & 1 == 0 {
-                            m.0 += p;
-                        } else {
-                            m.1 += p;
-                        }
-                    }
-                }
+                let mut marginals = vec![(0.0f64, 0.0f64); v.len().ilog2() as usize];
+                add_bit_marginals(v, &mut marginals);
                 marginals
             }
             Probabilities::Factored {
@@ -75,22 +68,17 @@ impl Probabilities {
                 total_qubits,
             } => {
                 let mut marginals = vec![(0.0f64, 0.0f64); *total_qubits];
+                let mut local = Vec::new();
                 for block in blocks {
-                    let mut qubits = Vec::new();
+                    local.clear();
+                    local.resize(block.mask.count_ones() as usize, (0.0, 0.0));
+                    add_bit_marginals(&block.probs, &mut local);
                     let mut mask = block.mask;
-                    while mask != 0 {
-                        qubits.push(mask.trailing_zeros() as usize);
-                        mask &= mask.wrapping_sub(1);
-                    }
-
-                    for (idx, &p) in block.probs.iter().enumerate() {
-                        for (local_bit, &qubit) in qubits.iter().enumerate() {
-                            if (idx >> local_bit) & 1 == 0 {
-                                marginals[qubit].0 += p;
-                            } else {
-                                marginals[qubit].1 += p;
-                            }
-                        }
+                    for &(p0, p1) in &local {
+                        let marginal = &mut marginals[mask.trailing_zeros() as usize];
+                        marginal.0 += p0;
+                        marginal.1 += p1;
+                        mask &= mask - 1;
                     }
                 }
                 marginals
@@ -262,6 +250,123 @@ impl Probabilities {
             }
         }
     }
+}
+
+/// Longest vector whose marginals test every index bit of every entry: a fold costs more to
+/// set up than these few entries take.
+const MAX_BIT_TEST_LEN: usize = 8;
+
+/// Index bits a marginal pass folds at a time.
+const FOLD_BITS: usize = 12;
+
+/// Entries from which a marginal pass splits its folds across workers.
+#[cfg(feature = "parallel")]
+const MIN_PAR_MARGINALS: usize = 1 << 20;
+
+/// Fewest folds a worker takes at a time: one fold runs for about 2 us, and handing them out
+/// singly cost 24 threads the whole gain.
+#[cfg(feature = "parallel")]
+const MIN_FOLDS_PER_TASK: usize = 64;
+
+/// Working copy of one fold, inline for the short vectors of small blocks.
+type FoldScratch = SmallVec<[f64; 32]>;
+
+/// Add `(P(0), P(1))` of each index bit of `probs`, lowest first, to `marginals`.
+fn add_bit_marginals(probs: &[f64], marginals: &mut [(f64, f64)]) {
+    if probs.len() > MAX_BIT_TEST_LEN {
+        return add_folded_marginals(probs, marginals);
+    }
+    for (idx, &p) in probs.iter().enumerate() {
+        for (bit, marginal) in marginals.iter_mut().enumerate() {
+            if (idx >> bit) & 1 == 0 {
+                marginal.0 += p;
+            } else {
+                marginal.1 += p;
+            }
+        }
+    }
+}
+
+/// [`add_bit_marginals`] with the low bits from folds of `2^FOLD_BITS` entries and the high
+/// bits from the totals of those folds. The folds combine in index order, so the rounding is
+/// a function of the length alone.
+fn add_folded_marginals(probs: &[f64], marginals: &mut [(f64, f64)]) {
+    let bits = marginals.len().min(FOLD_BITS);
+    if bits == 0 {
+        return;
+    }
+    let (low, high) = marginals.split_at_mut(bits);
+    let fold = |scratch: &mut FoldScratch, chunk: &[f64], marginals: &mut [(f64, f64)]| {
+        scratch.clear();
+        scratch.extend_from_slice(chunk);
+        scratch.resize(1 << bits, 0.0);
+        fold_marginals(scratch, marginals)
+    };
+
+    #[cfg(feature = "parallel")]
+    if probs.len() >= MIN_PAR_MARGINALS && !crate::backend::serial_kernels() {
+        use rayon::prelude::*;
+        crate::backend::init_thread_pool();
+        let folds: Vec<_> = probs
+            .par_chunks(1 << bits)
+            .with_min_len(MIN_FOLDS_PER_TASK)
+            .map_init(FoldScratch::new, |scratch, chunk| {
+                let mut folded = [(0.0, 0.0); FOLD_BITS];
+                let total = fold(scratch, chunk, &mut folded[..bits]);
+                (folded, total)
+            })
+            .collect();
+        for (folded, _) in &folds {
+            for (sum, part) in low.iter_mut().zip(folded) {
+                sum.0 += part.0;
+                sum.1 += part.1;
+            }
+        }
+        let totals: Vec<f64> = folds.iter().map(|&(_, total)| total).collect();
+        return add_bit_marginals(&totals, high);
+    }
+
+    let mut scratch = FoldScratch::new();
+    let mut totals = Vec::new();
+    for chunk in probs.chunks(1 << bits) {
+        let total = fold(&mut scratch, chunk, low);
+        if !high.is_empty() {
+            totals.push(total);
+        }
+    }
+    add_bit_marginals(&totals, high);
+}
+
+/// Add the marginals of the `2^marginals.len()` entries of `scratch`, which is overwritten,
+/// to `marginals` and return the sum of the entries.
+fn fold_marginals(scratch: &mut [f64], marginals: &mut [(f64, f64)]) -> f64 {
+    let mut len = scratch.len();
+    for marginal in marginals.iter_mut().rev() {
+        len /= 2;
+        let (zeros, ones) = scratch[..2 * len].split_at_mut(len);
+        marginal.0 += lane_sum(zeros);
+        marginal.1 += lane_sum(ones);
+        for (zero, one) in zeros.iter_mut().zip(ones) {
+            *zero += *one;
+        }
+    }
+    scratch[0]
+}
+
+/// Sum over eight running lanes, which the compiler can hold in vector registers.
+fn lane_sum(values: &[f64]) -> f64 {
+    let (blocks, rest) = values.as_chunks::<8>();
+    let tail = rest.iter().fold(0.0, |sum, value| sum + value);
+    if blocks.is_empty() {
+        return tail;
+    }
+    let mut lanes = [0.0f64; 8];
+    for block in blocks {
+        for (lane, value) in lanes.iter_mut().zip(block) {
+            *lane += value;
+        }
+    }
+    lanes.iter().sum::<f64>() + tail
 }
 
 /// Pack the bits `index` holds at `qubits` into a dense index, `qubits[0]`

@@ -210,3 +210,7 @@ Seeded output has changed in these releases:
   expectation values and state overlaps can differ in their last digits, and a fixed-seed
   shot changes only where its draw lands within that rounding of the boundary between two
   outcomes.
+- 0.42.0: marginals read from a dense probability vector fold it once per qubit, where they
+  added up every entry for every qubit. Values can differ by the rounding error of the old
+  sums, up to 9.3e-10 in the largest case tried, at 27 qubits. Seeded shots and counts do
+  not change.

@@ -18,6 +18,7 @@ use prism_q::circuit::Circuit;
 use prism_q::gates::Gate;
 use prism_q::sim;
 use prism_q::sim::noise::NoiseModel;
+use prism_q::sim::{FactoredBlock, Probabilities};
 use prism_q::{
     CompiledSampler, DetectorErrorModel, QecBasis, QecCircuitNoise, QecNoise, QecOp, QecOptions,
     QecPauli, QecProgram, QecRecordRef, circuits, parse_qec_program, run_qec_program,
@@ -436,6 +437,44 @@ fn bench_run_counts_terminal(c: &mut Criterion) {
                 shots,
             );
         }
+    }
+
+    group.finish();
+}
+
+fn bench_probabilities_marginals(c: &mut Criterion) {
+    let mut group = c.benchmark_group("probabilities_marginals");
+    configure_shots_group(&mut group);
+
+    for &n in &[20usize, 22] {
+        let probs = sim::simulate(&non_clifford_terminal_circuit(n, 0))
+            .backend(BackendKind::Statevector)
+            .seed(SEED)
+            .run()
+            .unwrap()
+            .probabilities
+            .unwrap();
+        group.bench_with_input(BenchmarkId::new("dense", n), &probs, |b, probs| {
+            b.iter(|| black_box(probs.marginals()));
+        });
+    }
+
+    for bits in [1usize, 4, 5] {
+        let count = 60 / bits;
+        let blocks = (0..count)
+            .map(|block| FactoredBlock {
+                probs: vec![1.0 / f64::from(1u32 << bits); 1 << bits],
+                mask: ((1 << bits) - 1) << (block * bits),
+            })
+            .collect();
+        let factored = Probabilities::Factored {
+            blocks,
+            total_qubits: 60,
+        };
+        let id = BenchmarkId::new("factored", format!("{count}x{bits}q"));
+        group.bench_with_input(id, &factored, |b, probs| {
+            b.iter(|| black_box(probs.marginals()));
+        });
     }
 
     group.finish();
@@ -1543,6 +1582,7 @@ criterion_group! {
         bench_run_shots,
         bench_counts,
         bench_run_counts_terminal,
+        bench_probabilities_marginals,
         bench_compiled_counts,
         bench_histogram_counts,
         bench_rank_space_counts,

@@ -11,7 +11,9 @@ use prism_q::backend::statevector::StatevectorBackend;
 use prism_q::circuit::Circuit;
 use prism_q::gates::Gate;
 use prism_q::sim::Exactness;
-use prism_q::{circuits, sim};
+use prism_q::{PauliTerm, circuits, sim};
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
 
 fn check_sv_cross(label: &str, circuit: &Circuit) {
     let mut backend = SparseBackend::new(SEED);
@@ -187,4 +189,104 @@ fn sparse_keeps_small_real_amplitudes_at_18q() {
         .fold(0.0, f64::max);
     assert!(worst < 1e-13, "worst amplitude error {worst:e}");
     assert_eq!(sparse.exactness(), Exactness::Exact);
+}
+
+// ===== permutation, diagonal and branching gates mixed =====
+
+fn random_mixed_gate(c: &mut Circuit, rng: &mut ChaCha8Rng) {
+    let n = c.num_qubits;
+    let mut picks: Vec<usize> = (0..n).collect();
+    for i in 0..3 {
+        let j = rng.random_range(i..n);
+        picks.swap(i, j);
+    }
+    let (a, b, t) = (picks[0], picks[1], picks[2]);
+    let theta = rng.random_range(0.1..3.0);
+    match rng.random_range(0..18) {
+        0 => c.add_gate(Gate::X, &[a]),
+        1 => c.add_gate(Gate::Y, &[a]),
+        2 | 3 => c.add_gate(Gate::Cx, &[a, b]),
+        4 => c.add_gate(Gate::Swap, &[a, b]),
+        5 | 6 => c.add_gate(Gate::mcu(Gate::X.matrix_2x2(), 2), &[a, b, t]),
+        7 => c.add_gate(Gate::mcu(Gate::Y.matrix_2x2(), 2), &[a, b, t]),
+        8 => c.add_gate(Gate::Cu(Box::new(Gate::Y.matrix_2x2())), &[a, b]),
+        9 => c.add_pauli_rotation(
+            std::f64::consts::PI,
+            &[PauliTerm::x(a), PauliTerm::y(b), PauliTerm::z(t)],
+        ),
+        10 => c.add_gate(Gate::Fused2q(Box::new(Gate::Cx.matrix_4x4())), &[a, b]),
+        11 => c.add_gate(Gate::Rz(theta), &[a]),
+        12 => c.add_gate(Gate::Cz, &[a, b]),
+        13 => c.add_gate(Gate::Rzz(theta), &[a, b]),
+        14 => c.add_gate(Gate::mcu(Gate::Rz(theta).matrix_2x2(), 2), &[a, b, t]),
+        15 => c.add_gate(Gate::Ry(theta), &[a]),
+        16 => c.add_gate(Gate::Cu(Box::new(Gate::Rx(theta).matrix_2x2())), &[a, b]),
+        _ => c.add_pauli_rotation(theta, &[PauliTerm::x(a), PauliTerm::y(b)]),
+    }
+}
+
+fn assert_amplitudes_match_sv(label: &str, circuit: &Circuit, seed: u64) {
+    let mut sparse = SparseBackend::new(seed);
+    sim::run_on(&mut sparse, circuit).unwrap();
+    let mut sv = StatevectorBackend::new(seed);
+    sim::run_on(&mut sv, circuit).unwrap();
+    assert_eq!(
+        sparse.classical_results(),
+        sv.classical_results(),
+        "{label}: classical bits"
+    );
+    let got = sparse.export_statevector().unwrap();
+    let want = sv.export_statevector().unwrap();
+    for (idx, (g, w)) in got.iter().zip(&want).enumerate() {
+        assert!((g - w).norm() < 1e-10, "{label} amp[{idx}]: {g} vs {w}");
+    }
+}
+
+#[test]
+fn sparse_mixed_permutation_diagonal_branching_8q_sv() {
+    for seed in 0..40 {
+        let mut rng = ChaCha8Rng::seed_from_u64(SEED + seed);
+        let mut c = Circuit::new(8, 0);
+        for _ in 0..80 {
+            random_mixed_gate(&mut c, &mut rng);
+        }
+        assert_amplitudes_match_sv(&format!("mixed seed {seed}"), &c, SEED);
+    }
+}
+
+#[test]
+fn sparse_mixed_measure_reset_6q_sv() {
+    for seed in 0..40 {
+        let mut rng = ChaCha8Rng::seed_from_u64(SEED + seed);
+        let mut c = Circuit::new(6, 8);
+        for bit in 0..8 {
+            for _ in 0..12 {
+                random_mixed_gate(&mut c, &mut rng);
+            }
+            c.add_gate(Gate::Cx, &[bit % 6, (bit + 1) % 6]);
+            c.add_measure(bit % 6, bit);
+            c.add_gate(Gate::Swap, &[bit % 6, (bit + 2) % 6]);
+            c.add_reset((bit + 3) % 6);
+        }
+        assert_amplitudes_match_sv(&format!("dynamic seed {seed}"), &c, SEED + seed);
+    }
+}
+
+// 2^17 entries, past the floors of the parallel scale, branch and query paths.
+#[test]
+fn sparse_mixed_large_support_17q_sv() {
+    let mut rng = ChaCha8Rng::seed_from_u64(SEED);
+    let mut c = Circuit::new(17, 2);
+    for q in 0..17 {
+        c.add_gate(Gate::Ry(0.9 + 0.05 * q as f64), &[q]);
+    }
+    for _ in 0..60 {
+        random_mixed_gate(&mut c, &mut rng);
+    }
+    c.add_gate(Gate::Cx, &[3, 9]);
+    c.add_measure(9, 0);
+    c.add_gate(Gate::X, &[9]);
+    c.add_reset(4);
+    c.add_measure(2, 1);
+    assert_amplitudes_match_sv("large support", &c, SEED);
 }

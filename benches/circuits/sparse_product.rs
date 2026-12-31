@@ -5,9 +5,10 @@ use super::common::{
 };
 use super::{SAMPLING_QUBITS, SAMPLING_SHOTS};
 use criterion::{BenchmarkId, Criterion};
+use prism_q::backend::Backend;
 use prism_q::circuit::Circuit;
 use prism_q::gates::Gate;
-use prism_q::{BackendKind, PauliTerm, circuits, sim};
+use prism_q::{BackendKind, PauliTerm, SparseBackend, circuits, sim};
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 use std::hint::black_box;
@@ -159,6 +160,29 @@ fn bench_sparse_noisy_walk(c: &mut Criterion) {
                 });
             });
         }
+    }
+    group.finish();
+}
+
+/// Two states on the same 2^k basis states, so every lookup finds a partner entry.
+/// Both are built once, outside the timed loop.
+fn bench_sparse_overlap(c: &mut Criterion) {
+    let mut group = c.benchmark_group("sparse/overlap");
+    configure_group(&mut group);
+
+    for &k in &[12, 16] {
+        let [left, right] = [0.5, 0.6].map(|angle| {
+            let mut circuit = Circuit::new(20, 0);
+            for q in 0..k {
+                circuit.add_gate(Gate::Ry(angle + 0.1 * q as f64), &[q]);
+            }
+            let mut backend = SparseBackend::new(42);
+            sim::run_on(&mut backend, &circuit).unwrap();
+            backend
+        });
+        group.bench_function(BenchmarkId::from_parameter(k), |b| {
+            b.iter(|| black_box(left.overlap_sq(&right).unwrap()));
+        });
     }
     group.finish();
 }
@@ -316,6 +340,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_sparse_sampling(c);
     bench_sparse_sampling_populated(c);
     bench_sparse_noisy_walk(c);
+    bench_sparse_overlap(c);
     bench_native_counts(c);
     bench_product_scaling(c);
     bench_product_sampling(c);

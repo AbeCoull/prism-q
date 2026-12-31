@@ -416,3 +416,98 @@ fn counts_match_a_bit_by_bit_histogram_past_the_parallel_floor() {
         assert_eq!(meas_major.counts(), expected, "{measurements} meas-major");
     }
 }
+
+#[test]
+fn to_shots_matches_a_bit_by_bit_unpack() {
+    #[cfg(feature = "parallel")]
+    let pool_shots = 32 * PARALLEL_TRANSPOSE_BLOCKS;
+    #[cfg(not(feature = "parallel"))]
+    let pool_shots = 3000;
+    let sizes = [1, 2, 7, 8, 9, 63, 64, 65, 127, 128, 130];
+    let mut seed = 2000;
+    let shapes = sizes
+        .iter()
+        .flat_map(|&shots| sizes.map(|measurements| (shots, measurements)))
+        .chain([(300, 1000), (1100, 70), (pool_shots, 65)]);
+    for (shots, measurements) in shapes {
+        // Reversed, with gaps and a tail of bits no measurement writes.
+        let columns: Vec<Option<usize>> = (0..measurements + 70)
+            .map(|bit| (bit % 3 != 0 && bit < measurements).then(|| measurements - 1 - bit))
+            .collect();
+        for thinning in [0, 3, 7] {
+            seed += 1;
+            let (shot_major, meas_major) = random_packed_pair(shots, measurements, thinning, seed);
+            let unpacked = |columns: &[Option<usize>]| -> Vec<Vec<bool>> {
+                let bit =
+                    |s, column: &Option<usize>| column.is_some_and(|m| shot_major.get_bit(s, m));
+                (0..shots)
+                    .map(|s| columns.iter().map(|column| bit(s, column)).collect())
+                    .collect()
+            };
+            let identity: Vec<_> = (0..measurements).map(Some).collect();
+            let (expected, remapped) = (unpacked(&identity), unpacked(&columns));
+            for packed in [&shot_major, &meas_major] {
+                let shape = format!("{:?} {shots}x{measurements}/{thinning}", packed.layout());
+                assert_eq!(packed.to_shots(), expected, "{shape}");
+                assert_eq!(packed.to_shots_from_columns(&columns), remapped, "{shape}");
+            }
+        }
+    }
+}
+
+#[test]
+fn to_shots_ignores_padding() {
+    for (num_shots, num_measurements) in [(1usize, 3usize), (3, 1), (3, 70), (70, 3), (70, 70)] {
+        let (m_words, s_words) = (num_measurements.div_ceil(64), num_shots.div_ceil(64));
+        let columns: Vec<_> = (0..num_measurements).map(Some).collect();
+        // Dense, then a lone bit that is padding in every last word.
+        for word in [!0b010, 1 << 63] {
+            for (layout, words) in [
+                (ShotLayout::ShotMajor, num_shots * m_words),
+                (ShotLayout::MeasMajor, num_measurements * s_words),
+            ] {
+                let packed = PackedShots {
+                    data: vec![word; words],
+                    num_shots,
+                    num_measurements,
+                    m_words,
+                    s_words,
+                    layout,
+                };
+                let expected: Vec<Vec<bool>> = (0..num_shots)
+                    .map(|s| {
+                        (0..num_measurements)
+                            .map(|m| packed.get_bit(s, m))
+                            .collect()
+                    })
+                    .collect();
+                assert_eq!(packed.to_shots(), expected);
+                assert_eq!(packed.to_shots_from_columns(&columns), expected);
+            }
+        }
+    }
+}
+
+#[test]
+fn to_shots_handles_empty_matrices() {
+    for (shots, measurements) in [(0usize, 5usize), (5, 0), (0, 0)] {
+        for packed in [
+            PackedShots::from_meas_major(
+                vec![0; measurements * shots.div_ceil(64)],
+                shots,
+                measurements,
+            ),
+            PackedShots::from_shot_major(
+                vec![0; shots * measurements.div_ceil(64)],
+                shots,
+                measurements,
+            ),
+        ] {
+            assert_eq!(packed.to_shots(), vec![vec![false; measurements]; shots]);
+            assert_eq!(
+                packed.to_shots_from_columns(&[None, None]),
+                vec![vec![false; 2]; shots]
+            );
+        }
+    }
+}

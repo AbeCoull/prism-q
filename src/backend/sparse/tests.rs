@@ -1446,3 +1446,80 @@ fn test_auto_routes_wide_sparse_above_128_qubits() {
         .unwrap();
     assert_eq!(plan.backend, ResolvedBackend::Sparse);
 }
+
+fn run_unfused(circuit: &Circuit) -> SparseBackend {
+    let mut b = SparseBackend::new(42);
+    b.init(circuit.num_qubits, circuit.num_classical_bits)
+        .unwrap();
+    for inst in &circuit.instructions {
+        b.apply(inst).unwrap();
+    }
+    b
+}
+
+#[test]
+fn test_parallel_branches_with_missing_partners_match_statevector() {
+    use crate::backend::statevector::StatevectorBackend;
+
+    // Qubit 17 holds x0 x1 + x2 x3 + x4 (mod 2), so the support is half the register and
+    // the partner under a flip of qubit 0 exists only where x1 = 0.
+    let n = 18;
+    let mut base = Circuit::new(n, 0);
+    for q in 0..n - 1 {
+        base.add_gate(Gate::Ry(0.9 + 0.07 * q as f64), &[q]);
+        base.add_gate(Gate::P(0.3 + 0.11 * q as f64), &[q]);
+    }
+    let ccx = Gate::mcu(Gate::X.matrix_2x2(), 2);
+    base.add_gate(ccx.clone(), &[0, 1, 17]);
+    base.add_gate(ccx, &[2, 3, 17]);
+    base.add_gate(Gate::Cx, &[4, 17]);
+    let support = 1usize << (n - 1);
+    assert!(support >= MIN_STATES_FOR_PAR_BRANCH);
+    assert_eq!(run_unfused(&base).entry_count(), support);
+
+    let dense = crate::gates::kron_2x2(&Gate::Ry(0.4).matrix_2x2(), &Gate::Rx(0.7).matrix_2x2());
+    let with_gate = |add: &dyn Fn(&mut Circuit)| {
+        let mut c = base.clone();
+        add(&mut c);
+        c
+    };
+    let cases = [
+        (
+            "cu",
+            with_gate(&|c| {
+                c.add_gate(Gate::Cu(Box::new(Gate::Ry(0.47).matrix_2x2())), &[5, 0]);
+            }),
+        ),
+        (
+            "mcu",
+            with_gate(&|c| {
+                c.add_gate(Gate::mcu(Gate::Ry(0.33).matrix_2x2(), 2), &[5, 6, 0]);
+            }),
+        ),
+        (
+            "pauli rotation",
+            with_gate(&|c| {
+                c.add_pauli_rotation(0.29, &[PauliTerm::x(0), PauliTerm::y(2), PauliTerm::z(7)]);
+            }),
+        ),
+        (
+            "fused 2q",
+            with_gate(&|c| {
+                c.add_gate(Gate::Fused2q(Box::new(dense)), &[0, 2]);
+            }),
+        ),
+    ];
+    for (label, circuit) in cases {
+        let sparse = run_unfused(&circuit);
+        let count = sparse.entry_count();
+        assert!(count > support, "{label}: no partner was missing");
+        assert!(count < 2 * support, "{label}: no partner was present");
+        let mut sv = StatevectorBackend::new(42);
+        sim::run_on(&mut sv, &circuit).unwrap();
+        let got = sparse.export_statevector().unwrap();
+        let want = sv.export_statevector().unwrap();
+        for (idx, (g, w)) in got.iter().zip(&want).enumerate() {
+            assert!((g - w).norm() < 1e-12, "{label} amp[{idx}]: {g} vs {w}");
+        }
+    }
+}

@@ -29,9 +29,15 @@ __all__ = ["PrismQSimulator"]
 _INPUT_DECL = re.compile(
     r"(?m)^[ \t]*input\s+(?:float|angle)(?:\[\d+\])?\s+(\w+)\s*;"
 )
-_QUBIT_DECL = re.compile(
-    r"(?m)^[ \t]*qubit(?:\[\s*(\d+)\s*\])?\s+(\w+)\s*;"
+_COMMENTS_AND_STRINGS = re.compile(
+    r"//[^\n]*|/\*.*?\*/|\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'",
+    re.DOTALL,
 )
+_QUBIT_DECL = re.compile(
+    r"\b(?:qubit(?:\s*\[\s*([^\]\n;]+?)\s*\])?\s+(\w+)"
+    r"|qreg\s+(\w+)\s*\[\s*([^\]\n;]+?)\s*\])\s*;"
+)
+_PHYSICAL_QUBIT = re.compile(r"\$\d+")
 
 _SUPPORTED_GATES: tuple[str, ...] = (
     "U",
@@ -126,27 +132,67 @@ def _inline_inputs(source: str, inputs: dict[str, Any] | None) -> str:
     return _INPUT_DECL.sub(swap, source)
 
 
+def _fresh_register_name(used: set[str], base: str = "__b") -> str:
+    """Return an identifier not present in ``used`` and record it."""
+    candidate = base
+    suffix = 0
+    while candidate in used:
+        candidate = f"{base}_{suffix}"
+        suffix += 1
+    used.add(candidate)
+    return candidate
+
+
 def _append_measure_all(source: str, qubit_count: int) -> str:
     """Append terminal computational-basis measurements for all declared qubits."""
-    decls = _QUBIT_DECL.findall(source)
-    if not decls:
-        return source + f"\nbit[{qubit_count}] __b;\n__b = measure q;\n"
-    if len(decls) == 1:
-        size_str, name = decls[0]
-        if size_str:
-            return source + f"\nbit[{qubit_count}] __b;\n__b = measure {name};\n"
-        return source + f"\nbit[1] __b;\n__b[0] = measure {name};\n"
+    stripped = _COMMENTS_AND_STRINGS.sub(" ", source)
+    decls = [
+        (m.group(1), m.group(2)) if m.group(2) is not None else (m.group(4), m.group(3))
+        for m in _QUBIT_DECL.finditer(stripped)
+    ]
+    used = set(re.findall(r"\w+", source))
 
-    lines = [f"\nbit[{qubit_count}] __b;"]
-    offset = 0
-    for size_str, name in decls:
-        if size_str:
-            width = int(size_str)
-            lines.append(f"__b[{offset}:{offset + width - 1}] = measure {name};")
-            offset += width
+    if not decls:
+        reg = _fresh_register_name(used)
+        if _PHYSICAL_QUBIT.search(stripped):
+            lines = [f"\nbit[{qubit_count}] {reg};"]
+            lines.extend(f"{reg}[{idx}] = measure ${idx};" for idx in range(qubit_count))
+            return source + "\n".join(lines) + "\n"
+        return source + f"\nbit[{qubit_count}] {reg};\n{reg} = measure q;\n"
+
+    if len(decls) == 1:
+        size_expr, name = decls[0]
+        reg = _fresh_register_name(used)
+        if size_expr is not None:
+            return source + f"\nbit[{qubit_count}] {reg};\n{reg} = measure {name};\n"
+        return source + f"\nbit[1] {reg};\n{reg}[0] = measure {name};\n"
+
+    if all(
+        size_expr is None or (size_expr.isascii() and size_expr.isdigit())
+        for size_expr, _ in decls
+    ):
+        reg = _fresh_register_name(used)
+        lines = [f"\nbit[{qubit_count}] {reg};"]
+        offset = 0
+        for size_expr, name in decls:
+            if size_expr is not None:
+                width = int(size_expr)
+                lines.append(f"{reg}[{offset}:{offset + width - 1}] = measure {name};")
+                offset += width
+            else:
+                lines.append(f"{reg}[{offset}] = measure {name};")
+                offset += 1
+        return source + "\n".join(lines) + "\n"
+
+    lines = [""]
+    for size_expr, name in decls:
+        reg = _fresh_register_name(used)
+        if size_expr is not None:
+            lines.append(f"bit[{size_expr}] {reg};")
+            lines.append(f"{reg} = measure {name};")
         else:
-            lines.append(f"__b[{offset}] = measure {name};")
-            offset += 1
+            lines.append(f"bit {reg};")
+            lines.append(f"{reg} = measure {name};")
     return source + "\n".join(lines) + "\n"
 
 
@@ -293,7 +339,9 @@ class PrismQSimulator(StateVectorSimulator):
                     _append_measure_all(source, program.circuit.num_qubits)
                 )
                 circuit, noise = measured.circuit, measured.noise
-                slot_indices = measured_qubits
+                # Appended measurements land after any pre-declared classical registers.
+                measured_bits = dict(circuit.measurement_map())
+                slot_indices = [measured_bits[q] for q in measured_qubits]
             else:
                 circuit, noise = program.circuit, program.noise
                 slot_indices = [bit_index for _, bit_index, _ in slots]

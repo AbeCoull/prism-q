@@ -170,7 +170,9 @@ noisy circuit's trajectory route does. Pauli noise on Clifford blocks stays on t
 tableau, other channels move to the statevector family, and a channel the chosen
 backend cannot sample is rejected before a shot starts. Blocks run unfused so each
 event stays on its instruction. The host statevector stops branching by outcome
-history, since noise makes every history its own. Shot `i` draws its noise from the
+history, since noise makes every history its own. Below 19 qubits the shots split across
+workers, each with serial kernels, when there are enough of them and the memory budget
+holds a state for each worker. Shot `i` draws its noise from the
 stream a circuit trajectory gives shot `i`. Readout error flips a bit as a measurement
 writes it, so a branch reads the noisy bit, as a guarded region does, and a classical
 write stores its value unflipped.
@@ -197,3 +199,9 @@ host statevector it pays one evolution per distinct outcome history. Fusion runs
 a block and never across a boundary, so the loop body and the code around it fuse
 separately. `dynamic/rus/{10,16}` price a repeat-until-success loop at 1000 shots on 10
 and 16 qubits.
+
+Splitting noisy shots takes 48 of them at 18 qubits and half as many for each qubit
+fewer, down to 15, or proportionally more past 24 workers. With fewer, a single long shot
+could hold the run on one worker, so the shots run in turn and the kernels take the
+threads. `dynamic/rus_noisy/{16q,18q}/64` price the split and `dynamic/rus_noisy/retry_18q/4`
+the few shots that do not.

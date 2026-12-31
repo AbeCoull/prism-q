@@ -8,6 +8,8 @@ use rand_chacha::ChaCha8Rng;
 use super::branching::{self, BranchLimits};
 use super::dispatch::{BackendPlan, ExecutionPlan, is_low_bond_trial, with_low_bond_fallback};
 use super::noise::{NoiseBuilder, NoiseEvent, NoiseModel, ReadoutError};
+#[cfg(feature = "parallel")]
+use super::thresholds::{DYNAMIC_SPLIT_MIN_WORKERS, DYNAMIC_SPLIT_SHOTS_PER_WORKER};
 use super::trajectory::{self, MemorySpec, PreparedNoise, ShotMemory};
 use super::{
     BackendKind, CountsResult, RunMetadata, Seeded, ShotsResult, Unseeded, backend_metadata,
@@ -15,6 +17,8 @@ use super::{
     run_counts_with, run_shots_with, run_shots_with_noise, validate_explicit_backend,
 };
 use crate::backend::Backend;
+#[cfg(feature = "parallel")]
+use crate::backend::PARALLEL_THRESHOLD_QUBITS;
 use crate::backend::stabilizer::StabilizerBackend;
 use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::dynamic::{
@@ -530,24 +534,12 @@ impl<'p> Prepared<'p> {
         };
 
         #[cfg(feature = "parallel")]
-        if num_shots > 1
-            && ((stab_lazy.is_some()
-                && super::batch::stabilizer_shots_split_across_workers(
-                    self.program.num_qubits(),
-                    num_shots,
-                    &self.limits,
-                ))
-                || (stab_lazy.is_none()
-                    && super::shots_split_across_workers(
-                        kind,
-                        &[(self.plan.resolved(), self.program.num_qubits())],
-                    )))
-        {
+        if self.shots_split(kind, num_shots) {
             use rayon::prelude::*;
             let runs: Vec<Result<ShotRun>> = (0..num_shots)
                 .into_par_iter()
                 .map_init(ShotState::default, |state, i| {
-                    crate::backend::with_serial_kernels(|| shot(state, i))
+                    crate::backend::with_serial_shot(|| shot(state, i))
                 })
                 .collect();
             return self.fold(runs);
@@ -556,6 +548,42 @@ impl<'p> Prepared<'p> {
         let _ = kind;
         let mut state = ShotState::default();
         self.fold((0..num_shots).map(|i| shot(&mut state, i)))
+    }
+
+    /// Whether [`Prepared::run_per_shot`] splits `num_shots` shots across workers.
+    ///
+    /// Where the kernels go parallel, a noisy host statevector still splits below the
+    /// trajectory width, from [`DYNAMIC_SPLIT_SHOTS_PER_WORKER`] and if the memory budget
+    /// holds a state for each worker.
+    #[cfg(feature = "parallel")]
+    fn shots_split(&self, kind: &BackendKind, num_shots: usize) -> bool {
+        let num_qubits = self.program.num_qubits();
+        if num_shots <= 1 {
+            return false;
+        }
+        if self.plan.host_stabilizer_lazy().is_some() {
+            return super::batch::stabilizer_shots_split_across_workers(
+                num_qubits,
+                num_shots,
+                &self.limits,
+            );
+        }
+        if super::shots_split_across_workers(kind, &[(self.plan.resolved(), num_qubits)]) {
+            return true;
+        }
+        let widths = PARALLEL_THRESHOLD_QUBITS..trajectory::SPLIT_STATEVECTOR_QUBITS;
+        if self.noise.is_none()
+            || !self.plan.is_host_statevector()
+            || super::batch::bound_to_one_context(kind, num_qubits)
+            || !widths.contains(&num_qubits)
+        {
+            return false;
+        }
+        let workers = rayon::current_num_threads();
+        let shots_at_widest = num_shots << (widths.end - 1 - num_qubits);
+        shots_at_widest >= DYNAMIC_SPLIT_SHOTS_PER_WORKER * workers.max(DYNAMIC_SPLIT_MIN_WORKERS)
+            && workers.min(num_shots)
+                <= BranchLimits::for_width(num_qubits, false, &self.limits).max_live_states
     }
 
     fn fold(&self, runs: impl IntoIterator<Item = Result<ShotRun>>) -> Result<ShotsResult> {

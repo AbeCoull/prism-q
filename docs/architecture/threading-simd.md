@@ -145,8 +145,16 @@ payloads change whenever its width differs from the comparison run's.
   statevector, and below the width where the resolved engine's own kernels go parallel
   those runs split across workers: 15 qubits for dense engines, 128 for a tableau, any
   width for a product state. Noisy trajectories follow the same rule, except on the host
-  statevector, where they split below 19 qubits and each shot runs its kernels serially,
-  so their reductions keep one order at any thread count.
+  statevector, where they split below 19 qubits on serial gate kernels. A shot there also
+  sums its norms serially. Sampled expectation values, and shadows of a circuit with
+  damping, do not, so they carry the caveat on parallel reductions below. So do shots that
+  draw no damping jump before a mid-circuit measurement or another kind of channel, which
+  share one walk on parallel kernels. A noisy dynamic program splits at 15 to 18 qubits
+  only from [48 shots at 18 qubits, halved for each qubit fewer and growing in proportion
+  past 24 workers](./dynamic-programs.md#cost), so a pool can be too large for a run to
+  split. Its records match between thread counts at which it splits. Otherwise, or without
+  memory for a state on each worker, its shots run in turn on parallel kernels and carry
+  the same caveat.
   Shot `i` runs on a seed hashed from the run seed and `i` with SplitMix64, and results
   fold in shot order. Adjacent run seeds draw unrelated shots, not the same shots offset
   by one. Pinned for decomposed, tableau and product-state circuits, and for tableau

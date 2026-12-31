@@ -389,3 +389,181 @@ fn hyper_tableau_dynamic_program_parity_and_step_limit() {
         } if region == "loop `spin`"
     ));
 }
+
+#[cfg(feature = "parallel")]
+mod shot_split {
+    use super::*;
+    use crate::backend::PARALLEL_THRESHOLD_QUBITS;
+    use crate::circuits;
+    use crate::sim::noise::{GateFilter, NoiseChannel};
+
+    fn on_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap()
+            .install(f)
+    }
+
+    fn feed_forward(n: usize) -> DynamicProgram {
+        let mut b = DynamicProgramBuilder::new(n, n);
+        for instruction in circuits::hardware_efficient_ansatz(n, 1, 42).instructions {
+            if let Instruction::Gate { gate, targets } = instruction {
+                b.add_gate(gate, &targets);
+            }
+        }
+        b.add_measure(0, 0);
+        b.begin_while("retry", ClassicalExpr::Bit(0));
+        b.add_reset(0).add_gate(Gate::H, &[0]);
+        b.add_gate(Gate::Cx, &[0, n - 1]).add_measure(0, 0);
+        b.end().unwrap();
+        b.add_rotation(RotationKind::Rx, &[1], ClassicalExpr::from(0.5));
+        for q in 1..n {
+            b.add_measure(q, q);
+        }
+        b.build().unwrap()
+    }
+
+    fn damping_and_depolarizing() -> NoiseBuilder {
+        NoiseBuilder::new()
+            .after_gates(
+                GateFilter::all(),
+                NoiseChannel::AmplitudeDamping { gamma: 0.02 },
+            )
+            .after_gates(GateFilter::all(), NoiseChannel::Depolarizing { p: 0.02 })
+    }
+
+    fn prepare<'p>(
+        program: &'p DynamicProgram,
+        kind: &BackendKind,
+        limits: &ResolvedLimits,
+        rules: Option<&NoiseBuilder>,
+    ) -> Prepared<'p> {
+        Prepared::new(program, kind, 42, DEFAULT_MAX_STEPS, limits, rules).unwrap()
+    }
+
+    fn fewest_split_shots(n: usize) -> usize {
+        48 >> (18 - n)
+    }
+
+    #[test]
+    fn split_noisy_shots_match_one_state_with_parallel_kernels() {
+        let kind = BackendKind::Statevector;
+        let limits = ResolvedLimits::process_default();
+        let folded = damping_and_depolarizing();
+        let read_back = damping_and_depolarizing().uniform_readout_error(0.02, 0.05);
+        for n in PARALLEL_THRESHOLD_QUBITS..trajectory::SPLIT_STATEVECTOR_QUBITS {
+            let program = feed_forward(n);
+            let shots = fewest_split_shots(n);
+            let models = [&folded, &read_back];
+            let models = if n < 17 { &models[..] } else { &models[..1] };
+            for &rules in models {
+                let prepared = prepare(&program, &kind, &limits, Some(rules));
+                let unsplit: Vec<Vec<bool>> = on_threads(4, || {
+                    (0..shots)
+                        .map(|i| {
+                            let shot_seed = mix_seed(42, i);
+                            let mut backend = StatevectorBackend::new(shot_seed);
+                            prepared
+                                .run_shot(&mut backend, &mut Vec::new(), shot_seed)
+                                .unwrap()
+                                .0
+                        })
+                        .collect()
+                });
+                for threads in [1, 4] {
+                    let split = on_threads(threads, || {
+                        assert!(prepared.shots_split(&kind, shots));
+                        prepared.run_per_shot(&kind, shots, 42).unwrap()
+                    });
+                    assert_eq!(split.shots, unsplit, "{n} qubits, {threads} threads");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn split_shots_run_inside_a_serial_shot() {
+        let kind = BackendKind::Statevector;
+        let limits = ResolvedLimits::process_default();
+        let n = PARALLEL_THRESHOLD_QUBITS;
+        let program = feed_forward(n);
+        let rules = damping_and_depolarizing();
+        let prepared = prepare(&program, &kind, &limits, Some(&rules));
+        let entries = |shots: usize| {
+            crate::backend::parallel::serial_shot_entries(|| {
+                prepared.run_per_shot(&kind, shots, 42).unwrap();
+            })
+        };
+        let fewest = fewest_split_shots(n);
+        assert_eq!(entries(fewest), fewest);
+        assert_eq!(entries(fewest - 1), 0);
+    }
+
+    #[test]
+    fn wide_shots_split_from_a_count_that_doubles_with_each_qubit() {
+        let kind = BackendKind::Statevector;
+        let limits = ResolvedLimits::process_default();
+        let rules = damping_and_depolarizing();
+        let split = |n: usize, threads: usize, limits: &ResolvedLimits, shots: usize| {
+            let program = feed_forward(n);
+            let prepared = prepare(&program, &kind, limits, Some(&rules));
+            on_threads(threads, || prepared.shots_split(&kind, shots))
+        };
+        assert!(split(PARALLEL_THRESHOLD_QUBITS - 1, 4, &limits, 2));
+        for n in PARALLEL_THRESHOLD_QUBITS..trajectory::SPLIT_STATEVECTOR_QUBITS {
+            let fewest = fewest_split_shots(n);
+            assert!(split(n, 4, &limits, fewest));
+            assert!(!split(n, 4, &limits, fewest - 1));
+            assert!(!split(n, 48, &limits, fewest));
+            assert!(split(n, 48, &limits, 2 * fewest));
+        }
+        assert!(!split(
+            trajectory::SPLIT_STATEVECTOR_QUBITS,
+            4,
+            &limits,
+            1000
+        ));
+
+        let n = PARALLEL_THRESHOLD_QUBITS + 1;
+        let capped = |qubits: usize| {
+            ResolvedLimits::resolve(Some(&Limits::new().max_statevector_qubits(qubits)))
+        };
+        assert!(split(n, 4, &capped(n + 2), 64));
+        assert!(!split(n, 4, &capped(n + 1), 64));
+        assert!(!split(n, 4, &capped(n), 64));
+
+        // A noiseless program reaches this path with no room to branch, and keeps one state.
+        assert!(split(n, 1, &capped(n), 64));
+        let program = feed_forward(n);
+        let noiseless = prepare(&program, &kind, &capped(n), None);
+        assert!(!on_threads(1, || noiseless.shots_split(&kind, 64)));
+    }
+
+    #[cfg(feature = "gpu")]
+    #[test]
+    fn a_device_plan_keeps_its_shots_on_one_state() {
+        let kind = BackendKind::StatevectorGpu {
+            context: crate::gpu::GpuContext::stub_for_tests(),
+        };
+        let rules = damping_and_depolarizing();
+        let limits = ResolvedLimits::process_default();
+        for n in [crate::gpu::min_qubits(), PARALLEL_THRESHOLD_QUBITS + 1] {
+            let program = feed_forward(n);
+            let prepared = prepare(&program, &kind, &limits, Some(&rules));
+            assert!(prepared.plan.is_gpu());
+            assert!(!on_threads(4, || prepared.shots_split(&kind, 64)));
+        }
+
+        // The stub leaves `AutoGpu` on the host at any width.
+        let auto = BackendKind::AutoGpu {
+            context: crate::gpu::GpuContext::stub_for_tests(),
+        };
+        for (kind, n) in [(&kind, 10), (&auto, PARALLEL_THRESHOLD_QUBITS + 1)] {
+            let program = feed_forward(n);
+            let prepared = prepare(&program, kind, &limits, Some(&rules));
+            assert!(prepared.plan.is_host_statevector());
+            assert!(!on_threads(4, || prepared.shots_split(kind, 64)));
+        }
+    }
+}

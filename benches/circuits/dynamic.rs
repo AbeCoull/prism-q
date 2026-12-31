@@ -498,6 +498,32 @@ fn rus_program(n: usize) -> DynamicProgram {
     b.build().unwrap()
 }
 
+/// A brickwork layer, then a loop that runs three more while a fresh measurement of
+/// qubit 0 reads one, with probability 0.79 per pass, then every other qubit measured.
+/// A few shots run far longer than the rest.
+fn deep_retry_program(n: usize) -> DynamicProgram {
+    let mut rng = ChaCha8Rng::seed_from_u64(SEED);
+    let mut opening = Circuit::new(n, n);
+    add_brickwork_rotations(&mut opening, n, 1, &mut rng);
+    let mut body = Circuit::new(n, n);
+    add_brickwork_rotations(&mut body, n, 3, &mut rng);
+    for circuit in [&mut opening, &mut body] {
+        circuit.add_reset(0);
+        circuit.add_gate(Gate::Ry(2.2), &[0]);
+        circuit.add_measure(0, 0);
+    }
+    let mut b = DynamicProgramBuilder::new(n, n);
+    b.append(&opening);
+    let condition = b.expr("c[0]").unwrap();
+    b.begin_while("retry", condition);
+    b.append(&body);
+    b.end().unwrap();
+    for q in 1..n {
+        b.add_measure(q, q);
+    }
+    b.build().unwrap()
+}
+
 /// A dynamic program: on the host statevector the shots walk the loop together,
 /// splitting at each attempt's measurement, then read every other qubit.
 fn bench_dynamic_rus(c: &mut Criterion) {
@@ -537,6 +563,33 @@ fn bench_dynamic_rus_noisy(c: &mut Criterion) {
                 .noise(&rules)
                 .seed(SEED)
                 .shots(shots)
+                .unwrap()
+        });
+    });
+
+    // Widths where one shot's kernels would go parallel but the shots split instead.
+    let wide_shots = 64usize;
+    for n in [16usize, 18] {
+        let wide = rus_program(n);
+        group.bench_function(BenchmarkId::new(format!("{n}q"), wide_shots), |b| {
+            b.iter(|| {
+                prism_q::simulate_program(&wide)
+                    .noise(&rules)
+                    .seed(SEED)
+                    .shots(wide_shots)
+                    .unwrap()
+            });
+        });
+    }
+
+    let few_shots = 4usize;
+    let retry = deep_retry_program(18);
+    group.bench_function(BenchmarkId::new("retry_18q", few_shots), |b| {
+        b.iter(|| {
+            prism_q::simulate_program(&retry)
+                .noise(&rules)
+                .seed(SEED)
+                .shots(few_shots)
                 .unwrap()
         });
     });

@@ -57,7 +57,7 @@ pub mod mps;
 #[cfg(all(target_arch = "aarch64", any(kani, test)))]
 pub(crate) mod neon_model;
 pub(crate) mod overlap;
-mod parallel;
+pub(crate) mod parallel;
 pub(crate) mod pauli_eval;
 pub(crate) mod probability;
 pub mod product;
@@ -101,7 +101,7 @@ pub(crate) use parallel::state_norm_sqr;
 #[cfg(feature = "parallel")]
 pub(crate) use parallel::{
     SendMutPtr, SendPtr, chunk_min_len, init_thread_pool, kernel_parallel_qubits, serial_kernels,
-    state_splits_across_workers, with_serial_kernels,
+    serial_shot, state_splits_across_workers, with_serial_kernels, with_serial_shot,
 };
 pub(crate) use sealed::{BackendCapabilities, BackendRef};
 pub use validate::BasisSamples;

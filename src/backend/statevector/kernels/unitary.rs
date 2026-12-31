@@ -14,7 +14,7 @@ use smallvec::SmallVec;
 
 use crate::backend::validate::insert_zero_bits;
 #[cfg(feature = "parallel")]
-use crate::backend::{MIN_PAR_ITERS, SendPtr, kernel_parallel_qubits};
+use crate::backend::{MIN_PAR_ITERS, SendPtr, kernel_parallel_qubits, serial_shot};
 use crate::gates::{UnitaryData, UnitaryStructure};
 
 /// Width cutoff below which the stack-allocated scalar gather-scatter path runs.
@@ -674,7 +674,8 @@ pub(crate) fn apply_unitary_data(
         UnitaryStructure::Dense => {
             #[cfg(feature = "parallel")]
             if state_par
-                || (use_wide_batched(k, state.len() >> k)
+                || (!serial_shot()
+                    && use_wide_batched(k, state.len() >> k)
                     && (state.len() >> k) * (1usize << (2 * k)) >= MIN_WIDE_PAR_WORK)
             {
                 par_apply_unitary(state, targets, data.matrix());
@@ -834,8 +835,8 @@ pub(crate) fn apply_controlled_unitary(
     }
     let offsets = unitary_offsets_vec(targets);
     #[cfg(feature = "parallel")]
-    let parallel =
-        num_qubits >= kernel_parallel_qubits() || num_bases * dim * dim >= MIN_WIDE_PAR_WORK;
+    let parallel = num_qubits >= kernel_parallel_qubits()
+        || (!serial_shot() && num_bases * dim * dim >= MIN_WIDE_PAR_WORK);
     #[cfg(not(feature = "parallel"))]
     let parallel = false;
     apply_scattered_batched(
@@ -904,5 +905,54 @@ pub(crate) fn apply_1q_out_of_place(
         let (s0, s1) = sb.split_at(stride);
         let (d0, d1) = db.split_at_mut(stride);
         apply_pair(s0, s1, d0, d1);
+    }
+}
+
+#[cfg(all(test, feature = "parallel"))]
+mod tests {
+    use super::*;
+    use crate::backend::with_serial_shot;
+    use crate::gates::Gate;
+
+    type Apply<'a> = &'a (dyn Fn(&mut [Complex64]) + Sync);
+
+    // A worker that ran any part of a dense gate holds gather buffers afterwards.
+    #[test]
+    fn wide_dense_gates_stay_on_one_worker_inside_a_serial_shot() {
+        let n = 17;
+        let identity = |k: usize| -> Vec<Complex64> {
+            let dim = 1usize << k;
+            (0..dim * dim)
+                .map(|i| Complex64::new(f64::from(u8::from(i % (dim + 1) == 0)), 0.0))
+                .collect()
+        };
+        let mut dense = identity(4);
+        let h = Complex64::new(std::f64::consts::FRAC_1_SQRT_2, 0.0);
+        for (at, value) in [(0, h), (1, h), (16, h), (17, -h)] {
+            dense[at] = value;
+        }
+        let Gate::Unitary(dense) = Gate::unitary(dense, 4).unwrap() else {
+            unreachable!()
+        };
+        assert!(matches!(dense.structure(), UnitaryStructure::Dense));
+        let pair = identity(2);
+        let gates: [Apply; 2] = [
+            &|state| apply_unitary_data(state, n, &[16, 9, 5, 2], &dense),
+            &|state| apply_controlled_unitary(state, n, &[3], &[true], &[12, 7], &pair),
+        ];
+        for apply in gates {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(4)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                with_serial_shot(|| {
+                    let mut state = vec![Complex64::new(1.0, 0.0); 1 << n];
+                    apply(&mut state);
+                });
+            });
+            let used = pool.broadcast(|_| UNITARY_SCRATCH.with(|s| !s.borrow().in_buf.is_empty()));
+            assert_eq!(used.iter().filter(|&&used| used).count(), 1);
+        }
     }
 }

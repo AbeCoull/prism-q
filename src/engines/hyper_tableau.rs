@@ -1072,9 +1072,21 @@ fn exec_instructions(
     }
 }
 
+/// Evaluate `expr` across all `active` lanes as a 1-bit mask when every
+/// subexpression is guaranteed to produce a non-float `{0, 1}` value (`Bool`
+/// or `Int(0 | 1)`).
+///
+/// Only strictly `{0, 1}` non-float expressions satisfy both
+/// `truthy() == (bit == 1)` and `(to_int() & 1 == 1) == (bit == 1)` and agree
+/// with full-width integer semantics under `BitAnd`/`BitOr`/`BitXor`. All
+/// other expressions return `None` so callers fall back to per-lane
+/// `ClassicalExpr::eval`.
 fn try_eval_bool_expr(expr: &ClassicalExpr, active: u64, cbits: &[u64]) -> Option<u64> {
     match expr {
-        ClassicalExpr::Const(value) => Some(if value.truthy() { active } else { 0 }),
+        ClassicalExpr::Const(ClassicalValue::Bool(value)) => Some(if *value { active } else { 0 }),
+        ClassicalExpr::Const(ClassicalValue::Int(0)) => Some(0),
+        ClassicalExpr::Const(ClassicalValue::Int(1)) => Some(active),
+        ClassicalExpr::Const(_) => None,
         ClassicalExpr::Bit(bit) => Some(cbits[*bit] & active),
         ClassicalExpr::Unary {
             op: UnaryOp::Not,
@@ -1764,5 +1776,190 @@ mod tests {
         let res = run_circuit_shots(&circuit, 1024, 42, &limits).unwrap();
         assert_eq!(res.shots.len(), 1024);
         assert!(res.shots.iter().all(|s| s[0] == s[1]));
+    }
+
+    #[test]
+    fn dynamic_program_int_and_bitwise_exprs_match_across_wave_threshold() {
+        use crate::sim::simulate_program;
+
+        // 2q Clifford Bell preparation so Auto selects Stabilizer and crosses
+        // into hyper_tableau at shots >= 16 (vs per-shot Stabilizer at shots == 15).
+        let build_write_bits = |expr: ClassicalExpr| {
+            let mut b = DynamicProgramBuilder::new(2, 3);
+            b.add_gate(Gate::H, &[0])
+                .add_gate(Gate::Cx, &[0, 1])
+                .add_measure(0, 0)
+                .add_measure(1, 1);
+            b.write_bits(&[2], expr);
+            b.build().unwrap()
+        };
+
+        let write_cases = [
+            ("const_int_2", ClassicalExpr::Const(ClassicalValue::Int(2))),
+            ("const_int_3", ClassicalExpr::Const(ClassicalValue::Int(3))),
+            (
+                "const_int_neg2",
+                ClassicalExpr::Const(ClassicalValue::Int(-2)),
+            ),
+            (
+                "const_int_neg1",
+                ClassicalExpr::Const(ClassicalValue::Int(-1)),
+            ),
+            (
+                "bit_bitor_2",
+                ClassicalExpr::binary(
+                    BinaryOp::BitOr,
+                    ClassicalExpr::Bit(0),
+                    ClassicalExpr::Const(ClassicalValue::Int(2)),
+                ),
+            ),
+            (
+                "bit_bitxor_2",
+                ClassicalExpr::binary(
+                    BinaryOp::BitXor,
+                    ClassicalExpr::Bit(0),
+                    ClassicalExpr::Const(ClassicalValue::Int(2)),
+                ),
+            ),
+            (
+                "bit_bitand_2",
+                ClassicalExpr::binary(
+                    BinaryOp::BitAnd,
+                    ClassicalExpr::Bit(0),
+                    ClassicalExpr::Const(ClassicalValue::Int(2)),
+                ),
+            ),
+        ];
+
+        for (label, expr) in write_cases {
+            let program = build_write_bits(expr);
+            let s15 = simulate_program(&program).seed(42).shots(15).unwrap();
+            let s16 = simulate_program(&program).seed(42).shots(16).unwrap();
+            let s64 = simulate_program(&program).seed(42).shots(64).unwrap();
+            assert_eq!(
+                &s16.shots[..15],
+                s15.shots.as_slice(),
+                "{label}: shots(16) diverged from shots(15)"
+            );
+            assert_eq!(
+                &s64.shots[..15],
+                s15.shots.as_slice(),
+                "{label}: shots(64) diverged from shots(15)"
+            );
+        }
+
+        // Verify exact LSB semantics directly for key WriteBits cases.
+        let p_int2 = build_write_bits(ClassicalExpr::Const(ClassicalValue::Int(2)));
+        let r_int2 = simulate_program(&p_int2).seed(42).shots(32).unwrap();
+        assert!(r_int2.shots.iter().all(|s| !s[2]));
+
+        let p_xor2 = build_write_bits(ClassicalExpr::binary(
+            BinaryOp::BitXor,
+            ClassicalExpr::Bit(0),
+            ClassicalExpr::Const(ClassicalValue::Int(2)),
+        ));
+        let r_xor2 = simulate_program(&p_xor2).seed(42).shots(32).unwrap();
+        assert!(r_xor2.shots.iter().all(|s| s[2] == s[0]));
+
+        // Branch cases with multi-bit integer constants under bitwise/logical ops.
+        let build_branch = |cond: ClassicalExpr| {
+            let mut b = DynamicProgramBuilder::new(2, 3);
+            b.add_gate(Gate::H, &[0])
+                .add_gate(Gate::Cx, &[0, 1])
+                .add_measure(0, 0)
+                .add_measure(1, 1);
+            b.begin_if(cond);
+            b.write_bits(&[2], ClassicalExpr::Const(ClassicalValue::Bool(true)));
+            b.end().unwrap();
+            b.build().unwrap()
+        };
+
+        let branch_cases = [
+            (
+                "branch_bit_bitand_2",
+                ClassicalExpr::binary(
+                    BinaryOp::BitAnd,
+                    ClassicalExpr::Bit(0),
+                    ClassicalExpr::Const(ClassicalValue::Int(2)),
+                ),
+            ),
+            (
+                "branch_bit_bitxor_2",
+                ClassicalExpr::binary(
+                    BinaryOp::BitXor,
+                    ClassicalExpr::Bit(0),
+                    ClassicalExpr::Const(ClassicalValue::Int(2)),
+                ),
+            ),
+            (
+                "branch_not_bit_bitand_2",
+                ClassicalExpr::unary(
+                    UnaryOp::Not,
+                    ClassicalExpr::binary(
+                        BinaryOp::BitAnd,
+                        ClassicalExpr::Bit(0),
+                        ClassicalExpr::Const(ClassicalValue::Int(2)),
+                    ),
+                ),
+            ),
+            (
+                "branch_bit_and_2",
+                ClassicalExpr::binary(
+                    BinaryOp::And,
+                    ClassicalExpr::Bit(0),
+                    ClassicalExpr::Const(ClassicalValue::Int(2)),
+                ),
+            ),
+            (
+                "branch_bit_eq_2",
+                ClassicalExpr::binary(
+                    BinaryOp::Eq,
+                    ClassicalExpr::Bit(0),
+                    ClassicalExpr::Const(ClassicalValue::Int(2)),
+                ),
+            ),
+            (
+                "branch_const_float_zero",
+                ClassicalExpr::Const(ClassicalValue::Float(0.0)),
+            ),
+            (
+                "branch_const_float_half",
+                ClassicalExpr::Const(ClassicalValue::Float(0.5)),
+            ),
+        ];
+
+        for (label, cond) in branch_cases {
+            let program = build_branch(cond);
+            let s15 = simulate_program(&program).seed(42).shots(15).unwrap();
+            let s16 = simulate_program(&program).seed(42).shots(16).unwrap();
+            let s64 = simulate_program(&program).seed(42).shots(64).unwrap();
+            assert_eq!(
+                &s16.shots[..15],
+                s15.shots.as_slice(),
+                "{label}: shots(16) diverged from shots(15)"
+            );
+            assert_eq!(
+                &s64.shots[..15],
+                s15.shots.as_slice(),
+                "{label}: shots(64) diverged from shots(15)"
+            );
+        }
+
+        // Branch(Bit(0) & 2) is always 0 (never taken), Branch(Bit(0) ^ 2) is always 2 or 3 (always taken).
+        let p_and2 = build_branch(ClassicalExpr::binary(
+            BinaryOp::BitAnd,
+            ClassicalExpr::Bit(0),
+            ClassicalExpr::Const(ClassicalValue::Int(2)),
+        ));
+        let r_and2 = simulate_program(&p_and2).seed(42).shots(32).unwrap();
+        assert!(r_and2.shots.iter().all(|s| !s[2]));
+
+        let p_bxor2 = build_branch(ClassicalExpr::binary(
+            BinaryOp::BitXor,
+            ClassicalExpr::Bit(0),
+            ClassicalExpr::Const(ClassicalValue::Int(2)),
+        ));
+        let r_bxor2 = simulate_program(&p_bxor2).seed(42).shots(32).unwrap();
+        assert!(r_bxor2.shots.iter().all(|s| s[2]));
     }
 }

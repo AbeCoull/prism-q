@@ -655,7 +655,7 @@ impl ColumnRows {
 }
 
 #[inline]
-fn for_each_set_bit(words: &[u64], mut f: impl FnMut(usize)) {
+pub(crate) fn for_each_set_bit(words: &[u64], mut f: impl FnMut(usize)) {
     for (w, &word) in words.iter().enumerate() {
         let mut bits = word;
         while bits != 0 {

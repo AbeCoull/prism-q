@@ -14,12 +14,13 @@ use crate::engines::shots::{
     ShotsResult, packed_shots_to_classical_bits, packed_shots_to_classical_counts,
 };
 use crate::error::Result;
-use crate::metadata::{Engine, ResolvedBackend, RouteRule, RunMetadata};
+use crate::parity::for_each_set_bit;
 
 use super::compiled::{
     apply_readout_meas_major, apply_readout_packed, compile_validated_noisy, for_each_event_shot,
     geometric_sample, unpack_and_remap,
 };
+use super::noisy_sampler_metadata;
 
 fn sample_guarded_packed(
     deferred: &DeferredCircuit,
@@ -101,13 +102,8 @@ pub(crate) fn run_shots_noisy_guarded(
             circuit.num_classical_bits,
         ),
     };
-    Ok(
-        ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(
-            RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
-                .with_engine(Engine::NoisyCompiledSampler)
-                .with_reason(RouteRule::CompiledCliffordSampler),
-        ),
-    )
+    Ok(ShotsResult::from_shots(shots, circuit.num_classical_bits)
+        .with_metadata(noisy_sampler_metadata()))
 }
 
 /// Sample a deferred circuit with guarded entries directly into classical-bit counts.
@@ -170,17 +166,6 @@ impl RecordRows for MeasRows<'_> {
         for_each_set_bit(flips, |record| {
             self.words[record * self.s_words + shot / 64] ^= bit;
         });
-    }
-}
-
-#[inline(always)]
-fn for_each_set_bit(words: &[u64], mut f: impl FnMut(usize)) {
-    for (w, &word) in words.iter().enumerate() {
-        let mut rest = word;
-        while rest != 0 {
-            f(w * 64 + rest.trailing_zeros() as usize);
-            rest &= rest - 1;
-        }
     }
 }
 

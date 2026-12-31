@@ -219,6 +219,23 @@ fn bench_compiled_sampler(c: &mut Criterion) {
         );
     }
 
+    for (n, shots) in [(100, 10_000), (4, 64), (10, 100), (30, 256)] {
+        let circuit = with_terminal_measurements(circuits::clifford_heavy_circuit(n, 10, SEED));
+        let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 0.001);
+        group.bench_function(
+            BenchmarkId::new("noisy_counts", format!("{n}q_{shots}")),
+            |b| {
+                b.iter(|| {
+                    sim::simulate(&circuit)
+                        .noise(&noise)
+                        .seed(SEED)
+                        .sample_counts(shots)
+                        .unwrap()
+                });
+            },
+        );
+    }
+
     // Mid-circuit Clifford with ancilla parity measurement, single-bit conditional X
     // feed-forward, and ancilla reset (matches the comparison matrix's
     // `midcircuit_clifford` workload).

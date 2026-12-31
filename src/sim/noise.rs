@@ -5,8 +5,8 @@ pub(crate) use crate::engines::noise::run_shots_noisy_with_gpu;
 pub use crate::engines::noise::*;
 pub(crate) use crate::engines::noise::{
     AnalyticalPauliChannel, analytical_pauli_channel, apply_noise_event_dm, kraus_1q,
-    run_counts_noisy_guarded, run_shots_noisy_guarded, run_validated_shots_noisy,
-    use_frame_sampler,
+    noisy_sampler_metadata, run_counts_noisy_compiled, run_counts_noisy_guarded,
+    run_shots_noisy_guarded, run_validated_shots_noisy, takes_compiled_sampler, use_frame_sampler,
 };
 
 use crate::backend::Backend;

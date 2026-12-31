@@ -4,6 +4,8 @@ use num_complex::Complex64;
 use rand::{RngExt, SeedableRng};
 use rand_chacha::ChaCha8Rng;
 
+#[cfg(feature = "parallel")]
+use super::expectation::{Draft, MIN_PAR_PLAN_WORK, settle_drafts};
 use super::expectation::{
     ScalarExpectationNetwork, expectation_zero_state, plan_bounded_expectations, plan_expectations,
 };
@@ -188,4 +190,115 @@ fn malformed_gates_return_typed_errors() {
         malformed(Gate::Cx, &[0, 7]),
         PrismError::InvalidQubit { index: 7, .. }
     ));
+}
+
+#[cfg(feature = "parallel")]
+fn on_threads<R: Send>(threads: usize, f: impl FnOnce() -> R + Send) -> R {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads)
+        .build()
+        .unwrap()
+        .install(f)
+}
+
+/// Locals, repeated supports, an identity, long-range pairs and one string of `wide` Zs.
+#[cfg(feature = "parallel")]
+fn mixed_observables(n: usize, wide: usize) -> Vec<Vec<PauliTerm>> {
+    let mut observables: Vec<Vec<PauliTerm>> = (0..n).map(|q| vec![PauliTerm::z(q)]).collect();
+    observables.extend((0..n).step_by(5).map(|q| vec![PauliTerm::x(q)]));
+    observables.push(Vec::new());
+    observables.extend((0..n / 2).map(|q| vec![PauliTerm::z(q), PauliTerm::y(q + n / 2)]));
+    observables.push((0..wide).map(PauliTerm::z).collect());
+    observables.push(vec![PauliTerm::z(0)]);
+    observables
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn observable_sets_are_bit_identical_at_every_thread_count() {
+    let limits = ResolvedLimits::process_default();
+    for (n, depth, wide) in [
+        (12, 14, 12),
+        (63, 6, 63),
+        (64, 6, 64),
+        (65, 6, 65),
+        (24, 14, 2),
+    ] {
+        let circuit = crate::circuits::brickwork_circuit(n, depth, 42);
+        let observables = mixed_observables(n, wide);
+        assert!(n * circuit.instructions.len() >= MIN_PAR_PLAN_WORK);
+        let explicit = || {
+            plan_expectations(&circuit, &observables, &limits)
+                .unwrap()
+                .contract(&limits)
+                .unwrap()
+        };
+        // Products from 2^20 elements can round differently under parallel kernels.
+        let bounded = || {
+            plan_bounded_expectations(&circuit, &observables, 1 << 19, usize::MAX)
+                .map(|planned| planned.unwrap().contract(&limits).unwrap())
+        };
+        let serial = crate::backend::with_serial_kernels(|| (explicit(), bounded()));
+        for (i, observable) in observables.iter().enumerate() {
+            let single = expectation_zero_state(&circuit, observable, &limits).unwrap();
+            assert!((serial.0[i] - single).abs() < 1e-12, "{n} {observable:?}");
+            if let Some(bounded) = &serial.1 {
+                assert!((bounded[i] - single).abs() < 1e-12, "{n} {observable:?}");
+            }
+        }
+        for threads in [1, 3, 8, 24] {
+            let got = on_threads(threads, || (explicit(), bounded()));
+            assert_eq!(got, serial, "{n} qubits on {threads} threads");
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn contested_drafts_settle_to_the_same_plans_side_by_side() {
+    let circuit = crate::circuits::hardware_efficient_ansatz(60, 6, 0xDEAD_BEEF);
+    let settled = || {
+        let drafts: Vec<_> = (24..28)
+            .map(|q| {
+                let terms = [PauliTerm::z(q)];
+                let network = ScalarExpectationNetwork::for_observable(&circuit, &terms).unwrap();
+                Draft::new(network, q, || Ok(None)).unwrap()
+            })
+            .collect();
+        assert!(drafts.iter().all(|d| matches!(d, Draft::Contested(..))));
+        let plans = settle_drafts(drafts).into_iter();
+        plans
+            .map(|(_, q, plan)| (q, plan.pairs, plan.peak, plan.total))
+            .collect::<Vec<_>>()
+    };
+    let serial = crate::backend::with_serial_kernels(settled);
+    for threads in [1, 3, 8] {
+        assert_eq!(on_threads(threads, settled), serial, "{threads} threads");
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn bounded_budget_declines_at_the_same_total_on_every_thread_count() {
+    let circuit = crate::circuits::brickwork_circuit(64, 4, 42);
+    let observables = mixed_observables(64, 64);
+    let accepts = |budget: usize| {
+        plan_bounded_expectations(&circuit, &observables, usize::MAX, budget).is_some()
+    };
+    let (mut low, mut high) = (0usize, 1 << 24);
+    assert!(accepts(high));
+    crate::backend::with_serial_kernels(|| {
+        while low + 1 < high {
+            let mid = low.midpoint(high);
+            if accepts(mid) {
+                high = mid;
+            } else {
+                low = mid;
+            }
+        }
+    });
+    for threads in [1, 3, 8, 24] {
+        assert!(on_threads(threads, || accepts(high)));
+        assert!(!on_threads(threads, || accepts(high - 1)));
+    }
 }

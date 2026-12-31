@@ -1,6 +1,8 @@
 //! Scalar expectation networks and the gate tensors both networks append.
 
 use std::borrow::Cow;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use num_complex::Complex64;
 use smallvec::SmallVec;
@@ -29,19 +31,91 @@ use crate::hash::FxHashMap;
 
 type PauliSlotList = SmallVec<[(usize, usize); 8]>;
 type Support = SmallVec<[usize; 8]>;
-type SupportCache = FxHashMap<Support, (usize, PauliSlotList)>;
+type PlannedSupport = (ScalarExpectationNetwork, PauliSlotList, ContractionPlan);
+type PlannedScalar = (ScalarExpectationNetwork, ContractionPlan, Option<SlicePlan>);
 
-/// Positions of the observables on each support. They share one network, so its cone has
-/// to hold for every axis the batch asks of that support.
-fn support_groups(observables: &[Vec<PauliTerm>]) -> FxHashMap<Support, Vec<usize>> {
-    let mut groups: FxHashMap<Support, Vec<usize>> = FxHashMap::default();
+/// Positions of the observables on each support, supports in order of first use. They
+/// share one network, so its cone has to hold for every axis the batch asks of that
+/// support.
+fn support_groups(observables: &[Vec<PauliTerm>]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut by_support: FxHashMap<Support, usize> = FxHashMap::default();
     for (index, observable) in observables.iter().enumerate() {
-        groups
+        let group = *by_support
             .entry(sorted_support(observable))
-            .or_default()
-            .push(index);
+            .or_insert_with(|| {
+                groups.push(Vec::new());
+                groups.len() - 1
+            });
+        groups[group].push(index);
     }
     groups
+}
+
+/// Supports times instructions from which a batch is planned across workers. Every
+/// support walks the whole circuit for its cone. `tn/observable_set/few_2_d8` sits just
+/// past it.
+#[cfg(feature = "parallel")]
+pub(super) const MIN_PAR_PLAN_WORK: usize = 1 << 12;
+
+/// Map `items` in order, across workers from [`MIN_PAR_PLAN_WORK`] of `work`.
+#[cfg(feature = "parallel")]
+fn map_batch<T: Send, R: Send>(
+    items: Vec<T>,
+    work: usize,
+    f: impl Fn(T) -> R + Sync + Send,
+) -> Vec<R> {
+    if items.len() < 2 || work < MIN_PAR_PLAN_WORK || crate::backend::serial_kernels() {
+        return items.into_iter().map(f).collect();
+    }
+    map_across_workers(items, f)
+}
+
+#[cfg(not(feature = "parallel"))]
+fn map_batch<T, R>(items: Vec<T>, _work: usize, f: impl Fn(T) -> R) -> Vec<R> {
+    items.into_iter().map(f).collect()
+}
+
+/// Map `items` in order, each one a task with serial kernels.
+#[cfg(feature = "parallel")]
+fn map_across_workers<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync + Send) -> Vec<R> {
+    use rayon::prelude::*;
+    items
+        .into_par_iter()
+        .with_max_len(1)
+        .map(|item| crate::backend::with_serial_kernels(|| f(item)))
+        .collect()
+}
+
+/// Lay the network and plan of each group out per observable. The first member of a group
+/// takes its network, the rest a copy with their own Paulis.
+fn expand_groups(
+    observables: &[Vec<PauliTerm>],
+    groups: &[Vec<usize>],
+    bases: Vec<PlannedSupport>,
+    work: usize,
+) -> Vec<PlannedScalar> {
+    let copies: Vec<(usize, usize)> = groups
+        .iter()
+        .enumerate()
+        .flat_map(|(group, members)| members[1..].iter().map(move |&index| (index, group)))
+        .collect();
+    let mut planned: Vec<Option<PlannedScalar>> = observables.iter().map(|_| None).collect();
+    let copied = map_batch(copies, work, |(index, group)| {
+        let (network, slots, plan) = &bases[group];
+        let network = network.clone_with_pauli(slots, &observables[index]);
+        (index, (network, plan.clone(), None))
+    });
+    for (index, copy) in copied {
+        planned[index] = Some(copy);
+    }
+    for (members, (network, _, plan)) in groups.iter().zip(bases) {
+        planned[members[0]] = Some((network, plan, None));
+    }
+    planned
+        .into_iter()
+        .map(|entry| entry.expect("every observable is in one group"))
+        .collect()
 }
 
 /// Rank-`2k` tensor of a `k`-qubit gate on legs `[out.., in..]`, conjugated for
@@ -539,59 +613,133 @@ fn plan_scalar(
     Ok((network, plan))
 }
 
-/// Plan `network`, or the fused circuit's network from `fused` when its plan is
-/// better by peak (breaking ties by multiply-add count above the HyperCut peak
-/// threshold and by total element count at or below it). `slots` travels with
-/// whichever network is kept.
-///
-/// The two greedy plans are compared before either is refined: refinement costs
-/// more than contracting a plan under its thresholds, and one network often
-/// stays under them when the other does not.
+/// A network with its greedy plan. `slots` travels with whichever network is kept.
+pub(super) struct Candidate<S> {
+    network: ScalarExpectationNetwork,
+    slots: S,
+    greedy: ContractionPlan,
+}
+
+/// Outcome of the greedy pass over a network and its fused competitor.
+pub(super) enum Draft<S> {
+    Settled(ScalarExpectationNetwork, S, ContractionPlan),
+    /// Past the refinement thresholds, where settling costs more than every pass before it.
+    Contested(Candidate<S>, Option<Candidate<S>>),
+}
+
+impl<S> Draft<S> {
+    /// Plan `network` greedily against the fused circuit's network from `fused`.
+    ///
+    /// The two greedy plans are compared before either is refined: refinement costs
+    /// more than contracting a plan under its thresholds, and one network often
+    /// stays under them when the other does not.
+    pub(super) fn new(
+        mut network: ScalarExpectationNetwork,
+        slots: S,
+        fused: impl FnOnce() -> Result<Option<(ScalarExpectationNetwork, S)>>,
+    ) -> Result<Self> {
+        if network.tensors.is_empty() {
+            let plan = ContractionPlan {
+                pairs: Vec::new(),
+                peak: 1,
+                total: 0,
+            };
+            return Ok(Self::Settled(network, slots, plan));
+        }
+        let greedy = greedy_plan(&network.tensors);
+        let fused = if greedy.total < FUSED_PLAN_TOTAL {
+            None
+        } else {
+            fused()?
+        };
+        let Some((fused_network, fused_slots)) = fused else {
+            if needs_refinement(&greedy) {
+                let own = Candidate {
+                    network,
+                    slots,
+                    greedy,
+                };
+                return Ok(Self::Contested(own, None));
+            }
+            let plan = refine_network(&mut network.tensors, greedy);
+            return Ok(Self::Settled(network, slots, plan));
+        };
+        let fused_greedy = greedy_plan(&fused_network.tensors);
+        if (fused_greedy.peak, fused_greedy.total) < (greedy.peak, greedy.total) {
+            if !needs_refinement(&fused_greedy) {
+                return Ok(Self::Settled(fused_network, fused_slots, fused_greedy));
+            }
+        } else if !needs_refinement(&greedy) {
+            return Ok(Self::Settled(network, slots, greedy));
+        }
+        Ok(Self::Contested(
+            Candidate {
+                network,
+                slots,
+                greedy,
+            },
+            Some(Candidate {
+                network: fused_network,
+                slots: fused_slots,
+                greedy: fused_greedy,
+            }),
+        ))
+    }
+
+    /// Refine what is still contested and keep the better plan by peak (breaking ties by
+    /// multiply-add count above the HyperCut peak threshold and by total element count at
+    /// or below it).
+    fn settle(self) -> (ScalarExpectationNetwork, S, ContractionPlan) {
+        match self {
+            Self::Settled(network, slots, plan) => (network, slots, plan),
+            Self::Contested(mut own, None) => {
+                let plan = refine_network(&mut own.network.tensors, own.greedy);
+                (own.network, own.slots, plan)
+            }
+            Self::Contested(mut own, Some(mut fused)) => {
+                match refine_competing_networks(
+                    &mut own.network.tensors,
+                    own.greedy,
+                    None,
+                    &mut fused.network.tensors,
+                    fused.greedy,
+                    false,
+                    Some(FUSED_PLAN_TOTAL),
+                    false,
+                ) {
+                    CompetingWinner::First(plan) => (own.network, own.slots, plan),
+                    CompetingWinner::Second(plan) => (fused.network, fused.slots, plan),
+                }
+            }
+        }
+    }
+}
+
+/// Settle `drafts` in order. One refinement splits across workers by itself, so they run
+/// side by side only when there is one for every worker.
+pub(super) fn settle_drafts<S: Send>(
+    drafts: Vec<Draft<S>>,
+) -> Vec<(ScalarExpectationNetwork, S, ContractionPlan)> {
+    #[cfg(feature = "parallel")]
+    {
+        let contested = drafts
+            .iter()
+            .filter(|draft| matches!(draft, Draft::Contested(..)))
+            .count();
+        if contested >= rayon::current_num_threads() && !crate::backend::serial_kernels() {
+            return map_across_workers(drafts, Draft::settle);
+        }
+    }
+    drafts.into_iter().map(Draft::settle).collect()
+}
+
+/// Plan `network`, or the fused circuit's network from `fused` when its plan is better.
 pub(super) fn plan_against_fused<S>(
-    mut network: ScalarExpectationNetwork,
+    network: ScalarExpectationNetwork,
     slots: S,
     fused: impl FnOnce() -> Result<Option<(ScalarExpectationNetwork, S)>>,
 ) -> Result<(ScalarExpectationNetwork, S, ContractionPlan)> {
-    if network.tensors.is_empty() {
-        let plan = ContractionPlan {
-            pairs: Vec::new(),
-            peak: 1,
-            total: 0,
-        };
-        return Ok((network, slots, plan));
-    }
-    let lower = |a: &ContractionPlan, b: &ContractionPlan| (a.peak, a.total) < (b.peak, b.total);
-    let greedy = greedy_plan(&network.tensors);
-    if greedy.total < FUSED_PLAN_TOTAL {
-        let plan = refine_network(&mut network.tensors, greedy);
-        return Ok((network, slots, plan));
-    }
-    let Some((mut fused_network, fused_slots)) = fused()? else {
-        let plan = refine_network(&mut network.tensors, greedy);
-        return Ok((network, slots, plan));
-    };
-    let fused_greedy = greedy_plan(&fused_network.tensors);
-    if lower(&fused_greedy, &greedy) {
-        if !needs_refinement(&fused_greedy) {
-            return Ok((fused_network, fused_slots, fused_greedy));
-        }
-    } else if !needs_refinement(&greedy) {
-        return Ok((network, slots, greedy));
-    }
-
-    match refine_competing_networks(
-        &mut network.tensors,
-        greedy,
-        None,
-        &mut fused_network.tensors,
-        fused_greedy,
-        false,
-        Some(FUSED_PLAN_TOTAL),
-        false,
-    ) {
-        CompetingWinner::First(plan) => Ok((network, slots, plan)),
-        CompetingWinner::Second(fused_plan) => Ok((fused_network, fused_slots, fused_plan)),
-    }
+    Draft::new(network, slots, fused).map(Draft::settle)
 }
 
 /// Largest greedy-tree intermediate, in elements, under which the `Auto`
@@ -603,7 +751,7 @@ pub(crate) const AUTO_EXPECTATION_PEAK_BOUND: usize = 1 << 12;
 
 /// Scalar networks with carried contraction trees and optional slice plans.
 pub(crate) struct BoundedExpectations {
-    planned: Vec<(ScalarExpectationNetwork, ContractionPlan, Option<SlicePlan>)>,
+    planned: Vec<PlannedScalar>,
     failure: Option<PrismError>,
 }
 
@@ -693,59 +841,53 @@ pub(crate) fn plan_bounded_expectations(
     let circuit = expand_scalar_circuit(circuit);
     let num_qubits = circuit.num_qubits;
     let mut axes = vec![None; num_qubits];
-    if let Err(e) = validate_scalar_circuit(&circuit) {
-        // Validate any invalid observable first to preserve error precedence.
-        for observable in observables {
-            if let Err(obs_err) = observable_axes(observable, &mut axes, "tensor-network scalar") {
-                return Some(Err(obs_err));
-            }
-        }
-        let _ = e;
-        return None;
-    }
-
-    let mut planned: Vec<(ScalarExpectationNetwork, ContractionPlan, Option<SlicePlan>)> =
-        Vec::with_capacity(observables.len());
-    let groups = support_groups(observables);
-    let mut support_cache: SupportCache = FxHashMap::default();
-    let mut spent = 0usize;
-
+    // An invalid observable is an error on every route, an unsupported circuit declines this one.
     for observable in observables {
         if let Err(e) = observable_axes(observable, &mut axes, "tensor-network scalar") {
             return Some(Err(e));
         }
-        let key = sorted_support(observable);
-        if let Some((first_idx, slots)) = support_cache.get(&key) {
-            let (base_net, base_plan, _) = &planned[*first_idx];
-            if base_plan.total > budget - spent {
-                return None;
-            }
-            spent += base_plan.total;
-            let network = base_net.clone_with_pauli(slots, observable);
-            let plan = base_plan.clone();
-            planned.push((network, plan, None));
-            continue;
-        }
-        let members = || groups[&key].iter().map(|&i| observables[i].as_slice());
-        let cone = observable_cone(&circuit, members()).ok()?;
-        let (network, support_slots) = ScalarExpectationNetwork::for_observable_validated(
+    }
+    validate_scalar_circuit(&circuit).ok()?;
+
+    let groups = support_groups(observables);
+    let work = groups.len().saturating_mul(circuit.instructions.len());
+    let spent = AtomicUsize::new(0);
+    let declined = AtomicBool::new(false);
+    let plan_group = |members: &Vec<usize>| {
+        let mut axes = vec![None; num_qubits];
+        observable_axes(&observables[members[0]], &mut axes, "tensor-network scalar").ok()?;
+        let cone =
+            observable_cone(&circuit, members.iter().map(|&i| observables[i].as_slice())).ok()?;
+        let (network, slots) = ScalarExpectationNetwork::for_observable_validated(
             &circuit,
             &axes,
             &cone,
             Some(peak_bound),
         )
         .ok()??;
-        let slots: Vec<TensorMeta> = network.tensors.iter().map(TensorMeta::of).collect();
+        let left = budget.checked_sub(spent.load(Ordering::Relaxed))?;
+        let metas: Vec<TensorMeta> = network.tensors.iter().map(TensorMeta::of).collect();
         #[cfg(test)]
         SCALAR_PLAN_CALLS.with(|c| c.set(c.get() + 1));
-        let plan = plan_pairs(slots, None, peak_bound, budget - spent)?;
-        spent += plan.total;
-        let idx = planned.len();
-        planned.push((network, plan, None));
-        support_cache.insert(key, (idx, support_slots));
-    }
+        let plan = plan_pairs(metas, None, peak_bound, left)?;
+        let cost = plan.total.saturating_mul(members.len());
+        let before = spent.fetch_add(cost, Ordering::Relaxed);
+        (before.checked_add(cost)? <= budget).then_some((network, slots, plan))
+    };
+    let bases: Option<Vec<_>> = map_batch(groups.iter().collect(), work, |members| {
+        if declined.load(Ordering::Relaxed) {
+            return None;
+        }
+        let base = plan_group(members);
+        if base.is_none() {
+            declined.store(true, Ordering::Relaxed);
+        }
+        base
+    })
+    .into_iter()
+    .collect();
     Some(Ok(BoundedExpectations {
-        planned,
+        planned: expand_groups(observables, &groups, bases?, work),
         failure: None,
     }))
 }
@@ -811,25 +953,16 @@ pub(crate) fn plan_expectations(
         validate_scalar_circuit(&circuit)?;
     }
 
-    let mut fused_circuit: Option<Option<Circuit>> = None;
-    let mut planned: Vec<(ScalarExpectationNetwork, ContractionPlan, Option<SlicePlan>)> =
-        Vec::with_capacity(observables.len());
     let groups = support_groups(observables);
-    let mut support_cache: SupportCache = FxHashMap::default();
-
-    for observable in observables {
-        observable_axes(observable, &mut axes, "tensor-network scalar")?;
-        let key = sorted_support(observable);
-        if let Some((first_idx, slots)) = support_cache.get(&key) {
-            let (base_net, base_plan, _) = &planned[*first_idx];
-            let network = base_net.clone_with_pauli(slots, observable);
-            let plan = base_plan.clone();
-            planned.push((network, plan, None));
-            continue;
-        }
-        let members = || groups[&key].iter().map(|&i| observables[i].as_slice());
+    let work = groups.len().saturating_mul(circuit.instructions.len());
+    // Fusion never enters Rayon, so a worker waiting here waits on running code.
+    let fused_circuit: OnceLock<Option<Circuit>> = OnceLock::new();
+    let draft_group = |group: &Vec<usize>| {
+        let members = || group.iter().map(|&i| observables[i].as_slice());
+        let mut axes = vec![None; num_qubits];
+        observable_axes(&observables[group[0]], &mut axes, "tensor-network scalar")?;
         let cone = observable_cone(&circuit, members())?;
-        let (network, support_slots) =
+        let (network, slots) =
             ScalarExpectationNetwork::for_observable_validated(&circuit, &axes, &cone, None)?
                 .ok_or_else(|| PrismError::InvalidParameter {
                     message: "unbounded observable network unexpectedly exceeded gate bound".into(),
@@ -838,8 +971,8 @@ pub(crate) fn plan_expectations(
         if !network.tensors.is_empty() {
             SCALAR_PLAN_CALLS.with(|c| c.set(c.get() + 1));
         }
-        let (network, support_slots, plan) = plan_against_fused(network, support_slots, || {
-            let fused = fused_circuit.get_or_insert_with(|| {
+        Draft::new(network, slots, || {
+            let fused = fused_circuit.get_or_init(|| {
                 match crate::circuit::fusion::fuse_circuit(&circuit, true) {
                     Cow::Owned(fused) => Some(fused),
                     Cow::Borrowed(_) => None,
@@ -854,13 +987,13 @@ pub(crate) fn plan_expectations(
                 ),
                 None => Ok(None),
             }
-        })?;
-        let idx = planned.len();
-        planned.push((network, plan, None));
-        support_cache.insert(key, (idx, support_slots));
-    }
+        })
+    };
+    let drafts = map_batch(groups.iter().collect(), work, draft_group)
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?;
     Ok(BoundedExpectations {
-        planned,
+        planned: expand_groups(observables, &groups, settle_drafts(drafts), work),
         failure: None,
     }
     .with_limits(limits))

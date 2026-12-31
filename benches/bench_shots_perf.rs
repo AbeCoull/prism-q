@@ -388,6 +388,30 @@ fn bench_run_counts_terminal(c: &mut Criterion) {
         100_000,
     );
 
+    // Qubit q into bit n-1-q, so every outcome key reverses its state index.
+    for &n in &[20usize, 22] {
+        let mut reversed = non_clifford_terminal_circuit(n, 0);
+        for qubit in 0..n {
+            reversed.add_measure(qubit, n - 1 - qubit);
+        }
+        bench_counts_with(
+            &mut group,
+            BenchmarkId::new(format!("nonclifford_reversed_{n}q"), 100_000),
+            BackendKind::Auto,
+            &reversed,
+            100_000,
+        );
+    }
+
+    // The high qubits stay unmeasured, so the states of one key lie 2^17 entries apart.
+    bench_counts_with(
+        &mut group,
+        BenchmarkId::new("nonclifford_low_24q_17m", 1_000),
+        BackendKind::Auto,
+        &non_clifford_terminal_circuit(24, 17),
+        1_000,
+    );
+
     // Long-range random pairs keep every qubit live to the readout.
     for &n in &[1000, 2000] {
         let circuit = with_terminal_measurements(circuits::clifford_random_pairs(n, 20, SEED));

@@ -118,6 +118,8 @@ These rows have no CPU twin:
 | Group | What it measures |
 |-------|-----------------|
 | `run_counts_terminal/clifford_random_pairs_d20_100/{1000,2000}` | 100 shots of `sample_counts` on depth-20 random long-range Clifford pairs measured whole, where the forward compile over the full tableau is the cost |
+| `run_counts_terminal/nonclifford_reversed_{20,22}q/100000` | 100k shots of `sample_counts` with qubit `q` read into bit `n-1-q`, evolution included, so every outcome moves to another index before the walk over the distribution |
+| `run_counts_terminal/nonclifford_low_24q_17m/1000` | 1000 shots of the low 17 of 24 qubits, evolution included: the states of one outcome lie 2^17 entries apart, so the outcomes are summed serially in state order |
 | `clifford_register_counts` | `sample_counts(1000)` of a 40-qubit Clifford+T circuit whose T gates reach 20 qubits, on the Clifford register route at its 2^20 width cap |
 | `qec_clifford_runner` | Packed native Clifford QEC execution |
 | `qec_noisy_runner` | Packed native QEC execution with Pauli-noise rows |

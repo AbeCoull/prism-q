@@ -79,6 +79,14 @@ pub(crate) struct RouteThresholds {
     pub(crate) searched_cdf_max_len: usize,
     #[cfg(feature = "parallel")]
     pub(crate) stabilizer_small_shot_serial_qubits: usize,
+    #[cfg(feature = "parallel")]
+    pub(crate) min_par_count_walk: usize,
+    #[cfg(feature = "parallel")]
+    pub(crate) min_count_walk_workers: usize,
+    #[cfg(feature = "parallel")]
+    pub(crate) min_par_shot_walk: usize,
+    #[cfg(feature = "parallel")]
+    pub(crate) min_shot_walk_workers: usize,
 }
 
 impl RouteThresholds {
@@ -165,6 +173,14 @@ impl RouteThresholds {
         searched_cdf_max_len: 1 << 15,
         #[cfg(feature = "parallel")]
         stabilizer_small_shot_serial_qubits: 2048,
+        #[cfg(feature = "parallel")]
+        min_par_count_walk: 1 << 18,
+        #[cfg(feature = "parallel")]
+        min_count_walk_workers: 2,
+        #[cfg(feature = "parallel")]
+        min_par_shot_walk: 1 << 20,
+        #[cfg(feature = "parallel")]
+        min_shot_walk_workers: 4,
     };
 
     /// Lowered crossover thresholds used under `--cfg prism_lowered_thresholds` so
@@ -450,6 +466,26 @@ pub(crate) const SEARCHED_CDF_MAX_LEN: usize = DEFAULT.searched_cdf_max_len;
 #[cfg(feature = "parallel")]
 pub(crate) const STABILIZER_SMALL_SHOT_SERIAL_QUBITS: usize =
     DEFAULT.stabilizer_small_shot_serial_qubits;
+
+/// Entries of a terminal distribution from which the walk for counts splits.
+/// Bracketed by `run_counts_terminal/nonclifford_reversed_20q` (split side only).
+#[cfg(feature = "parallel")]
+pub(crate) const MIN_PAR_COUNT_WALK: usize = DEFAULT.min_par_count_walk;
+
+/// Workers from which the walk for counts splits. Two already win: the serial walk checks
+/// sign and ties at every entry, which the split leaves to the chunks that hold a draw.
+#[cfg(feature = "parallel")]
+pub(crate) const MIN_COUNT_WALK_WORKERS: usize = DEFAULT.min_count_walk_workers;
+
+/// Entries from which the walk for shots splits. Its serial walk is lighter than the one for
+/// counts, and at `2^18` entries the split ran 12% slower.
+#[cfg(feature = "parallel")]
+pub(crate) const MIN_PAR_SHOT_WALK: usize = DEFAULT.min_par_shot_walk;
+
+/// Workers from which the walk for shots splits: it makes three passes against one, and ran
+/// 40% slower on two workers.
+#[cfg(feature = "parallel")]
+pub(crate) const MIN_SHOT_WALK_WORKERS: usize = DEFAULT.min_shot_walk_workers;
 
 #[cfg(test)]
 mod tests {

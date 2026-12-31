@@ -189,3 +189,7 @@ Seeded output has changed in these releases:
   whose calls and chunks all hold 1024 shots or fewer do not change, nor do runs without
   readout error or guarded circuits whose gates or noise land shot by shot where the guard
   holds.
+- 0.42.0: the Pauli frame sampler, which serves shallow noisy Clifford circuits, draws in
+  batches of 512 shots, each from a stream keyed on the seed and the batch index, where
+  one stream served every shot in order. Fixed-seed noisy shots and counts on circuits
+  that take this sampler changed, readout flips included.

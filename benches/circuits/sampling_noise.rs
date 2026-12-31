@@ -395,6 +395,28 @@ fn bench_noisy_sampling(c: &mut Criterion) {
         },
     );
 
+    // Shallow enough that `use_frame_sampler` takes the frame sampler.
+    for (label, circuit) in [
+        ("ghz_100q", circuits::ghz_circuit(100)),
+        ("ghz_1000q", circuits::ghz_circuit(1000)),
+        (
+            "layers_100q",
+            circuits::clifford_heavy_circuit(100, 2, SEED),
+        ),
+    ] {
+        let circuit = with_terminal_measurements(circuit);
+        let noise = prism_q::NoiseModel::uniform_depolarizing(&circuit, 0.001);
+        bench_noisy_shots(
+            &mut group,
+            BenchmarkId::new("frame_pauli", format!("{label}_100k")),
+            BackendKind::Auto,
+            &circuit,
+            &noise,
+            100_000,
+            SEED,
+        );
+    }
+
     // The same circuit and shot count as `compiled_pauli`, with a pair event on
     // every CX. Each firing shot draws one of the 15 non-identity products and
     // XORs the four propagated rows the pair contributes, a second pass over

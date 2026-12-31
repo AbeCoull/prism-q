@@ -188,11 +188,12 @@ Readout error flips a classical bit when a measurement writes it, so a condition
 the noisy bit and each measurement into the bit draws its own flip. The state is never
 touched. When no condition reads a bit carrying readout error, only each bit's last
 write reaches the record, and flipping the finished record draws the same distribution.
-Every route then keeps doing that. The compiled sampler draws the flips of more than
-1024 shots in units of 1024, one stream each, so its seeded shots with readout error
-[changed in 0.42.0](../guides/compatibility.md). A trajectory whose conditions read such
-a bit, the brute-force stabilizer replay included, flips each bit on the shot's noise
-stream right after the measurement instead.
+Every route then keeps doing that. The frame sampler draws the flips of each batch of 512
+shots from that batch's own stream, and the compiled sampler draws those of more than 1024
+shots in units of 1024, one stream each, so seeded shots with readout error
+[changed in 0.42.0](../guides/compatibility.md) on both. A trajectory whose conditions
+read such a bit, the brute-force stabilizer replay included, flips each bit on the shot's
+noise stream right after the measurement instead.
 
 The frame and compiled samplers apply readout error to the packed measurement record
 after the reference outcomes are folded in, so a set bit is a measured one. Records are

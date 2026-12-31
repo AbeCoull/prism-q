@@ -216,6 +216,83 @@ fn bposd_rejects_syndromes_outside_the_column_space() {
 }
 
 #[test]
+fn elimination_expands_each_column_over_the_first_independent_ones() {
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    let options = BpOsdOptions {
+        osd_method: OsdMethod::CombinationSweep { order: 0 },
+        ..BpOsdOptions::default()
+    };
+    for _ in 0..200 {
+        let rows = rng.random_range(1..=128usize);
+        let count = rng.random_range(1..=200usize);
+        // Rows past `independent` repeat earlier ones, so the matrix loses rank.
+        let independent = rng.random_range(1..=rows);
+        let detectors: Vec<Vec<usize>> = (0..count)
+            .map(|_| {
+                let picks: Vec<usize> = (0..rng.random_range(1..=4))
+                    .map(|_| rng.random_range(0..independent))
+                    .collect();
+                (0..rows)
+                    .filter(|row| picks.contains(&(row % independent)))
+                    .collect()
+            })
+            .collect();
+        let columns: Vec<(&[usize], f64, &[usize])> = detectors
+            .iter()
+            .map(|d| (d.as_slice(), 0.1, &[][..]))
+            .collect();
+        let decoder = BpOsdDecoder::from_columns(rows, 0, &columns, options);
+        let mut s = decoder.scratch();
+        for (position, column) in s.order.iter_mut().enumerate() {
+            *column = position as u32;
+        }
+        for position in (1..count).rev() {
+            s.order.swap(position, rng.random_range(0..=position));
+        }
+        let mask = |s: &BpOsdScratch, position: usize| {
+            detectors[s.order[position] as usize]
+                .iter()
+                .fold(0u128, |acc, &row| acc | 1 << row)
+        };
+
+        let mut basis: Vec<u128> = Vec::new();
+        let mut pivots = Vec::new();
+        for position in 0..count {
+            let reduced = basis.iter().fold(mask(&s, position), |v, &b| v.min(v ^ b));
+            if reduced != 0 {
+                basis.push(reduced);
+                basis.sort_unstable_by(|a, b| b.cmp(a));
+                pivots.push(position as u32);
+            }
+        }
+        assert_eq!(decoder.rank, pivots.len());
+
+        let syndrome = (0..count)
+            .filter(|_| rng.random::<bool>())
+            .fold(0u128, |acc, position| acc ^ mask(&s, position));
+        for (row, bit) in s.syndrome.iter_mut().enumerate() {
+            *bit = (syndrome >> row) as u8 & 1;
+        }
+        s.use_all_rows();
+        decoder
+            .ordered_statistics(&decoder.prior, &mut s, count, decoder.rank)
+            .unwrap();
+        assert_eq!(&s.pivot_position[..pivots.len()], pivots.as_slice());
+        let expand = |bits: &[u64]| {
+            (0..pivots.len())
+                .filter(|r| bits[r / 64] >> (r % 64) & 1 == 1)
+                .fold(0u128, |acc, r| acc ^ mask(&s, pivots[r] as usize))
+        };
+        assert_eq!(expand(&s.base), syndrome);
+        let rank_words = pivots.len().div_ceil(64);
+        for (f, &position) in s.free.iter().enumerate() {
+            let bits = &s.columns[f * rank_words..][..rank_words];
+            assert_eq!(expand(bits), mask(&s, position as usize));
+        }
+    }
+}
+
+#[test]
 fn bplsd_recovers_every_weight_one_and_two_error() {
     let checks = bch_checks();
     for osd_method in [

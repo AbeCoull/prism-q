@@ -1,29 +1,30 @@
 //! Sparse state-vector simulation backend.
 //!
-//! Stores only non-zero amplitudes in a map keyed by basis-state index, giving
-//! O(k) memory where k is the number of non-zero basis states. Entries whose
+//! Stores only non-zero amplitudes with their basis-state index, giving O(k)
+//! memory where k is the number of non-zero basis states. Entries whose
 //! squared amplitude is at or below 1e-28 (magnitude 1e-14, cancellation
 //! roundoff) are dropped after gates that can shrink or cancel amplitudes, and
 //! the kept entries are rescaled so the state keeps its norm.
 //!
-//! Every gate walks the map, so the map hashes basis-state indices with the
-//! crate's multiply-xor hasher rather than the stdlib default.
+//! Entries sit in a flat list or in a hash map. Gates that permute basis states
+//! rewrite keys in the list, and the map is built when a gate has to merge
+//! amplitudes or look up a partner entry. The map hashes basis-state indices with
+//! the crate's multiply-xor hasher rather than the stdlib default.
 //!
 //! # Memory layout
 //!
-//! - `FxHashMap<u64, Complex64>` for circuits up to 64 qubits,
-//!   `FxHashMap<u128, Complex64>` for 65 to 128 qubits, and a multi-word bitset
-//!   map (`WideKey`, 4 inline `u64` words up to 256 qubits, spilling to the heap
-//!   beyond) for circuits wider than 128 qubits.
-//! - A retained swap-buffer map lets amplitude-moving gates rebuild the state
-//!   without reallocating.
+//! - Keys are `u64` for circuits up to 64 qubits, `u128` for 65 to 128 qubits, and
+//!   a multi-word bitset (`WideKey`, 4 inline `u64` words up to 256 qubits, spilling
+//!   to the heap beyond) for wider circuits.
+//! - The state is a `Vec<(K, Complex64)>` or an `FxHashMap<K, Complex64>`. Both
+//!   allocations are kept when the state changes form.
 //!
 //! # Gate support
 //!
 //! The full gate set, including native single-pass [`Gate::PauliRot`],
 //! [`Gate::MultiPauliRot`], MCU, dense k-qubit [`Gate::Unitary`], and every
 //! fused or batched variant. Diagonal gates scale amplitudes in place without
-//! moving keys. Shot sampling and Pauli expectations run natively on the map.
+//! moving keys. Shot sampling and Pauli expectations run natively on the entries.
 //!
 //! # When to prefer this backend
 //!
@@ -66,7 +67,6 @@ const MIN_STATES_FOR_PAR_SAMPLE: usize = 4_096;
 const MIN_STATES_FOR_PAR_QUERY: usize = 8_192;
 #[cfg(any(feature = "parallel", test))]
 const MIN_STATES_FOR_PAR_INPLACE: usize = 16_384;
-#[cfg(any(feature = "parallel", test))]
 const MIN_STATES_FOR_PAR_BRANCH: usize = 65_536;
 
 /// Squared magnitude at or below which an entry is roundoff dust: a unit amplitude
@@ -134,6 +134,7 @@ impl SparseBackend {
         }
     }
 
+    /// `entries` holds each basis index once.
     pub(crate) fn from_u64_entries(
         num_qubits: usize,
         num_classical_bits: usize,
@@ -146,11 +147,11 @@ impl SparseBackend {
         let mut backend = Self::with_limits(seed, limits);
         backend.num_qubits = num_qubits;
         crate::backend::init_classical_bits(&mut backend.classical_bits, num_classical_bits);
-        let map = entries.iter().copied().collect();
-        backend.storage = SparseStorage::U64(SparseState::from_map(num_qubits, map));
+        backend.storage = SparseStorage::U64(SparseState::from_list(num_qubits, entries.to_vec()));
         Ok(backend)
     }
 
+    /// `entries` holds each basis index once.
     pub(crate) fn from_u128_entries(
         num_qubits: usize,
         num_classical_bits: usize,
@@ -163,8 +164,7 @@ impl SparseBackend {
         let mut backend = Self::with_limits(seed, limits);
         backend.num_qubits = num_qubits;
         crate::backend::init_classical_bits(&mut backend.classical_bits, num_classical_bits);
-        let map = entries.iter().copied().collect();
-        backend.storage = SparseStorage::U128(SparseState::from_map(num_qubits, map));
+        backend.storage = SparseStorage::U128(SparseState::from_list(num_qubits, entries.to_vec()));
         Ok(backend)
     }
 
@@ -519,7 +519,7 @@ impl Backend for SparseBackend {
         Ok(with_storage!(&self.storage, s => s.reduced_density_matrix(subsystem, dim)))
     }
 
-    /// One pass over the smaller map with a lookup in the other, `O(nnz)` and no
+    /// One pass over the smaller state with a lookup in the other, `O(nnz)` and no
     /// width cap: only the basis states both hold carry weight into the inner
     /// product.
     fn overlap_sq(&self, other: &dyn Backend) -> Result<f64> {

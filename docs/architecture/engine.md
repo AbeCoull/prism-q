@@ -151,11 +151,11 @@ A circuit with no entangling gate at 8 qubits or more meets the block split firs
 runs as one product state block per qubit. Shots skip the split and sample the product
 state directly ([Compiled Samplers](./samplers.md)).
 
-Past the cap, dispatch runs the gates on a sparse map and takes it when the map never
-holds more than 128 entries, as a W state does. A sparse gate costs about 8 ns per entry
-and an MPS gate about 2 us even at bond 2, so the MPS wins past that on a circuit that
-barely entangles. A circuit whose gates only permute or phase basis states stays on one
-entry and skips the probe.
+Past the cap, dispatch runs the gates on the sparse backend and takes it when the state
+never holds more than 128 entries, as a W state does. A sparse gate that branches costs
+about 8 ns per entry and an MPS gate about 2 us even at bond 2, so the MPS wins past that
+on a circuit that barely entangles. A circuit whose gates only permute or phase basis
+states stays on one entry and skips the probe.
 
 Under `BackendKind::AutoGpu`, structurally real dense circuits from 18 qubits up promote
 onto the device real statevector when the real buffer and scratch fit in VRAM, including

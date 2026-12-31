@@ -1523,3 +1523,281 @@ fn test_parallel_branches_with_missing_partners_match_statevector() {
         }
     }
 }
+
+fn map_builds(b: &SparseBackend) -> usize {
+    with_storage!(&b.storage, s => s.entries.map_builds())
+}
+
+fn is_flat(b: &SparseBackend) -> bool {
+    with_storage!(&b.storage, s => s.entries.is_flat())
+}
+
+/// Schoolbook `k x k` multiplier on `5k + 1` qubits with both inputs in superposition.
+fn multiplier_circuit(k: usize) -> Circuit {
+    let ccx = |c: &mut Circuit, a: usize, b: usize, t: usize| {
+        c.add_gate(Gate::mcu(Gate::X.matrix_2x2(), 2), &[a, b, t]);
+    };
+    let addend = |j: usize| 2 * k + j;
+    let mut c = Circuit::new(5 * k + 1, 0);
+    for q in 0..2 * k {
+        c.add_gate(Gate::H, &[q]);
+    }
+    for i in 0..k {
+        let sum = |j: usize| 3 * k + i + j;
+        let below = |j: usize| if j == 0 { 5 * k } else { addend(j - 1) };
+        for j in 0..k {
+            ccx(&mut c, j, k + i, addend(j));
+        }
+        for j in 0..k {
+            c.add_gate(Gate::Cx, &[addend(j), sum(j)]);
+            c.add_gate(Gate::Cx, &[addend(j), below(j)]);
+            ccx(&mut c, below(j), sum(j), addend(j));
+        }
+        c.add_gate(Gate::Cx, &[addend(k - 1), sum(k)]);
+        for j in (0..k).rev() {
+            ccx(&mut c, below(j), sum(j), addend(j));
+            c.add_gate(Gate::Cx, &[addend(j), below(j)]);
+            c.add_gate(Gate::Cx, &[below(j), sum(j)]);
+        }
+        for j in 0..k {
+            ccx(&mut c, j, k + i, addend(j));
+        }
+    }
+    c
+}
+
+#[test]
+fn test_multiplier_builds_one_map_per_branching_gate() {
+    let k = 8;
+    let circuit = multiplier_circuit(k);
+    let mut b = run_sparse(&circuit);
+    assert_eq!(circuit.instructions.len(), 16 + 8 * (8 * k + 1));
+    assert_eq!(b.entry_count(), 1 << (2 * k));
+    assert_eq!(map_builds(&b), 2 * k);
+    assert!(is_flat(&b));
+
+    let samples = b.sample_basis_states(64, 7).unwrap();
+    for shot in 0..64 {
+        let word = samples.words()[shot * samples.words_per_shot()] as usize;
+        let field = |start: usize, len: usize| (word >> start) & ((1 << len) - 1);
+        assert_eq!(field(3 * k, 2 * k), field(0, k) * field(k, k));
+    }
+    b.pauli_expectations(&[vec![PauliTerm::z(0)]]).unwrap();
+    b.reduced_density_matrix(&[0, 1]).unwrap();
+    assert_eq!(map_builds(&b), 2 * k);
+
+    for q in 0..5 * k + 1 {
+        b.reduced_density_matrix_1q(q).unwrap();
+    }
+    b.pauli_expectations(&[vec![PauliTerm::x(0)]]).unwrap();
+    assert_eq!(map_builds(&b), 2 * k + 1);
+}
+
+#[test]
+fn test_alternating_branch_and_permutation_builds_one_map_per_branch() {
+    let mut c = Circuit::new(8, 0);
+    for q in 0..7 {
+        c.add_gate(Gate::H, &[q]);
+        c.add_gate(Gate::Cx, &[q, q + 1]);
+    }
+    assert_eq!(map_builds(&run_sparse(&c)), 7);
+}
+
+#[test]
+fn test_lookup_index_never_outlives_a_write() {
+    use crate::backend::statevector::StatevectorBackend;
+
+    let n = 4;
+    let observables = [
+        vec![PauliTerm::x(0)],
+        vec![PauliTerm::x(0), PauliTerm::y(2), PauliTerm::z(1)],
+        vec![PauliTerm::y(1), PauliTerm::x(3)],
+    ];
+    let mut prep = Circuit::new(n, 1);
+    for q in 0..n {
+        prep.add_gate(Gate::Ry(0.4 + 0.3 * q as f64), &[q]);
+    }
+    prep.add_gate(Gate::Cx, &[0, 2]);
+
+    let mut writes = Circuit::new(n, 1);
+    writes.add_gate(Gate::Cx, &[2, 1]);
+    writes.add_gate(Gate::P(0.7), &[1]);
+    writes.add_gate(Gate::X, &[0]);
+    writes.add_gate(Gate::Y, &[3]);
+    writes.add_gate(Gate::Rx(0.9), &[2]);
+    writes.add_gate(Gate::Swap, &[0, 3]);
+    writes.add_gate(Gate::Rzz(0.6), &[0, 1]);
+    writes.add_measure(1, 0);
+    writes.add_gate(Gate::H, &[1]);
+    writes.add_gate(Gate::Cx, &[1, 3]);
+    writes.add_reset(3);
+    writes.add_gate(Gate::X, &[3]);
+
+    let mut sparse = run_sparse(&prep);
+    let mut sv = StatevectorBackend::new(42);
+    sim::run_on(&mut sv, &prep).unwrap();
+    for (step, inst) in writes.instructions.iter().enumerate() {
+        let fork = sparse.clone_logical();
+        let before = sparse.pauli_expectations(&observables).unwrap();
+        sparse.apply(inst).unwrap();
+        sv.apply(inst).unwrap();
+        let got = sparse.pauli_expectations(&observables).unwrap();
+        let want = sv.pauli_expectations(&observables).unwrap();
+        for (g, w) in got.iter().zip(&want) {
+            assert!((g - w).abs() < 1e-11, "step {step}: sparse={g} sv={w}");
+        }
+        for q in 0..n {
+            let got = sparse.reduced_density_matrix_1q(q).unwrap();
+            let want = sv.reduced_density_matrix_1q(q).unwrap();
+            assert!((got[1][0] - want[1][0]).norm() < 1e-11, "step {step} q{q}");
+        }
+        let forked = fork.pauli_expectations(&observables).unwrap();
+        for (f, b) in forked.iter().zip(&before) {
+            assert!((f - b).abs() < 1e-12, "step {step}: fork={f} before={b}");
+        }
+    }
+}
+
+#[test]
+fn test_wide_key_relabels_match_a_narrow_run() {
+    let logical = 6;
+    let build = |width: usize, place: &dyn Fn(usize) -> usize| {
+        let mut c = Circuit::new(width, 2);
+        for q in 0..4 {
+            c.add_gate(Gate::Ry(0.5 + 0.2 * q as f64), &[place(q)]);
+        }
+        for q in 0..logical - 1 {
+            c.add_gate(Gate::Cx, &[place(q), place(q + 1)]);
+            c.add_gate(Gate::Rz(0.3 + 0.1 * q as f64), &[place(q + 1)]);
+        }
+        c.add_gate(Gate::X, &[place(5)]);
+        c.add_gate(Gate::Y, &[place(4)]);
+        c.add_gate(Gate::Swap, &[place(0), place(5)]);
+        c.add_gate(
+            Gate::mcu(Gate::X.matrix_2x2(), 2),
+            &[place(1), place(5), place(3)],
+        );
+        c.add_gate(
+            Gate::Cu(Box::new(Gate::Y.matrix_2x2())),
+            &[place(2), place(4)],
+        );
+        c.add_measure(place(3), 0);
+        c.add_gate(Gate::Cx, &[place(5), place(3)]);
+        c.add_reset(place(1));
+        c.add_gate(Gate::H, &[place(1)]);
+        c.add_gate(Gate::Cx, &[place(1), place(4)]);
+        c.add_measure(place(4), 1);
+        c
+    };
+    let narrow = run_unfused(&build(logical, &|q| q));
+    assert!(narrow.entry_count() > 2);
+
+    for width in [100, 128, 200, 300] {
+        let place = move |q: usize| q * (width - 1) / (logical - 1);
+        let wide = run_unfused(&build(width, &place));
+        assert!(is_flat(&wide));
+        assert_eq!(wide.classical_results(), narrow.classical_results());
+        assert_eq!(wide.entry_count(), narrow.entry_count());
+        for (&key, &want) in narrow.state_u64() {
+            let bits: Vec<usize> = (0..logical)
+                .filter(|q| key >> q & 1 == 1)
+                .map(place)
+                .collect();
+            let got = if width <= 128 {
+                wide.state_u128()[&bits.iter().fold(0u128, |k, b| k | 1 << b)]
+            } else {
+                wide.state_wide()[&WideKey::from_bits(width, &bits)]
+            };
+            assert!((got - want).norm() < EPS, "{width}q key {key:b}");
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn test_normalize_is_bitwise_equal_across_thread_counts() {
+    let entries: Vec<(u64, Complex64)> = (0..100_021u64)
+        .map(|i| {
+            let x = i as f64;
+            let amp = Complex64::new((1.3 * x).sin(), (0.7 * x).cos() / (1.0 + x));
+            (i * 0x9E37_79B9, amp)
+        })
+        .collect();
+    assert!(entries.len() >= super::entries::MIN_ENTRIES_FOR_PAR_LIST);
+
+    let normalize = || -> Vec<u64> {
+        let mut b = SparseBackend::from_u64_entries(
+            64,
+            0,
+            42,
+            &ResolvedLimits::process_default(),
+            &entries,
+        )
+        .unwrap();
+        let mut bits = vec![b.normalize_state().unwrap().to_bits()];
+        // The lookup makes the second pass run on the map form.
+        b.state_u64();
+        b.normalize_state().unwrap();
+        assert!(!is_flat(&b));
+        bits.push(b.normalize_state().unwrap().to_bits());
+        for (key, _) in &entries {
+            let amp = b.state_u64()[key];
+            bits.extend([amp.re.to_bits(), amp.im.to_bits()]);
+        }
+        bits
+    };
+    let run = |threads: usize, held: bool| {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        pool.install(|| {
+            if held {
+                crate::backend::with_serial_kernels(normalize)
+            } else {
+                normalize()
+            }
+        })
+    };
+    let serial = run(1, false);
+    assert!(run(8, true) == serial, "serial kernels");
+    for threads in [2, 3, 8] {
+        for _ in 0..5 {
+            assert!(run(threads, false) == serial, "{threads} threads");
+        }
+    }
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn test_entry_updates_stay_on_a_worker_held_by_a_split_run() {
+    use std::collections::HashSet;
+    use std::sync::Mutex;
+    use std::thread::{ThreadId, current};
+
+    let list: Vec<(u64, Complex64)> = (0..1u64 << 17)
+        .map(|key| (key, Complex64::new(1.0, 0.0)))
+        .collect();
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.install(|| {
+        crate::backend::with_serial_kernels(|| {
+            let seen: Mutex<HashSet<ThreadId>> = Mutex::default();
+            let visit = || {
+                seen.lock().unwrap().insert(current().id());
+            };
+            let mut store = entries::EntryStore::from_list(list);
+            store.relabel(|key, _| {
+                visit();
+                *key ^= 1;
+            });
+            store.scale_each(|_, _| visit());
+            store.lookup();
+            store.scale_each(|_, _| visit());
+            assert!(!store.is_flat());
+            assert_eq!(seen.into_inner().unwrap(), HashSet::from([current().id()]));
+        });
+    });
+}

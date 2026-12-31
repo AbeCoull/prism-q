@@ -23,6 +23,8 @@ pub(super) trait BasisKey: Clone + Eq + Hash + Ord + Send + Sync + 'static {
     fn or_bit_assign(&mut self, q: usize);
     fn xor_bit(&self, q: usize) -> Self;
     fn xor_bit_assign(&mut self, q: usize);
+    /// Flip bit `q` when `flip` holds, without a branch on the data.
+    fn xor_bit_if(&mut self, q: usize, flip: bool);
     fn xor_mask(&self, mask: &Self) -> Self;
     fn xor_mask_assign(&mut self, mask: &Self);
     fn and_not(&self, mask: &Self) -> Self;
@@ -85,6 +87,11 @@ impl BasisKey for u64 {
     #[inline(always)]
     fn xor_bit_assign(&mut self, q: usize) {
         *self ^= 1u64 << q;
+    }
+
+    #[inline(always)]
+    fn xor_bit_if(&mut self, q: usize, flip: bool) {
+        *self ^= u64::from(flip) << q;
     }
 
     #[inline(always)]
@@ -172,6 +179,11 @@ impl BasisKey for u128 {
     #[inline(always)]
     fn xor_bit_assign(&mut self, q: usize) {
         *self ^= 1u128 << q;
+    }
+
+    #[inline(always)]
+    fn xor_bit_if(&mut self, q: usize, flip: bool) {
+        *self ^= u128::from(flip) << q;
     }
 
     #[inline(always)]
@@ -327,6 +339,11 @@ impl BasisKey for WideKey {
     #[inline(always)]
     fn xor_bit_assign(&mut self, q: usize) {
         self.words[q >> 6] ^= 1u64 << (q & 63);
+    }
+
+    #[inline(always)]
+    fn xor_bit_if(&mut self, q: usize, flip: bool) {
+        self.words[q >> 6] ^= u64::from(flip) << (q & 63);
     }
 
     #[inline]

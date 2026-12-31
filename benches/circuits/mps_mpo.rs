@@ -320,6 +320,47 @@ fn bench_mps_rdm(c: &mut Criterion) {
     group.finish();
 }
 
+// Fidelity between two chains in one site order: the cross environment plus both
+// norms, each a full sweep over the chain.
+fn bench_mps_overlap(c: &mut Criterion) {
+    let mut group = c.benchmark_group("mps/overlap");
+    configure_group(&mut group);
+
+    // The U(1) and Fermi-Hubbard chains are mostly exact zeros, which the dense rows
+    // never hold. The mixed row has a sparse chain on one side only.
+    // Only the bond 128 sites are large enough for faer to use several threads.
+    type Family = (fn(usize, usize, u64) -> Circuit, usize);
+    let dense: Family = (circuits::brickwork_circuit, 16);
+    let u1: Family = (u1_xxz_brickwork_circuit, 16);
+    let hubbard: Family = (multisym_fermi_hubbard_circuit, 8);
+    let rows = [
+        ("fidelity_b16", dense, dense, 32, 16),
+        ("fidelity_b64", dense, dense, 32, 64),
+        ("fidelity_b128", dense, dense, 20, 128),
+        ("fidelity_u1_b8", u1, u1, 32, 8),
+        ("fidelity_u1_b32", u1, u1, 32, 32),
+        ("fidelity_u1_b64", u1, u1, 32, 64),
+        ("fidelity_hubbard_b32", hubbard, hubbard, 32, 32),
+        ("fidelity_hubbard_dense_b32", hubbard, dense, 32, 32),
+    ];
+    for (label, left, right, n, bond) in rows {
+        let chain = |(circuit, layers): Family, seed: u64| {
+            let mut backend = MpsBackend::new(SEED, bond);
+            backend.init(n, 0).unwrap();
+            backend
+                .apply_instructions(&circuit(n, layers, seed).instructions)
+                .unwrap();
+            backend
+        };
+        let (left, right) = (chain(left, SEED), chain(right, SEED + 1));
+        group.bench_function(BenchmarkId::new(label, n), |b| {
+            b.iter(|| black_box(left.overlap_sq(&right).unwrap()));
+        });
+    }
+
+    group.finish();
+}
+
 // The routed family: per-layer random matchings keep the entangling gates
 // non-adjacent at real bond, so this row prices SWAP routing where the
 // other MPS rows cannot reach it. Shape pinned in
@@ -858,6 +899,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_mps_brickwork(c);
     bench_mps_lowent(c);
     bench_mps_rdm(c);
+    bench_mps_overlap(c);
     bench_mps_u1_xxz(c);
     bench_mps_multisym(c);
     bench_mps_matched(c);

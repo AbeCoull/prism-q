@@ -11,6 +11,7 @@
 mod dd;
 #[cfg(feature = "gpu")]
 mod gpu;
+mod remap;
 mod tsqr;
 
 use num_complex::Complex64;
@@ -26,6 +27,7 @@ use crate::error::{PrismError, ResourceKind, ResourceLimit, Result};
 use crate::gates::{Gate, swap_qubit_order_4x4};
 use crate::limits::{LimitSource, ResolvedLimits};
 use crate::pauli::{PauliAxis, PauliTerm};
+use remap::remap_gate_for_patch;
 use tsqr::{operator_schmidt_2q, tsqr_tall_skinny};
 
 const ZERO: Complex64 = Complex64::new(0.0, 0.0);
@@ -329,8 +331,9 @@ impl SuperSiteState {
         let (p0, _) = self.qubit_to_patch[targets[0]];
         if targets.iter().all(|&q| self.qubit_to_patch[q].0 == p0) {
             let offset = self.patch_offsets[p0];
+            let patch_width = self.patch_width(p0);
             let local_targets: SmallVec<[usize; 4]> = targets.iter().map(|&q| q - offset).collect();
-            let local_gate = remap_gate_for_patch(gate, offset);
+            let local_gate = remap_gate_for_patch(gate, offset, patch_width)?;
             self.pending[p0].push(Instruction::Gate {
                 gate: local_gate,
                 targets: local_targets,
@@ -389,12 +392,19 @@ impl SuperSiteState {
         Ok(())
     }
 
+    fn patch_width(&self, p: usize) -> usize {
+        self.patch_offsets
+            .get(p + 1)
+            .copied()
+            .unwrap_or(self.num_qubits())
+            - self.patch_offsets[p]
+    }
+
     fn flush_patch(&mut self, p: usize) -> Result<()> {
         if self.pending[p].is_empty() {
             return Ok(());
         }
-        let next = self.patch_offsets.get(p + 1).copied();
-        let b = next.unwrap_or(self.num_qubits()) - self.patch_offsets[p];
+        let b = self.patch_width(p);
         let mut local_circuit = Circuit::new(b, 0);
         local_circuit.instructions = std::mem::take(&mut self.pending[p]);
         let fused = fuse_circuit(&local_circuit, true);
@@ -904,27 +914,6 @@ fn check_memory_cap(cap: Option<usize>, required: usize, operation: &str) -> Res
         })));
     }
     Ok(())
-}
-
-fn remap_gate_for_patch(gate: &Gate, offset: usize) -> Gate {
-    if let Gate::QftBlock {
-        start,
-        num,
-        inverse,
-        swaps,
-        big_endian,
-    } = *gate
-    {
-        Gate::QftBlock {
-            start: start - offset as u8,
-            num,
-            inverse,
-            swaps,
-            big_endian,
-        }
-    } else {
-        gate.clone()
-    }
 }
 
 #[inline]

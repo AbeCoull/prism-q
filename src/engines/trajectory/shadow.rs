@@ -191,13 +191,21 @@ pub(crate) fn run_noisy_shadow_trajectories(
 
     let mut outcomes = vec![0u64; num_snapshots * n_words];
 
-    let run_one = |backend: &mut dyn Backend,
+    let run_one = |held: &mut Option<Box<dyn Backend>>,
                    suffix_circ: &mut Circuit,
                    snap: usize,
                    out_words: &mut [u64]|
      -> Result<()> {
         let shot_seed = crate::rng::mix_seed(seed, snap);
-        let _ = backend.reseed_for_shot(shot_seed);
+        let mut fresh_backend;
+        let backend: &mut dyn Backend =
+            if held.as_mut().is_some_and(|b| b.reseed_for_shot(shot_seed)) {
+                held.as_mut().unwrap().as_mut()
+            } else {
+                *held = None;
+                fresh_backend = backend_factory(shot_seed);
+                fresh_backend.as_mut()
+            };
         backend.init(n, circuit.num_classical_bits.max(1))?;
         let mut n_rng = noise_rng(shot_seed);
 
@@ -267,21 +275,21 @@ pub(crate) fn run_noisy_shadow_trajectories(
             .enumerate()
             .try_for_each_init(
                 || {
-                    let mut b = backend_factory(crate::rng::mix_seed(seed, 0));
-                    let _ = b.init(n, circuit.num_classical_bits.max(1));
-                    (b, Circuit::new(n, 0))
+                    (
+                        Some(backend_factory(crate::rng::mix_seed(seed, 0))),
+                        Circuit::new(n, 0),
+                    )
                 },
-                |(backend, suffix_circ), (snap, out_words)| {
-                    with_serial_kernels(|| run_one(backend.as_mut(), suffix_circ, snap, out_words))
+                |(held, suffix_circ), (snap, out_words)| {
+                    with_serial_kernels(|| run_one(held, suffix_circ, snap, out_words))
                 },
             )?;
     } else {
-        let mut backend = backend_factory(crate::rng::mix_seed(seed, 0));
-        backend.init(n, circuit.num_classical_bits.max(1))?;
+        let mut held = (num_snapshots > 0).then(|| backend_factory(crate::rng::mix_seed(seed, 0)));
         let mut suffix_circ = Circuit::new(n, 0);
         for snap in 0..num_snapshots {
             run_one(
-                backend.as_mut(),
+                &mut held,
                 &mut suffix_circ,
                 snap,
                 &mut outcomes[snap * n_words..(snap + 1) * n_words],
@@ -291,12 +299,11 @@ pub(crate) fn run_noisy_shadow_trajectories(
 
     #[cfg(not(feature = "parallel"))]
     {
-        let mut backend = backend_factory(crate::rng::mix_seed(seed, 0));
-        backend.init(n, circuit.num_classical_bits.max(1))?;
+        let mut held = (num_snapshots > 0).then(|| backend_factory(crate::rng::mix_seed(seed, 0)));
         let mut suffix_circ = Circuit::new(n, 0);
         for snap in 0..num_snapshots {
             run_one(
-                backend.as_mut(),
+                &mut held,
                 &mut suffix_circ,
                 snap,
                 &mut outcomes[snap * n_words..(snap + 1) * n_words],
@@ -309,5 +316,142 @@ pub(crate) fn run_noisy_shadow_trajectories(
             finish_local_pauli(n, num_snapshots, seed, bx, bz, outcomes, schedule, metadata)
         }
         None => finish_global_clifford(n, num_snapshots, seed, outcomes, metadata),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::stabilizer::StabilizerBackend;
+    use crate::circuit::noise::{NoiseChannel, NoiseEvent};
+    use crate::engines::shadow::storage::ShadowData;
+    use crate::limits::ResolvedLimits;
+    use crate::pauli::PauliTerm;
+
+    fn noisy_clifford_circuit_and_model() -> (Circuit, NoiseModel) {
+        let mut c = Circuit::new(4, 0);
+        c.add_gate(Gate::H, &[0]);
+        c.add_gate(Gate::Cx, &[0, 1]);
+        c.add_gate(Gate::H, &[2]);
+        c.add_gate(Gate::Cx, &[2, 3]);
+        c.add_gate(Gate::Cx, &[1, 2]);
+
+        let mut after_gate = vec![Vec::new(); c.noise_slot_count()];
+        after_gate[0].push(NoiseEvent {
+            qubits: smallvec![0],
+            channel: NoiseChannel::Depolarizing { p: 0.05 },
+        });
+        after_gate[1].push(NoiseEvent {
+            qubits: smallvec![0, 1],
+            channel: NoiseChannel::TwoQubitDepolarizing { p: 0.04 },
+        });
+        after_gate[4].push(NoiseEvent {
+            qubits: smallvec![1, 2],
+            channel: NoiseChannel::TwoQubitDepolarizing { p: 0.04 },
+        });
+        let noise = NoiseModel {
+            after_gate,
+            readout: Vec::new(),
+        };
+        (c, noise)
+    }
+
+    fn run_stab_shadow(
+        circuit: &Circuit,
+        noise: &NoiseModel,
+        ensemble: &ShadowEnsemble,
+        num_snapshots: usize,
+        seed: u64,
+        force_serial: bool,
+    ) -> ClassicalShadow {
+        let limits = ResolvedLimits::process_default();
+        let metadata =
+            RunMetadata::approximate(ResolvedBackend::Stabilizer).with_shots(num_snapshots);
+        run_noisy_shadow_trajectories(
+            move |s| Box::new(StabilizerBackend::with_limits(s, &limits)),
+            circuit,
+            Some(noise),
+            None,
+            ensemble,
+            num_snapshots,
+            seed,
+            force_serial,
+            ResolvedBackend::Stabilizer,
+            metadata,
+        )
+        .unwrap()
+    }
+
+    fn outcome_words(shadow: &ClassicalShadow) -> Vec<u64> {
+        let packed = match &shadow.data {
+            ShadowData::LocalPauli(d) => &d.outcomes,
+            ShadowData::GlobalClifford(d) => &d.outcomes,
+        };
+        (0..shadow.num_snapshots())
+            .flat_map(|s| packed.shot_words(s).iter().copied())
+            .collect()
+    }
+
+    #[test]
+    fn noisy_shadow_stabilizer_serial_matches_default_path() {
+        let (c, noise) = noisy_clifford_circuit_and_model();
+        let seed = 0x51A7_B112;
+        let num_snapshots = 64;
+
+        for ensemble in [ShadowEnsemble::LocalPauli, ShadowEnsemble::GlobalClifford] {
+            let serial = run_stab_shadow(&c, &noise, &ensemble, num_snapshots, seed, true);
+            let default = run_stab_shadow(&c, &noise, &ensemble, num_snapshots, seed, false);
+            assert_eq!(outcome_words(&serial), outcome_words(&default));
+
+            let zz = [PauliTerm::z(0), PauliTerm::z(1)];
+            let est_serial = serial.estimate_pauli(&zz, 4).unwrap();
+            let est_default = default.estimate_pauli(&zz, 4).unwrap();
+            assert_eq!(est_serial, est_default);
+        }
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn noisy_shadow_stabilizer_identical_across_single_and_multi_thread_pools() {
+        let (c, noise) = noisy_clifford_circuit_and_model();
+        let seed = 0xC0FF_EE42;
+        let num_snapshots = 128;
+
+        let pool_1 = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let pool_4 = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+
+        for ensemble in [ShadowEnsemble::LocalPauli, ShadowEnsemble::GlobalClifford] {
+            let s1 = pool_1
+                .install(|| run_stab_shadow(&c, &noise, &ensemble, num_snapshots, seed, false));
+            let s4 = pool_4
+                .install(|| run_stab_shadow(&c, &noise, &ensemble, num_snapshots, seed, false));
+
+            assert_eq!(
+                outcome_words(&s1),
+                outcome_words(&s4),
+                "1-thread and 4-thread pools produced different outcomes for {}",
+                s1.ensemble_name()
+            );
+
+            for obs in [
+                vec![PauliTerm::z(0), PauliTerm::z(1)],
+                vec![
+                    PauliTerm::x(0),
+                    PauliTerm::x(1),
+                    PauliTerm::x(2),
+                    PauliTerm::x(3),
+                ],
+            ] {
+                let e1 = s1.estimate_pauli(&obs, 8).unwrap();
+                let e4 = s4.estimate_pauli(&obs, 8).unwrap();
+                assert_eq!(e1, e4);
+            }
+        }
     }
 }

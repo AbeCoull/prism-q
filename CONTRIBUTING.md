@@ -81,6 +81,8 @@ binary's tests in one process.
 To rerun a few tests after an edit, add `--cargo-profile quick`, which skips optimizing the
 crate: `cargo nextest run --cargo-profile quick --features parallel --lib -E 'test(fusion)'`.
 It builds several times faster and runs slower, so keep it off the full suite.
+Unoptimized frames are larger, so set `RUST_MIN_STACK=8388608` if a test aborts with a
+stack overflow there.
 
 The GPU golden tests (`--test golden_gpu --test golden_gpu_density_matrix` under
 `--features "parallel gpu"`) fail without a CUDA device. On a host without a card, set

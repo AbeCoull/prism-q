@@ -2942,3 +2942,187 @@ fn diagonal_split_preserved_on_qaoa_and_cz_grid_queries() {
         raw_unsplit_peak
     );
 }
+
+#[test]
+fn non_unitary_apply_1q_matrix_normalizes_probabilities_subset_and_sampling() {
+    let theta = 0.6_f64;
+    let mut tn = TensorNetworkBackend::new(42);
+    tn.init(3, 0).unwrap();
+    tn.apply(&Instruction::Gate {
+        gate: Gate::H,
+        targets: smallvec::smallvec![0],
+    })
+    .unwrap();
+    tn.apply(&Instruction::Gate {
+        gate: Gate::Cx,
+        targets: smallvec::smallvec![0, 1],
+    })
+    .unwrap();
+    tn.apply(&Instruction::Gate {
+        gate: Gate::Ry(theta),
+        targets: smallvec::smallvec![2],
+    })
+    .unwrap();
+
+    // Shrink and project q0 onto |0>: kills q0 == 1 (so |111> has probability 0)
+    // and leaves raw squared norm S = 0.125.
+    let proj_half = [
+        [Complex64::new(0.5, 0.0), Complex64::new(0.0, 0.0)],
+        [Complex64::new(0.0, 0.0), Complex64::new(0.0, 0.0)],
+    ];
+    tn.apply_1q_matrix(0, &proj_half).unwrap();
+
+    let raw_norm_sq: f64 = tn
+        .export_statevector()
+        .unwrap()
+        .iter()
+        .map(Complex64::norm_sqr)
+        .sum();
+    assert!((raw_norm_sq - 0.125).abs() < EPS, "raw norm {raw_norm_sq}");
+
+    let p0 = (0.5 * theta).cos().powi(2);
+    let p1 = (0.5 * theta).sin().powi(2);
+    let expected = [p0, 0.0, 0.0, 0.0, p1, 0.0, 0.0, 0.0];
+
+    let probs = tn.probabilities().unwrap();
+    assert!((probs.iter().sum::<f64>() - 1.0).abs() < EPS);
+    assert_probs_close(&probs, &expected, EPS);
+
+    // Full-register subset_probabilities must normalize identically to probabilities().
+    let full_id = tn.subset_probabilities(&[0, 1, 2]).unwrap();
+    assert!((full_id.iter().sum::<f64>() - 1.0).abs() < EPS);
+    assert_probs_close(&full_id, &expected, EPS);
+
+    let full_rev = tn.subset_probabilities(&[2, 1, 0]).unwrap();
+    let expected_rev = [p0, p1, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+    assert!((full_rev.iter().sum::<f64>() - 1.0).abs() < EPS);
+    assert_probs_close(&full_rev, &expected_rev, EPS);
+
+    // Sampling must not dump missing probability weight (1 - S) onto |111>.
+    let samples = tn.sample_basis_states(500, 42).unwrap();
+    for shot in 0..500 {
+        assert!(
+            !samples.bit(shot, 0) && !samples.bit(shot, 1),
+            "shot {shot} sampled impossible state (q0={}, q1={}, q2={})",
+            samples.bit(shot, 0),
+            samples.bit(shot, 1),
+            samples.bit(shot, 2)
+        );
+    }
+
+    // Scaling above unit norm (S > 1) must also normalize to 1.
+    let mut scaled = TensorNetworkBackend::new(42);
+    scaled.init(2, 0).unwrap();
+    scaled
+        .apply(&Instruction::Gate {
+            gate: Gate::H,
+            targets: smallvec::smallvec![0],
+        })
+        .unwrap();
+    let scale_two = [
+        [Complex64::new(2.0, 0.0), Complex64::new(0.0, 0.0)],
+        [Complex64::new(0.0, 0.0), Complex64::new(2.0, 0.0)],
+    ];
+    scaled.apply_1q_matrix(0, &scale_two).unwrap();
+    let scaled_probs = scaled.probabilities().unwrap();
+    assert!((scaled_probs.iter().sum::<f64>() - 1.0).abs() < EPS);
+    assert_probs_close(&scaled_probs, &[0.5, 0.5, 0.0, 0.0], EPS);
+
+    // Zero-norm state must return all zeros safely without NaN or Inf.
+    let mut zeroed = TensorNetworkBackend::new(42);
+    zeroed.init(2, 0).unwrap();
+    let proj_one = [
+        [Complex64::new(0.0, 0.0), Complex64::new(0.0, 0.0)],
+        [Complex64::new(0.0, 0.0), Complex64::new(1.0, 0.0)],
+    ];
+    zeroed.apply_1q_matrix(0, &proj_one).unwrap();
+    let zero_probs = zeroed.probabilities().unwrap();
+    assert!(zero_probs.iter().all(|&p| p == 0.0));
+    let zero_full = zeroed.subset_probabilities(&[0, 1]).unwrap();
+    assert!(zero_full.iter().all(|&p| p == 0.0));
+}
+
+#[test]
+fn bounded_truncation_normalizes_probabilities_subset_and_sampling() {
+    // Two 2-qubit entangled pairs (0,1) and (2,3) joined by a 4-qubit unitary
+    // U = cos(phi) I - i sin(phi) X^{\otimes 4}, plus an untouched qubit 4 in |0>.
+    // Any first contraction of (0,1) or (2,3) with U has rank 6 (64 elements),
+    // exceeding max_tn_peak_qubits(5) (32 elements), while the final 5-qubit
+    // statevector fits in 32 elements. Bounded truncation splits U across the
+    // cut, dropping singular weight (leaving raw ||psi||^2 < 1) while qubit 4
+    // remains |0> so |11111> has zero true weight.
+    let n = 5usize;
+    let dim4 = 16usize;
+    let phi = 0.7_f64;
+    let mut u_mat = vec![Complex64::new(0.0, 0.0); dim4 * dim4];
+    for row in 0..dim4 {
+        u_mat[row * dim4 + row] = Complex64::new(phi.cos(), 0.0);
+        u_mat[row * dim4 + (row ^ 0b1111)] = Complex64::new(0.0, -phi.sin());
+    }
+    let u_gate = Gate::unitary(u_mat, 4).unwrap();
+
+    let mut c = Circuit::new(n, 0);
+    // Put equal 1/4 probability on every basis state of (0,1) and (2,3) so any
+    // rank-2 truncation across the cut preserves ~0.5 norm (strictly in (0, 1)).
+    c.add_gate(Gate::H, &[0]);
+    c.add_gate(Gate::H, &[1]);
+    c.add_gate(Gate::Rzz(0.7), &[0, 1]);
+    c.add_gate(Gate::H, &[2]);
+    c.add_gate(Gate::H, &[3]);
+    c.add_gate(Gate::Rzz(0.9), &[2, 3]);
+    c.add_gate(u_gate, &[0, 1, 2, 3]);
+
+    let limits = ResolvedLimits::resolve(Some(
+        &crate::Limits::new()
+            .max_tn_peak_qubits(5)
+            .max_tn_slices(1024),
+    ));
+    let mut tn = TensorNetworkBackend::with_limits(42, Some(0.6), &limits);
+    tn.init(n, 0).unwrap();
+    for inst in &c.instructions {
+        tn.apply(inst).unwrap();
+    }
+    assert!(
+        tn.is_unitary.iter().all(|&u| u),
+        "fixture must be purely unitary so norm loss comes strictly from truncation"
+    );
+
+    let raw_amps = tn.export_statevector().unwrap();
+    let raw_norm_sq: f64 = raw_amps.iter().map(Complex64::norm_sqr).sum();
+    assert!(
+        tn.truncation_discarded() > 0.0,
+        "fixture must truncate under bounded tolerance"
+    );
+    assert!(
+        raw_norm_sq > 0.0 && raw_norm_sq < 0.99,
+        "expected truncated squared norm strictly below 1, got {raw_norm_sq}"
+    );
+
+    let probs = tn.probabilities().unwrap();
+    assert!(
+        (probs.iter().sum::<f64>() - 1.0).abs() < EPS,
+        "probabilities sum {} != 1",
+        probs.iter().sum::<f64>()
+    );
+    let expected: Vec<f64> = raw_amps
+        .iter()
+        .map(|a| a.norm_sqr() / raw_norm_sq)
+        .collect();
+    assert_probs_close(&probs, &expected, EPS);
+
+    let all_qubits: Vec<usize> = (0..n).collect();
+    let full_subset = tn.subset_probabilities(&all_qubits).unwrap();
+    assert!((full_subset.iter().sum::<f64>() - 1.0).abs() < EPS);
+    assert_probs_close(&full_subset, &expected, EPS);
+
+    // Without normalization, fraction (1 - raw_norm_sq) of shots would be
+    // clamped onto |11...1>, setting the untouched top qubit to 1.
+    let samples = tn.sample_basis_states(500, 42).unwrap();
+    for shot in 0..500 {
+        assert!(
+            !samples.bit(shot, n - 1),
+            "shot {shot} sampled impossible |1> on untouched qubit {}",
+            n - 1
+        );
+    }
+}

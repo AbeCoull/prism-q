@@ -988,7 +988,7 @@ impl TensorNetworkBackend {
 
         let mut probs: Vec<f64> = ordered.data.iter().map(|z| z.re.max(0.0)).collect();
         let sum: f64 = probs.iter().sum();
-        if sum > NORM_CLAMP_MIN {
+        if sum > NORM_CLAMP_MIN && sum.is_finite() {
             let inv = 1.0 / sum;
             for p in &mut probs {
                 *p *= inv;

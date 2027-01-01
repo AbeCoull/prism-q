@@ -172,16 +172,33 @@ impl Backend for TensorNetworkBackend {
     fn probabilities(&self) -> Result<Vec<f64>> {
         tensor_probability_len(self.name(), self.num_qubits, &self.limits)?;
         let amplitudes = self.contract_to_statevector()?;
+        let norm_sq = crate::backend::state_norm_sqr(&amplitudes);
+        let scale = if norm_sq > crate::backend::NORM_CLAMP_MIN && norm_sq.is_finite() {
+            1.0 / norm_sq
+        } else {
+            1.0
+        };
         let mut probs = vec![0.0_f64; amplitudes.len()];
         #[cfg(feature = "parallel")]
         if amplitudes.len() >= MIN_PAR_ELEMS {
-            amplitudes
-                .par_chunks(MIN_PAR_ELEMS)
-                .zip(probs.par_chunks_mut(MIN_PAR_ELEMS))
-                .for_each(|(src, dst)| simd::norm_sqr_to_slice(src, dst));
+            if scale == 1.0 {
+                amplitudes
+                    .par_chunks(MIN_PAR_ELEMS)
+                    .zip(probs.par_chunks_mut(MIN_PAR_ELEMS))
+                    .for_each(|(src, dst)| simd::norm_sqr_to_slice(src, dst));
+            } else {
+                amplitudes
+                    .par_chunks(MIN_PAR_ELEMS)
+                    .zip(probs.par_chunks_mut(MIN_PAR_ELEMS))
+                    .for_each(|(src, dst)| simd::norm_sqr_to_slice_scaled(src, dst, scale));
+            }
             return Ok(probs);
         }
-        simd::norm_sqr_to_slice(&amplitudes, &mut probs);
+        if scale == 1.0 {
+            simd::norm_sqr_to_slice(&amplitudes, &mut probs);
+        } else {
+            simd::norm_sqr_to_slice_scaled(&amplitudes, &mut probs, scale);
+        }
         Ok(probs)
     }
 

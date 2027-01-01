@@ -180,6 +180,7 @@ impl MpsBackend {
         if normalize {
             self.project_site_outcome(site, out_idx, weights);
         } else {
+            self.mark_mutated();
             let t = &mut self.sites[site];
             let br = t.bond_right;
             let zeroed = 1 - out_idx;
@@ -219,6 +220,7 @@ impl MpsBackend {
                 message: format!("cannot normalize MPS with squared norm {norm_sq:.3e}"),
             });
         }
+        self.mark_mutated();
         let scale = Complex64::new(1.0 / norm_sq.sqrt(), 0.0);
         for v in &mut self.sites[site].data {
             *v *= scale;

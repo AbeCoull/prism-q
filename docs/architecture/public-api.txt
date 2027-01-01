@@ -521,11 +521,12 @@ pub struct prism_q::backend::stabilizer::StabilizerBackend
 impl prism_q::backend::stabilizer::StabilizerBackend
 pub fn prism_q::backend::stabilizer::StabilizerBackend::conjugate_pauli(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<(alloc::vec::Vec<prism_q::PauliTerm>, i8)>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::conjugate_pauli_inverse(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<(alloc::vec::Vec<prism_q::PauliTerm>, i8)>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::invert_tableau(&self) -> prism_q::error::Result<Self>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::inverted_basis_state(&self, &[u64]) -> prism_q::error::Result<Self>
+impl prism_q::backend::stabilizer::StabilizerBackend
 pub fn prism_q::backend::stabilizer::StabilizerBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::export_tableau(&self) -> prism_q::error::Result<(alloc::vec::Vec<u64>, alloc::vec::Vec<bool>)>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::init_from_tableau(&mut self, usize, alloc::vec::Vec<u64>, alloc::vec::Vec<bool>, usize) -> prism_q::error::Result<()>
-pub fn prism_q::backend::stabilizer::StabilizerBackend::invert_tableau(&self) -> prism_q::error::Result<Self>
-pub fn prism_q::backend::stabilizer::StabilizerBackend::inverted_basis_state(&self, &[u64]) -> prism_q::error::Result<Self>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::new(u64) -> Self
 pub fn prism_q::backend::stabilizer::StabilizerBackend::new_lazy(u64) -> Self
 pub fn prism_q::backend::stabilizer::StabilizerBackend::random_clifford(usize, u64) -> Self
@@ -7443,11 +7444,12 @@ pub struct prism_q::StabilizerBackend
 impl prism_q::backend::stabilizer::StabilizerBackend
 pub fn prism_q::backend::stabilizer::StabilizerBackend::conjugate_pauli(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<(alloc::vec::Vec<prism_q::PauliTerm>, i8)>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::conjugate_pauli_inverse(&self, &[prism_q::PauliTerm]) -> prism_q::error::Result<(alloc::vec::Vec<prism_q::PauliTerm>, i8)>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::invert_tableau(&self) -> prism_q::error::Result<Self>
+pub fn prism_q::backend::stabilizer::StabilizerBackend::inverted_basis_state(&self, &[u64]) -> prism_q::error::Result<Self>
+impl prism_q::backend::stabilizer::StabilizerBackend
 pub fn prism_q::backend::stabilizer::StabilizerBackend::export_statevector(&self) -> prism_q::error::Result<alloc::vec::Vec<num_complex::Complex64>>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::export_tableau(&self) -> prism_q::error::Result<(alloc::vec::Vec<u64>, alloc::vec::Vec<bool>)>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::init_from_tableau(&mut self, usize, alloc::vec::Vec<u64>, alloc::vec::Vec<bool>, usize) -> prism_q::error::Result<()>
-pub fn prism_q::backend::stabilizer::StabilizerBackend::invert_tableau(&self) -> prism_q::error::Result<Self>
-pub fn prism_q::backend::stabilizer::StabilizerBackend::inverted_basis_state(&self, &[u64]) -> prism_q::error::Result<Self>
 pub fn prism_q::backend::stabilizer::StabilizerBackend::new(u64) -> Self
 pub fn prism_q::backend::stabilizer::StabilizerBackend::new_lazy(u64) -> Self
 pub fn prism_q::backend::stabilizer::StabilizerBackend::random_clifford(usize, u64) -> Self

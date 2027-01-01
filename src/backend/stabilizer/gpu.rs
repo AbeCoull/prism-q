@@ -39,9 +39,11 @@ impl StabilizerBackend {
         self.qubit_active = Vec::new();
         self.total_weight = 0;
         self.sgi_max_active = 0;
+        let want_lazy = self.lazy_destab;
         if n == 0 {
             self.lazy_destab = false;
         }
+        self.unitary_tracked = !want_lazy;
         self.gate_row_start = if self.lazy_destab { n } else { 0 };
         self.gpu_tableau = Some(tableau);
         self.pending_gpu_ops.clear();
@@ -64,6 +66,7 @@ impl StabilizerBackend {
         kernels::rowops::materialize_destabilizers(&mut xz, &mut phase, self.n, self.num_words);
         tableau.copy_from_host(&xz, &phase)?;
         self.lazy_destab = false;
+        self.unitary_tracked = false;
         self.gate_row_start = 0;
         Ok(())
     }
@@ -382,6 +385,7 @@ impl StabilizerBackend {
         cpu.xz = xz;
         cpu.phase = phase;
         cpu.lazy_destab = self.lazy_destab;
+        cpu.unitary_tracked = self.unitary_tracked;
         cpu.gate_row_start = self.gate_row_start;
         for chunk in self.pending_gpu_ops.as_chunks::<CLIFOP_STRIDE>().0 {
             let opcode = chunk[0];

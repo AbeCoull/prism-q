@@ -68,6 +68,7 @@ pub mod random_clifford;
 mod session_ops;
 #[cfg(test)]
 mod tests;
+mod unitary;
 use kernels::{MIN_WORDS_FOR_BATCH, rowmul_words};
 
 #[cfg(feature = "gpu")]
@@ -104,6 +105,11 @@ pub struct StabilizerBackend {
     /// while the index is live, so a bulk entry rebuilds before consulting them.
     pub(super) sgi_stale: bool,
     pub(super) lazy_destab: bool,
+    /// True while rows `0..n` and `n..2n` track the full Clifford unitary
+    /// (`U X_q U^dagger` and `U Z_q U^dagger`). Cleared when lazy destabilizer
+    /// mode is enabled, and remains false after materialization because
+    /// Gaussian elimination rebuilds a state-equivalent basis rather than `U`.
+    pub(super) unitary_tracked: bool,
     pub(super) gate_row_start: usize,
     pub(super) col_scratch: kernels::colmajor::ColumnScratch,
     pub(super) limits: ResolvedLimits,
@@ -153,6 +159,7 @@ impl Clone for StabilizerBackend {
             sgi_max_active: self.sgi_max_active,
             sgi_stale: self.sgi_stale,
             lazy_destab: self.lazy_destab,
+            unitary_tracked: self.unitary_tracked,
             gate_row_start: self.gate_row_start,
             col_scratch: kernels::colmajor::ColumnScratch::default(),
             limits: self.limits,
@@ -186,6 +193,7 @@ impl StabilizerBackend {
         self.forced_outcome = None;
         self.sgi_uncapped = false;
         self.lazy_destab = lazy;
+        self.unitary_tracked = !lazy;
     }
 
     pub(crate) fn with_limits(seed: u64, limits: &ResolvedLimits) -> Self {
@@ -206,6 +214,7 @@ impl StabilizerBackend {
             sgi_max_active: 0,
             sgi_stale: false,
             lazy_destab: false,
+            unitary_tracked: true,
             gate_row_start: 0,
             col_scratch: kernels::colmajor::ColumnScratch::default(),
             limits: *limits,
@@ -264,6 +273,7 @@ impl StabilizerBackend {
         }
 
         self.lazy_destab = false;
+        self.unitary_tracked = !want_lazy;
         self.gate_row_start = 0;
         self.finish_host_init(num_classical_bits);
         if want_lazy {
@@ -326,6 +336,7 @@ impl StabilizerBackend {
         self.xz = words;
         self.phase = phases;
         self.gate_row_start = if self.lazy_destab { n } else { 0 };
+        self.unitary_tracked = !self.lazy_destab;
         if n >= SGI_MIN_QUBITS {
             self.qubit_active.resize_with(n, Vec::new);
             self.rebuild_qubit_active();
@@ -405,12 +416,19 @@ impl StabilizerBackend {
     /// Create a backend that starts in lazy destabilizer mode: gates update only
     /// the stabilizer rows until a measurement or reset materializes the
     /// destabilizers.
+    ///
+    /// Lazy mode tracks only the stabilizer state (not the full Clifford
+    /// unitary `U`), so unitary-tableau queries ([`Self::conjugate_pauli`],
+    /// [`Self::conjugate_pauli_inverse`], [`Self::invert_tableau`],
+    /// [`Self::inverted_basis_state`]) return `BackendUnsupported`. Use
+    /// [`Self::new`] when unitary conjugation or tableau inversion is needed.
     pub fn new_lazy(seed: u64) -> Self {
         Self::new(seed).with_lazy_destab()
     }
 
     pub(crate) fn with_lazy_destab(mut self) -> Self {
         self.lazy_destab = true;
+        self.unitary_tracked = false;
         self
     }
 
@@ -424,6 +442,7 @@ impl StabilizerBackend {
     /// it installs takes the identity generators' supports as read rather than
     /// scanning the rows.
     pub(crate) fn enable_lazy_destab(&mut self) {
+        self.unitary_tracked = false;
         if self.lazy_destab || self.n == 0 {
             return;
         }
@@ -461,6 +480,7 @@ impl StabilizerBackend {
             self.num_words,
         );
         self.lazy_destab = false;
+        self.unitary_tracked = false;
         self.gate_row_start = 0;
         if sgi_live {
             // Materialization replaced the stabilizer half with its reduced
@@ -500,6 +520,7 @@ impl StabilizerBackend {
             cpu.phase = phase;
             cpu.classical_bits = vec![false; self.classical_bits.len().max(1)];
             cpu.lazy_destab = false;
+            cpu.unitary_tracked = self.unitary_tracked && !self.lazy_destab;
             cpu.gate_row_start = 0;
             cpu.sgi_stale = true;
             return Ok(cpu);
@@ -528,6 +549,7 @@ impl StabilizerBackend {
         self.classical_bits.fill(false);
         self.forced_outcome = None;
         self.lazy_destab = false;
+        self.unitary_tracked = source.unitary_tracked;
         self.gate_row_start = 0;
         self.sgi_stale = true;
         self.qubit_active.clear();
@@ -550,65 +572,6 @@ impl StabilizerBackend {
             }
         }
         std::mem::swap(&mut self.rng, rng);
-    }
-
-    /// Forward symplectic Heisenberg conjugation `U P U^dagger` of a Pauli string
-    /// using this tableau's generators, returning `(conjugated_terms, sign)` with
-    /// `sign in {-1, +1}`.
-    pub fn conjugate_pauli(&self, pauli: &[PauliTerm]) -> Result<(Vec<PauliTerm>, i8)> {
-        let (xz, phase) = self.rows_with_destabilizers()?;
-        let nw = self.num_words;
-        let mut term = vec![0u64; 2 * nw];
-        kernels::rowops::pack_pauli_string(pauli, self.n, nw, &mut term)?;
-        let mut out = vec![0u64; 2 * nw];
-        let neg = kernels::rowops::conjugate_pauli_packed(
-            &xz,
-            &phase,
-            self.n,
-            nw,
-            &term[..nw],
-            &term[nw..],
-            &mut out,
-        );
-        let terms = kernels::rowops::unpack_pauli_string(&out[..nw], &out[nw..], self.n);
-        Ok((terms, if neg { -1 } else { 1 }))
-    }
-
-    /// Inverse symplectic Heisenberg conjugation `U^dagger P U` of a Pauli string.
-    pub fn conjugate_pauli_inverse(&self, pauli: &[PauliTerm]) -> Result<(Vec<PauliTerm>, i8)> {
-        let inv = self.invert_tableau()?;
-        inv.conjugate_pauli(pauli)
-    }
-
-    /// Invert this Clifford unitary tableau `T(U)` into `T(U^dagger)` via exact
-    /// symplectic inversion `S^{-1} = Omega S^T Omega` and phase resolution.
-    pub fn invert_tableau(&self) -> Result<Self> {
-        let (xz, phase) = self.rows_with_destabilizers()?;
-        let (inv_xz, inv_phase) =
-            kernels::rowops::invert_unitary_tableau(&xz, &phase, self.n, self.num_words);
-        let mut out = Self::with_limits(0, &self.limits);
-        out.n = self.n;
-        out.num_words = self.num_words;
-        out.xz = inv_xz;
-        out.phase = inv_phase;
-        out.classical_bits = vec![false; self.classical_bits.len()];
-        out.lazy_destab = false;
-        out.gate_row_start = 0;
-        out.sgi_stale = true;
-        Ok(out)
-    }
-
-    /// Construct the inverted stabilizer state `U^dagger |b>` directly from this
-    /// unitary tableau `T(U)` and bit-packed outcome `outcome_bits`.
-    pub fn inverted_basis_state(&self, outcome_bits: &[u64]) -> Result<Self> {
-        let mut inv = self.invert_tableau()?;
-        for q in 0..self.n {
-            let w = q >> 6;
-            if w < outcome_bits.len() && ((outcome_bits[w] >> (q & 63)) & 1) == 1 {
-                inv.phase[self.n + q] ^= true;
-            }
-        }
-        Ok(inv)
     }
 
     /// Sample an exact Haar-uniform `n`-qubit Clifford tableau via Bravyi-Maslov.
@@ -653,9 +616,12 @@ impl StabilizerBackend {
         true
     }
 
-    /// Tableau rows with current destabilizers, for a read-only query: the
-    /// host rows as they stand, a materialized copy under lazy destabilizers,
-    /// or the device tableau brought back with its queued gates applied.
+    /// State-equivalent tableau rows with current destabilizers, for a read-only
+    /// state query (`pauli_expectations`, `export_tableau`): the host rows as
+    /// they stand, a materialized copy under lazy destabilizers, or the device
+    /// tableau brought back with its queued gates applied. Materialization
+    /// preserves the stabilizer group (the state) but does not preserve a
+    /// unitary tableau `T(U)`; unitary queries use [`Self::unitary_tableau_rows`].
     fn rows_with_destabilizers(&self) -> Result<kernels::rowops::TableauRows<'_>> {
         #[cfg(feature = "gpu")]
         if self.gpu_tableau.is_some() {

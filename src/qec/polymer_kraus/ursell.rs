@@ -342,33 +342,34 @@ pub fn eval_coset_amplitude(
         );
     }
 
-    let check_gf2_vec = |a: usize| -> [u64; 3] {
-        let mut v = [0u64; 3];
+    type Gf2Words = SmallVec<[u64; 4]>;
+    let gf2_words = code.m.div_ceil(64);
+    let xor_check_gf2_vec = |a: usize, v: &mut Gf2Words| {
         if let Some(pos) = code.full_to_indep[a] {
-            if pos < 192 {
-                v[pos >> 6] |= 1u64 << (pos & 63);
-            }
+            v[pos >> 6] ^= 1u64 << (pos & 63);
         } else if let Some((_, deps)) = code.redundant_deps.iter().find(|(r, _)| *r == a) {
             for &pos in deps {
-                if pos < 192 {
-                    v[pos >> 6] |= 1u64 << (pos & 63);
+                v[pos >> 6] ^= 1u64 << (pos & 63);
+            }
+        }
+    };
+    let check_gf2_vec = |a: usize| -> Gf2Words {
+        let mut v: Gf2Words = smallvec::smallvec![0u64; gf2_words];
+        xor_check_gf2_vec(a, &mut v);
+        v
+    };
+    let gf2_reduce = |v: &mut Gf2Words, basis: &[(usize, Gf2Words)]| -> bool {
+        for (piv, row) in basis {
+            if ((v[*piv >> 6] >> (*piv & 63)) & 1) != 0 {
+                for (vw, &rw) in v.iter_mut().zip(row.iter()) {
+                    *vw ^= rw;
                 }
             }
         }
-        v
+        v.iter().all(|&w| w == 0)
     };
-    let gf2_reduce = |v: &mut [u64; 3], basis: &[(usize, [u64; 3])]| -> bool {
-        for &(piv, row) in basis {
-            if ((v[piv >> 6] >> (piv & 63)) & 1) != 0 {
-                v[0] ^= row[0];
-                v[1] ^= row[1];
-                v[2] ^= row[2];
-            }
-        }
-        (v[0] | v[1] | v[2]) == 0
-    };
-    let gf2_build_rref = |in_core_buf: &mut [bool]| -> Vec<(usize, [u64; 3])> {
-        let mut basis: Vec<(usize, [u64; 3])> = Vec::new();
+    let gf2_build_rref = |in_core_buf: &mut [bool]| -> Vec<(usize, Gf2Words)> {
+        let mut basis: Vec<(usize, Gf2Words)> = Vec::new();
         for (a, slot) in in_core_buf.iter_mut().enumerate().take(m_full) {
             if !*slot {
                 continue;
@@ -378,18 +379,16 @@ pub fn eval_coset_amplitude(
                 *slot = false;
                 continue;
             }
-            let piv = if v[0] != 0 {
-                v[0].trailing_zeros() as usize
-            } else if v[1] != 0 {
-                64 + v[1].trailing_zeros() as usize
-            } else {
-                128 + v[2].trailing_zeros() as usize
-            };
+            let piv = v
+                .iter()
+                .enumerate()
+                .find_map(|(wi, &w)| (w != 0).then(|| (wi << 6) + w.trailing_zeros() as usize))
+                .expect("non-zero GF(2) vector has a pivot bit");
             for &mut (_, ref mut brow) in &mut basis {
                 if ((brow[piv >> 6] >> (piv & 63)) & 1) != 0 {
-                    brow[0] ^= v[0];
-                    brow[1] ^= v[1];
-                    brow[2] ^= v[2];
+                    for (bw, &vw) in brow.iter_mut().zip(v.iter()) {
+                        *bw ^= vw;
+                    }
                 }
             }
             basis.push((piv, v));
@@ -399,7 +398,7 @@ pub fn eval_coset_amplitude(
 
     let mut mv_pull_iter = 0usize;
     let (comps, mut peak_tw, tw_exceeded, active_core_frac, z0, mut core_ratio_cache) = loop {
-        let mut core_rref: Vec<(usize, [u64; 3])> = Vec::new();
+        let mut core_rref: Vec<(usize, Gf2Words)> = Vec::new();
         let (comps, mut peak_tw, tw_exceeded, core_prod_z0) = {
             let mut iter = 0usize;
             loop {
@@ -672,7 +671,8 @@ pub fn eval_coset_amplitude(
         type CoreRatioKey = (usize, SmallVec<[u16; 4]>, SmallVec<[u16; 4]>);
         let mut core_ratio_cache: HashMap<CoreRatioKey, Complex64> = HashMap::new();
         let dedup_mod_core = code.r_over > 0 && !core_rref.is_empty();
-        let mut seen_mod_core: HashSet<([u64; 3], SmallVec<[u16; 4]>)> = HashSet::new();
+        let mut seen_mod_core: HashSet<(Gf2Words, SmallVec<[u16; 4]>)> = HashSet::new();
+        let mut v_cl: Gf2Words = smallvec::smallvec![0u64; gf2_words];
         let mut best_heavy_cid: Option<usize> = None;
         let mut best_heavy_w = config.rho_thresh;
 
@@ -697,17 +697,14 @@ pub fn eval_coset_amplitude(
                 continue;
             }
             if dedup_mod_core && !cl.checks.is_empty() {
-                let mut v_cl = [0u64; 3];
+                v_cl.fill(0);
                 for &a in &cl.checks {
-                    let va = check_gf2_vec(a as usize);
-                    v_cl[0] ^= va[0];
-                    v_cl[1] ^= va[1];
-                    v_cl[2] ^= va[2];
+                    xor_check_gf2_vec(a as usize, &mut v_cl);
                 }
                 if gf2_reduce(&mut v_cl, &core_rref) {
                     continue;
                 }
-                if n <= 25 && !seen_mod_core.insert((v_cl, cl.bonds.clone())) {
+                if !seen_mod_core.insert((v_cl.clone(), cl.bonds.clone())) {
                     continue;
                 }
             }

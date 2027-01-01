@@ -19,7 +19,7 @@ use super::leakage::{
     eval_dense_logical_kraus, eval_leakage_round_transition, eval_multi_round_leakage_kraus,
     eval_multi_round_leakage_kraus_cached,
 };
-use super::leakage_basis::{LeakageSectorBasis, QutritRoundNoise};
+use super::leakage_basis::{LeakageSectorBasis, QutritRoundNoise, QutritUnitary};
 use super::leakage_union::{
     eval_distinct_jump_small_n_exact, eval_distinct_leak_jump_via_union_sector,
 };
@@ -1682,4 +1682,233 @@ fn test_core_elim_exact_scaling() {
     assert!((c.val - ONE).norm() < 1e-12);
     let mut scratch = CoreElimScratch::default();
     let _ = &mut scratch;
+}
+
+fn eval_2round_oracle_empty_sector_kraus(
+    code: &StabilizerCode,
+    noise: &QutritRoundNoise,
+    syndromes: &[Vec<u8>],
+) -> Vec<Complex64> {
+    let sv0 = build_code_logical_state(code, 0);
+    let sv1 = build_code_logical_state(code, 1);
+    let mut q_or0 = QutritStatevectorOracle::from_qubit_state(code.n, &sv0);
+    let mut q_or1 = QutritStatevectorOracle::from_qubit_state(code.n, &sv1);
+    for s_r in syndromes {
+        q_or0.apply_round(code, noise, s_r);
+        q_or1.apply_round(code, noise, s_r);
+    }
+    let d_last = code.canonical_destabilizer(syndromes.last().unwrap());
+    let fb0 = apply_pauli_op_to_sv(&d_last, &sv0);
+    let fb1 = apply_pauli_op_to_sv(&d_last, &sv1);
+    let sec_or0 = q_or0.extract_sector(&[]);
+    let sec_or1 = q_or1.extract_sector(&[]);
+    let mut k_or = vec![ZERO; 4];
+    for (col, sec_v) in [&sec_or0, &sec_or1].iter().enumerate() {
+        for (row, fb) in [&fb0, &fb1].iter().enumerate() {
+            let mut dot = ZERO;
+            for (&b, &k) in fb.iter().zip(sec_v.iter()) {
+                dot += b.conj() * k;
+            }
+            k_or[row * 2 + col] = dot;
+        }
+    }
+    k_or
+}
+
+#[test]
+fn test_steane_seepage_destabilizer_phase_matches_oracle() {
+    let code = StabilizerCode::steane().unwrap();
+    let mut neg_syndromes: Vec<Vec<u8>> = Vec::new();
+    for mask in 1usize..(1usize << code.m_full) {
+        let s: Vec<u8> = (0..code.m_full).map(|a| ((mask >> a) & 1) as u8).collect();
+        let ph = code.canonical_destabilizer(&s).phase_complex();
+        if (ph - Complex64::new(-1.0, 0.0)).norm() < 1e-12 {
+            neg_syndromes.push(s);
+            if neg_syndromes.len() == 2 {
+                break;
+            }
+        }
+    }
+    assert!(
+        !neg_syndromes.is_empty(),
+        "Steane code must have syndromes with d_out.phase_complex() == -1"
+    );
+
+    let edges = vec![(0, 1), (2, 3), (4, 5)];
+    let mut noise =
+        QutritRoundNoise::uniform(&code, 0.06, 0.04, 0.08, 0.0, 0.37, 0.23, &edges, 0.05, 0.61);
+    // Restrict leakage to 2 qubits (< d = 3) so max_leaked = 2 is exact with zero truncation.
+    for q in 0..2 {
+        noise.qutrit_unitaries[q] = QutritUnitary::drag_3axis(0.06, 0.04, 0.08, 0.30, 0.37, 0.23);
+    }
+    let topo = PolymerTopology::build(&code, &noise.bonds, 3, 4, 12);
+    let cfg_exact = UrsellConfig {
+        force_exact_core: true,
+        tw_max: 12,
+        ..UrsellConfig::default()
+    };
+
+    let s_r1 = vec![1u8, 0, 0, 0, 1, 0];
+    for (idx, s_r2) in neg_syndromes.iter().enumerate() {
+        let synds = [s_r1.clone(), s_r2.clone()];
+        let k_hpk =
+            eval_multi_round_leakage_kraus(&code, &noise, &topo, &synds, &[], 2, &cfg_exact)
+                .unwrap()
+                .to_dense_unscaled();
+        let k_or = eval_2round_oracle_empty_sector_kraus(&code, &noise, &synds);
+        let diff = max_mat_diff(&k_hpk, &k_or);
+        assert!(
+            diff < 1e-12,
+            "Steane 2-round seepage mismatch (case {idx}) vs 3^7 oracle: max_diff={diff:.3e}"
+        );
+    }
+}
+
+#[test]
+fn test_seepage_ordered_noncommuting_crosstalk_matches_oracle() {
+    let code = StabilizerCode::five_qubit().unwrap();
+    let bond_xx = CrosstalkBond::new(0, 1, PAULI_X, PAULI_X, 0.3);
+    let bond_zz = CrosstalkBond::new(1, 2, PAULI_Z, PAULI_Z, 0.4);
+    let bond_yy = CrosstalkBond::new(0, 1, PAULI_Y, PAULI_Y, 0.25);
+
+    let cfg_exact = UrsellConfig {
+        force_exact_core: true,
+        tw_max: 12,
+        ..UrsellConfig::default()
+    };
+    let synds = [vec![1u8, 0, 0, 1], vec![0u8, 1, 1, 0]];
+
+    for (label, bonds) in [
+        ("xx_then_zz", vec![bond_xx, bond_zz]),
+        ("zz_then_xx", vec![bond_zz, bond_xx]),
+        ("xx_zz_yy", vec![bond_xx, bond_zz, bond_yy]),
+    ] {
+        let mut noise =
+            QutritRoundNoise::uniform(&code, 0.05, 0.03, 0.07, 0.0, 0.41, 0.29, &[], 0.0, 0.73);
+        noise.bonds = bonds;
+        noise.schedule = vec![2, 0, 3, 1];
+        // Restrict leakage to 2 qubits (< d = 3) so max_leaked = 2 is exact with zero truncation.
+        for q in 0..2 {
+            noise.qutrit_unitaries[q] =
+                QutritUnitary::drag_3axis(0.05, 0.03, 0.07, 0.30, 0.41, 0.29);
+        }
+        let topo = PolymerTopology::build(&code, &noise.bonds, 3, 4, 12);
+        let k_hpk =
+            eval_multi_round_leakage_kraus(&code, &noise, &topo, &synds, &[], 2, &cfg_exact)
+                .unwrap()
+                .to_dense_unscaled();
+        let k_or = eval_2round_oracle_empty_sector_kraus(&code, &noise, &synds);
+        let diff = max_mat_diff(&k_hpk, &k_or);
+        assert!(
+            diff < 1e-12,
+            "[[5,1,3]] 2-round seepage non-commuting crosstalk mismatch ({label}): max_diff={diff:.3e}"
+        );
+    }
+}
+
+#[test]
+fn test_overcomplete_code_above_192_checks_gf2_words() {
+    for &n in &[196usize, 264usize] {
+        let m_indep = n - 1;
+        let defect_q = m_indep - 1;
+
+        let mut base_checks = Vec::with_capacity(m_indep);
+        for q in 0..m_indep {
+            base_checks.push(PauliOp::from_terms(n, &[(q, PAULI_Z)]));
+        }
+        let lx = vec![PauliOp::from_terms(n, &[(n - 1, PAULI_X)])];
+        let lz = vec![PauliOp::from_terms(n, &[(n - 1, PAULI_Z)])];
+
+        let mut over_checks = base_checks.clone();
+        over_checks.push(PauliOp::from_terms(n, &[(0, PAULI_Z), (defect_q, PAULI_Z)]));
+
+        let code_base = StabilizerCode::new(
+            format!("base-{n}q"),
+            n,
+            1,
+            base_checks,
+            Some((lx.clone(), lz.clone())),
+        )
+        .unwrap();
+        let code_over =
+            StabilizerCode::new(format!("over-{n}q"), n, 1, over_checks, Some((lx, lz))).unwrap();
+        assert_eq!(code_base.m, m_indep);
+        assert_eq!(code_base.r_over, 0);
+        assert_eq!(code_over.m, m_indep);
+        assert_eq!(code_over.r_over, 1);
+
+        let noise = CoherentRoundNoise::uniform_3axis_zz(n, 0.05, 0.03, 0.07, &[], 0.0);
+        let topo_base = PolymerTopology::build(&code_base, &[], 2, 0, 10);
+        let topo_over = PolymerTopology::build(&code_over, &[], 2, 0, 10);
+        let cfg = UrsellConfig {
+            r_max: 10,
+            rho_thresh: 0.25,
+            tw_max: 12,
+            k_max_chk: 2,
+            k_max_bond: 0,
+            force_exact_core: false,
+            force_pade: false,
+        };
+
+        let s_base = vec![0u8; code_base.m_full];
+        let s_over = vec![0u8; code_over.m_full];
+        let mut scratch = UrsellScratch::default();
+
+        // Single defect on defect_q (>= 192) pulls check defect_q into core; dual defect on
+        // (0, defect_q) pulls both plus redundant check Z_0 Z_{defect_q} into core so RREF
+        // must evict only the redundant check while keeping bulk checks at pos >= 192 intact.
+        for &(label, defects) in &[
+            ("single_high_pos", &[defect_q][..]),
+            ("dual_with_redundant_core", &[0usize, defect_q][..]),
+        ] {
+            let mut tau = vec![PAULI_I; n];
+            for &q in defects {
+                tau[q] = PAULI_X;
+            }
+
+            let out_base = eval_coset_amplitude(
+                &code_base,
+                &noise,
+                &topo_base,
+                &s_base,
+                &tau,
+                0,
+                &cfg,
+                &mut scratch,
+            );
+            let out_over = eval_coset_amplitude(
+                &code_over,
+                &noise,
+                &topo_over,
+                &s_over,
+                &tau,
+                0,
+                &cfg,
+                &mut scratch,
+            );
+
+            // Exact closed-form amplitude for disjoint Z_0..Z_{m-1} checks.
+            let mut exact = ScaledComplex::ONE;
+            for (q, &tq) in tau.iter().enumerate() {
+                let mut sum_q = noise.u_pauli[q][tq as usize];
+                if q < m_indep {
+                    let zp = super::pauli::PAULI_MUL_OP[PAULI_Z as usize][tq as usize];
+                    let zph = super::pauli::PAULI_MUL_PHASE[PAULI_Z as usize][tq as usize];
+                    sum_q += noise.u_pauli[q][zp as usize] * I_POW[zph as usize];
+                }
+                exact = exact.mul_complex(sum_q);
+            }
+
+            let ratio_bo = out_over.amplitude.div(out_base.amplitude).to_complex();
+            let ratio_ex = out_over.amplitude.div(exact).to_complex();
+            assert!(
+                (ratio_bo - ONE).norm() < 1e-12,
+                "overcomplete {n}q ({label}) diverged from non-redundant code: ratio={ratio_bo:?}"
+            );
+            assert!(
+                (ratio_ex - ONE).norm() < 1e-5,
+                "overcomplete {n}q ({label}) diverged from exact amplitude: ratio={ratio_ex:?}"
+            );
+        }
+    }
 }

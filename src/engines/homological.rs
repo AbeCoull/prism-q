@@ -152,13 +152,24 @@ fn collapse_onto_z(
 /// - C₁ = F₂^p (error location space)
 /// - C₂ = F₂^s (stabilizer space)
 /// - ∂₁ = E (the m×p error propagation matrix)
+///
+/// Mutually exclusive X/Y/Z outcomes within a single Pauli noise event are kept
+/// grouped so `noisy_marginals` computes the exact per-event attenuation factor
+/// `1 - 2 * sum_{b in S} p_b`.
 pub struct ErrorChainComplex {
-    /// E-matrix: m × p binary matrix. E[d][e] = 1 if error e flips measurement d.
-    e_matrix: F2DenseMatrix,
-    /// Error probabilities: p_total[e] = px + py + pz for error location e.
-    error_probs: Vec<f64>,
+    /// Packed `u64` words per measurement bitmask (`num_measurements.div_ceil(64)`).
+    m_words: usize,
+    /// Per-event bitmasks of measurements whose backward-propagated observable
+    /// has Z or Y on the event's qubit (anticommutes with X).
+    /// Event `e` occupies `x_sens[e * m_words .. (e + 1) * m_words]`.
+    x_sens: Vec<u64>,
+    /// Per-event bitmasks of measurements whose backward-propagated observable
+    /// has X or Y on the event's qubit (anticommutes with Z).
+    /// Event `e` occupies `z_sens[e * m_words .. (e + 1) * m_words]`.
+    z_sens: Vec<u64>,
+    /// Mutually exclusive per-Pauli probabilities `[px, py, pz]` for each event.
+    event_probs: Vec<[f64; 3]>,
     num_measurements: usize,
-    num_errors: usize,
     /// dim(im(∂₂) ∩ ker(∂₁)): trivial errors no final measurement detects
     boundary_dim: usize,
     /// dim(H₁) = dim(ker(∂₁)/im(∂₂)): independent logical error classes
@@ -193,10 +204,11 @@ impl ErrorChainComplex {
             let (boundary_dim, homology_dim) =
                 Self::compute_boundary_space(circuit, circuit.num_qubits);
             return Ok(Self {
-                e_matrix: F2DenseMatrix::new(0, 0),
-                error_probs: Vec::new(),
+                m_words: 0,
+                x_sens: Vec::new(),
+                z_sens: Vec::new(),
+                event_probs: Vec::new(),
                 num_measurements: 0,
-                num_errors: 0,
                 boundary_dim,
                 homology_dim,
             });
@@ -209,47 +221,37 @@ impl ErrorChainComplex {
         let mut z_packed: Vec<Vec<u64>> = vec![vec![0u64; m_words]; n];
         let mut sign_packed = vec![0u64; m_words];
 
-        let mut error_probs = Vec::new();
-        let mut e_cols: Vec<Vec<u64>> = Vec::new();
+        let mut event_probs = Vec::new();
+        let mut event_x_sens = Vec::new();
+        let mut event_z_sens = Vec::new();
 
         let mut meas_idx = m;
         for (instr_idx, instr) in circuit.instructions.iter().enumerate().rev() {
             for event in &noise.after_gate[instr_idx] {
-                // An inert channel contributes no column, whatever its
+                // An inert channel contributes no error event, whatever its
                 // variant.
                 if event.channel.is_inert() {
                     continue;
                 }
                 let (px, py, pz) = event.pauli_probs();
                 let q = event.qubit();
-                let p_total = px + py + pz;
-                if p_total < 1e-15 {
+                if px + py + pz == 0.0 {
                     continue;
                 }
 
-                let x_sens = &z_packed[q];
-                let z_sens = &x_packed[q];
+                let xs = &z_packed[q];
+                let zs = &x_packed[q];
 
-                if px > 1e-15 && x_sens.iter().any(|&w| w != 0) {
-                    error_probs.push(px);
-                    e_cols.push(x_sens.clone());
+                let has_effect = (px + py > 0.0 && xs.iter().zip(zs).any(|(&x, &z)| (x & !z) != 0))
+                    || (py + pz > 0.0 && xs.iter().zip(zs).any(|(&x, &z)| (!x & z) != 0))
+                    || (px + pz > 0.0 && xs.iter().zip(zs).any(|(&x, &z)| (x & z) != 0));
+                if !has_effect {
+                    continue;
                 }
 
-                if pz > 1e-15 && z_sens.iter().any(|&w| w != 0) {
-                    error_probs.push(pz);
-                    e_cols.push(z_sens.clone());
-                }
-
-                if py > 1e-15 {
-                    let mut y_sens = vec![0u64; m_words];
-                    for w in 0..m_words {
-                        y_sens[w] = x_sens[w] ^ z_sens[w];
-                    }
-                    if y_sens.iter().any(|&w| w != 0) {
-                        error_probs.push(py);
-                        e_cols.push(y_sens);
-                    }
-                }
+                event_probs.push([px, py, pz]);
+                event_x_sens.extend_from_slice(xs);
+                event_z_sens.extend_from_slice(zs);
             }
 
             match instr {
@@ -291,34 +293,14 @@ impl ErrorChainComplex {
             }
         }
 
-        let p = error_probs.len();
-        let mut e_matrix = F2DenseMatrix::new(m, p);
-
-        for (col, col_data) in e_cols.iter().enumerate() {
-            for (w, &word) in col_data.iter().enumerate() {
-                if word == 0 {
-                    continue;
-                }
-                let base = w * 64;
-                let mut bits = word;
-                while bits != 0 {
-                    let bit = bits.trailing_zeros() as usize;
-                    let row = base + bit;
-                    if row < m {
-                        e_matrix.set(row, col);
-                    }
-                    bits &= bits - 1;
-                }
-            }
-        }
-
         let (boundary_dim, homology_dim) = Self::compute_boundary_space(circuit, n);
 
         Ok(Self {
-            e_matrix,
-            error_probs,
+            m_words,
+            x_sens: event_x_sens,
+            z_sens: event_z_sens,
+            event_probs,
             num_measurements: m,
-            num_errors: p,
             boundary_dim,
             homology_dim,
         })
@@ -450,32 +432,88 @@ impl ErrorChainComplex {
     ///
     /// For each measurement j, the noisy probability is:
     ///   p_j^noisy = p_j + (1 - 2·p_j) · (1 - f_j) / 2
-    /// where f_j = Π_{e: E(j,e)=1} (1 - 2·p_e) is the flip attenuation factor
-    /// and p_j is the noiseless marginal (0, 0.5, or 1).
+    /// where f_j = Π_e (1 - 2·p_flip(e, j)) is the flip attenuation factor over
+    /// independent noise events e, p_flip(e, j) = Σ_{b ∈ S(e, j)} p_{e, b} sums
+    /// the mutually exclusive Pauli branches of event e that anticommute with
+    /// measurement j's backward-propagated observable, and p_j is the noiseless
+    /// marginal (0, 0.5, or 1).
     ///
     /// Cost: O(nnz(E)). Works for any qubit count.
     pub fn noisy_marginals(&self, noiseless_marginals: &[f64]) -> Vec<f64> {
         let m = self.num_measurements;
-        let p = self.num_errors;
-        if m == 0 || p == 0 {
+        if m == 0 || self.event_probs.is_empty() {
             return noiseless_marginals.to_vec();
         }
 
         let mut flip_factor = vec![1.0f64; m];
-        let rw = self.e_matrix.row_words;
+        let mw = self.m_words;
 
-        for e in 0..p {
-            let factor = 1.0 - 2.0 * self.error_probs[e];
-            if (factor - 1.0).abs() < 1e-15 {
+        for (e, &[px, py, pz]) in self.event_probs.iter().enumerate() {
+            // Within one noise event, X/Y/Z outcomes are mutually exclusive:
+            // - observable Z (x_sens & !z_sens): flipped by X or Y -> px + py
+            // - observable X (!x_sens & z_sens): flipped by Y or Z -> py + pz
+            // - observable Y (x_sens & z_sens):  flipped by X or Z -> px + pz
+            let f_z = 1.0 - 2.0 * (px + py);
+            let f_x = 1.0 - 2.0 * (py + pz);
+            let f_y = 1.0 - 2.0 * (px + pz);
+
+            let xs_slice = &self.x_sens[e * mw..(e + 1) * mw];
+            let zs_slice = &self.z_sens[e * mw..(e + 1) * mw];
+
+            if f_z == f_x && f_x == f_y {
+                if f_z != 1.0 {
+                    for (w, (&xs, &zs)) in xs_slice.iter().zip(zs_slice).enumerate() {
+                        let mut bits = xs | zs;
+                        let base = w * 64;
+                        while bits != 0 {
+                            let row = base + bits.trailing_zeros() as usize;
+                            if row < m {
+                                flip_factor[row] *= f_z;
+                            }
+                            bits &= bits - 1;
+                        }
+                    }
+                }
                 continue;
             }
 
-            let col_word = e / 64;
-            let col_bit = 1u64 << (e % 64);
-
-            for (j, ff) in flip_factor.iter_mut().enumerate() {
-                if self.e_matrix.data[j * rw + col_word] & col_bit != 0 {
-                    *ff *= factor;
+            let apply_z = f_z != 1.0;
+            let apply_x = f_x != 1.0;
+            let apply_y = f_y != 1.0;
+            for (w, (&xs, &zs)) in xs_slice.iter().zip(zs_slice).enumerate() {
+                if (xs | zs) == 0 {
+                    continue;
+                }
+                let base = w * 64;
+                if apply_z {
+                    let mut bits = xs & !zs;
+                    while bits != 0 {
+                        let row = base + bits.trailing_zeros() as usize;
+                        if row < m {
+                            flip_factor[row] *= f_z;
+                        }
+                        bits &= bits - 1;
+                    }
+                }
+                if apply_x {
+                    let mut bits = !xs & zs;
+                    while bits != 0 {
+                        let row = base + bits.trailing_zeros() as usize;
+                        if row < m {
+                            flip_factor[row] *= f_x;
+                        }
+                        bits &= bits - 1;
+                    }
+                }
+                if apply_y {
+                    let mut bits = xs & zs;
+                    while bits != 0 {
+                        let row = base + bits.trailing_zeros() as usize;
+                        if row < m {
+                            flip_factor[row] *= f_y;
+                        }
+                        bits &= bits - 1;
+                    }
                 }
             }
         }

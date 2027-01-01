@@ -2,10 +2,10 @@
 
 use num_complex::Complex64;
 
-use crate::backend::Backend;
 #[cfg(feature = "gpu")]
 use crate::backend::reduced_density;
 use crate::backend::simd;
+use crate::backend::{Backend, insert_zero_bit};
 use crate::circuit::Instruction;
 use crate::error::Result;
 use crate::gates::Gate;
@@ -26,6 +26,10 @@ use super::MIN_PAR_ELEMS;
 /// Under miri the floor and chunk drop so `tests/determinism.rs` exercises the parallel
 /// zeroing path at its reduced widths.
 use super::*;
+
+/// Amplitudes in one partial sum of [`StatevectorBackend::qubit_probability_one_ordered`].
+/// Seeded shots depend on it, so it is not tied to `MIN_PAR_ELEMS`.
+const PROBABILITY_TILE: usize = 4096;
 
 impl StatevectorBackend {
     /// Read-only access to the raw amplitude vector.
@@ -860,6 +864,49 @@ impl StatevectorBackend {
             self.pinned.pin(qubit, outcome);
         }
         Ok(prob)
+    }
+
+    /// P(1) of `qubit` with the same bits at every thread count and without the `parallel`
+    /// feature, for a caller whose later draws all move with the last bit.
+    ///
+    /// From `PARALLEL_THRESHOLD_QUBITS` up, sums over tiles of [`PROBABILITY_TILE`]
+    /// amplitudes add in index order. Below it this is [`Self::qubit_probability_one`],
+    /// which is serial there.
+    pub(crate) fn qubit_probability_one_ordered(&self, qubit: usize) -> f64 {
+        if self.num_qubits < crate::platform::PARALLEL_THRESHOLD_QUBITS {
+            return self.qubit_probability_one(qubit);
+        }
+        #[cfg(test)]
+        sweeps::tick();
+        let half = 1usize << qubit;
+        let in_half = half >= PROBABILITY_TILE;
+        let state = self.state.as_slice();
+        let amplitudes = if in_half {
+            state.len() / 2
+        } else {
+            state.len()
+        };
+        let tiles = amplitudes.div_ceil(PROBABILITY_TILE);
+        let tile_sum = |tile: usize| -> f64 {
+            let start = tile * PROBABILITY_TILE;
+            if in_half {
+                let start = insert_zero_bit(start, qubit) | half;
+                return simd::norm_sqr_sum(&state[start..start + PROBABILITY_TILE]);
+            }
+            let end = state.len().min(start + PROBABILITY_TILE);
+            let mut sum = 0.0f64;
+            for block in state[start..end].chunks_exact(half << 1) {
+                sum += simd::norm_sqr_sum(&block[half..]);
+            }
+            sum
+        };
+        let norm_sq = self.pending_norm * self.pending_norm;
+        #[cfg(feature = "parallel")]
+        if self.num_qubits >= crate::backend::kernel_parallel_qubits() {
+            let sums: Vec<f64> = (0..tiles).into_par_iter().map(tile_sum).collect();
+            return sums.into_iter().sum::<f64>() * norm_sq;
+        }
+        (0..tiles).map(tile_sum).sum::<f64>() * norm_sq
     }
 
     /// Measure `qubit` in the computational basis using the backend's RNG, collapse

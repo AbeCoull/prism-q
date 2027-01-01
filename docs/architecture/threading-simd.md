@@ -151,23 +151,32 @@ payloads change whenever its width differs from the comparison run's.
   fold in shot order. Adjacent run seeds draw unrelated shots, not the same shots offset
   by one. Pinned for decomposed, tableau and product-state circuits, and for tableau
   trajectories.
-- **Outcome branching: bitwise for a given seed, at any thread count.** A noiseless
+- **Outcome branching: splits bitwise for a given seed, at any thread count.** A noiseless
   circuit of that kind on the host statevector evolves once per distinct outcome
   history instead: at each measurement the shots on a branch split by a binomial draw
   from a generator seeded by the run seed and the branch's outcome path, and from 10
   qubits up to the dense floor the two sides of a split run on separate workers. Rows
   are laid out in record order, then shuffled from the run seed, so the schedule reaches
-  neither. The split compares a draw against a collapse probability, which above the
-  dense floor is a parallel reduction and carries the caveat below. Once only
-  measurements remain, a branch draws its readout from its own state through the
-  terminal sampler, seeded from its outcome path. A dynamic program on the host
-  statevector walks its graph the same way. Pinned for 8-, 12- and 16-qubit circuits and
-  a 12-qubit program.
+  neither. A split at P(1) near 1/2 turns on the last bit of P(1), which decides whether
+  `k` shots or the rest read 1 and so moves every later draw of the branch. From the dense
+  floor up, P(1) is therefore summed over tiles of 4,096 amplitudes that run in parallel
+  and add in index order, and a build without `parallel` adds the same tiles. That holds
+  on one host and build: the kernels size their own tiles to the hardware and the
+  `parallel` feature, so the amplitudes, and with them a split near 1/2, can differ in the
+  last bit elsewhere. Once only measurements remain, a branch draws its readout from its
+  own state through the terminal sampler, seeded from its outcome path. That readout
+  carries the caveat below when it covers part of the register, and so do the shots of a
+  split the memory budget cannot hold, which run one at a time. A dynamic program on the
+  host statevector walks its graph the same way. Pinned for 8-, 12- and 16-qubit circuits,
+  a 12-qubit program, and splits near 1/2 at 15, 16 and 18 qubits.
 - **Parallel reductions: stable to about 1e-12, not bitwise.** Norms, measurement
   collapse probabilities, reduced density matrices, and expectation values sum
   deterministic per-chunk partials in Rayon's combine order, which varies with pool width
-  and work stealing. A mid-circuit measurement compares a seeded draw against such a sum,
-  so an outcome flip is possible in principle when the draw lands inside the ulp gap.
+  and work stealing. Outside outcome branching, a mid-circuit measurement compares one
+  seeded draw against such a sum, so an outcome flips only when that draw lands inside
+  the ulp gap. The stabilizer-rank route is an exception: it splits its shots by a
+  binomial draw on a probability that carries this caveat, so a split near 1/2 can
+  change with the thread count.
 - **Compiled QEC noise: bitwise for a given seed, at any thread count and chunk size.**
   Noise draws per fixed 8192-shot unit from a counter-based stream indexed by the unit,
   and each unit writes only its own shots, so neither the schedule nor `chunk_size`

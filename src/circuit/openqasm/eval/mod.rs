@@ -26,6 +26,8 @@ mod expressions;
 mod operands;
 mod pragmas;
 
+use operands::{array_view, element_offset, range_positions};
+
 /// Register width the highest `$k` the program names implies, `None` when it
 /// names none.
 ///
@@ -291,135 +293,6 @@ pub(super) fn replace_nodes<'e>(
         })),
         other => other.clone(),
     })
-}
-
-/// Row-major position of `array[indices]`, each index folded by `fold`.
-fn element_offset(
-    array: &ClassicalArray,
-    name: &str,
-    indices: &[Expr],
-    line: usize,
-    fold: impl Fn(&Expr) -> Result<ClassicalValue>,
-) -> Result<usize> {
-    if indices.len() != array.dims.len() {
-        return Err(parse_error(
-            line,
-            format!(
-                "`{name}` has {} dimension(s) but is indexed with {}",
-                array.dims.len(),
-                indices.len()
-            ),
-        ));
-    }
-    let mut at = 0usize;
-    for (index, &size) in indices.iter().zip(&array.dims) {
-        at = at * size + position(fold(index)?.to_float(), size, name, line)?;
-    }
-    Ok(at)
-}
-
-/// The position index `written` names along a dimension of `size`, where a
-/// negative index counts from the end.
-fn position(written: f64, size: usize, name: &str, line: usize) -> Result<usize> {
-    let value = if written < 0.0 {
-        written + size as f64
-    } else {
-        written
-    };
-    if value.fract() != 0.0 || value < 0.0 || value >= size as f64 {
-        return Err(parse_error(
-            line,
-            format!("index {written} is outside `{name}`, whose dimension has size {size}"),
-        ));
-    }
-    Ok(value as usize)
-}
-
-/// Positions an inclusive `start:step:stop` range names along a dimension of
-/// `size`, an open bound reaching the end it faces.
-fn range_positions(
-    range: &ast::Range,
-    size: usize,
-    name: &str,
-    line: usize,
-    fold: impl Fn(&Expr) -> Result<ClassicalValue>,
-) -> Result<Vec<usize>> {
-    let bound = |expr: &Option<Expr>, fallback: i64| -> Result<i64> {
-        match expr {
-            None => Ok(fallback),
-            Some(expr) => whole(fold(expr)?, line),
-        }
-    };
-    let from_end = |value: i64| {
-        if value < 0 {
-            value.saturating_add(size as i64)
-        } else {
-            value
-        }
-    };
-    let first = from_end(bound(&range.start, 0)?);
-    let last = from_end(bound(&range.stop, size as i64 - 1)?);
-    let step = bound(&range.step, 1)?;
-    if step == 0 {
-        return Err(parse_error(
-            line,
-            format!("range step in `{name}[{range}]` must be non-zero"),
-        ));
-    }
-    let mut out = Vec::new();
-    let mut at = first;
-    while (step > 0 && at <= last) || (step < 0 && at >= last) {
-        out.push(position(at as f64, size, name, line)?);
-        let Some(next) = at.checked_add(step) else {
-            break;
-        };
-        at = next;
-    }
-    Ok(out)
-}
-
-/// The elements a subscript of an array names: the shape it leaves, each fixed
-/// index dropping its dimension and each range keeping one, and the row-major
-/// positions it covers, in order.
-struct ArrayView {
-    dims: Vec<usize>,
-    offsets: Vec<usize>,
-}
-
-fn array_view(
-    array: &ClassicalArray,
-    name: &str,
-    indices: &[Expr],
-    line: usize,
-    fold: impl Fn(&Expr) -> Result<ClassicalValue>,
-) -> Result<ArrayView> {
-    if indices.len() > array.dims.len() {
-        return Err(parse_error(
-            line,
-            format!(
-                "`{name}` has {} dimension(s) but is indexed with {}",
-                array.dims.len(),
-                indices.len()
-            ),
-        ));
-    }
-    let mut dims = Vec::new();
-    let mut offsets = vec![0usize];
-    for (axis, &size) in array.dims.iter().enumerate() {
-        let picks = match indices.get(axis) {
-            None => (0..size).collect(),
-            Some(Expr::Range(range)) => range_positions(range, size, name, line, &fold)?,
-            Some(index) => vec![position(fold(index)?.to_float(), size, name, line)?],
-        };
-        if !matches!(indices.get(axis), Some(index) if !matches!(index, Expr::Range(_))) {
-            dims.push(picks.len());
-        }
-        offsets = offsets
-            .iter()
-            .flat_map(|&base| picks.iter().map(move |&pick| base * size + pick))
-            .collect();
-    }
-    Ok(ArrayView { dims, offsets })
 }
 
 /// An array value copied out of the arrays a program declares.

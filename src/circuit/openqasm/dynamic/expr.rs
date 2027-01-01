@@ -253,7 +253,7 @@ pub(in crate::circuit::openqasm) fn condition_expr<'a>(
             }
             let parity = parity.expect("a parity names at least two bits");
             match test {
-                None => binary(BinaryOp::Eq, parity, Expr::Number(ClassicalValue::Int(1))),
+                None => binary(BinaryOp::Ne, parity, Expr::Number(ClassicalValue::Int(0))),
                 Some((op, rhs)) => binary(compare(*op), parity, rhs.clone()),
             }
         }

@@ -105,26 +105,27 @@ impl<'a> Parser<'a> {
         let line = operand.line;
         let from_end = |value: i64| {
             if value < 0 {
-                value + size as i64
+                value.saturating_add(size as i64)
             } else {
                 value
             }
         };
-        let bound = |value: i64| -> Result<usize> {
-            let at = usize::try_from(from_end(value)).map_err(|_| {
+        let check_resolved = |at: i64, written: i64| -> Result<usize> {
+            let index = usize::try_from(at).map_err(|_| {
                 parse_error(
                     line,
                     format!(
-                        "index {value} in `{}` is before its start",
+                        "index {written} in `{}` is before its start",
                         operand.describe()
                     ),
                 )
             })?;
-            if at >= size {
-                return Err(invalid_index(kind, at, size));
+            if index >= size {
+                return Err(invalid_index(kind, index, size));
             }
-            Ok(at)
+            Ok(index)
         };
+        let bound = |value: i64| -> Result<usize> { check_resolved(from_end(value), value) };
         match index {
             Index::Single(expr) => Ok(smallvec![bound(self.integer_of(expr, line)?)?]),
             Index::Set(entries) => {
@@ -141,8 +142,6 @@ impl<'a> Parser<'a> {
                         Some(expr) => self.integer_of(expr, line),
                     }
                 };
-                let first = from_end(at(&range.start, 0)?);
-                let last = from_end(at(&range.stop, size as i64 - 1)?);
                 let stride = at(&range.step, 1)?;
                 if stride == 0 {
                     return Err(parse_error(
@@ -150,10 +149,22 @@ impl<'a> Parser<'a> {
                         format!("range step in `{}` must be non-zero", operand.describe()),
                     ));
                 }
+                let (default_start, default_stop) = if stride > 0 {
+                    (0, size as i64 - 1)
+                } else {
+                    (size as i64 - 1, 0)
+                };
+                let first = from_end(at(&range.start, default_start)?);
+                let last = from_end(at(&range.stop, default_stop)?);
                 let mut out = SmallVec::new();
                 let mut at = first;
                 while (stride > 0 && at <= last) || (stride < 0 && at >= last) {
-                    out.push(bound(at)?);
+                    let reported = if at < 0 {
+                        at.saturating_sub(size as i64)
+                    } else {
+                        at
+                    };
+                    out.push(check_resolved(at, reported)?);
                     // A step past the integer range is past `last` too.
                     let Some(next) = at.checked_add(stride) else {
                         break;
@@ -170,4 +181,154 @@ impl<'a> Parser<'a> {
             }
         }
     }
+}
+
+/// Row-major position of `array[indices]`, each index folded by `fold`.
+pub(super) fn element_offset(
+    array: &ClassicalArray,
+    name: &str,
+    indices: &[Expr],
+    line: usize,
+    fold: impl Fn(&Expr) -> Result<ClassicalValue>,
+) -> Result<usize> {
+    if indices.len() != array.dims.len() {
+        return Err(parse_error(
+            line,
+            format!(
+                "`{name}` has {} dimension(s) but is indexed with {}",
+                array.dims.len(),
+                indices.len()
+            ),
+        ));
+    }
+    let mut at = 0usize;
+    for (index, &size) in indices.iter().zip(&array.dims) {
+        at = at * size + position(fold(index)?.to_float(), size, name, line)?;
+    }
+    Ok(at)
+}
+
+/// The position index `written` names along a dimension of `size`, where a
+/// negative index counts from the end.
+fn position(written: f64, size: usize, name: &str, line: usize) -> Result<usize> {
+    let value = if written < 0.0 {
+        written + size as f64
+    } else {
+        written
+    };
+    if value.fract() != 0.0 || value < 0.0 || value >= size as f64 {
+        return Err(parse_error(
+            line,
+            format!("index {written} is outside `{name}`, whose dimension has size {size}"),
+        ));
+    }
+    Ok(value as usize)
+}
+
+/// Positions an inclusive `start:step:stop` range names along a dimension of
+/// `size`, an open bound reaching the end it faces.
+pub(super) fn range_positions(
+    range: &ast::Range,
+    size: usize,
+    name: &str,
+    line: usize,
+    fold: impl Fn(&Expr) -> Result<ClassicalValue>,
+) -> Result<Vec<usize>> {
+    let bound = |expr: &Option<Expr>, fallback: i64| -> Result<i64> {
+        match expr {
+            None => Ok(fallback),
+            Some(expr) => whole(fold(expr)?, line),
+        }
+    };
+    let from_end = |value: i64| {
+        if value < 0 {
+            value.saturating_add(size as i64)
+        } else {
+            value
+        }
+    };
+    let step = bound(&range.step, 1)?;
+    if step == 0 {
+        return Err(parse_error(
+            line,
+            format!("range step in `{name}[{range}]` must be non-zero"),
+        ));
+    }
+    let (default_start, default_stop) = if step > 0 {
+        (0, size as i64 - 1)
+    } else {
+        (size as i64 - 1, 0)
+    };
+    let first = from_end(bound(&range.start, default_start)?);
+    let last = from_end(bound(&range.stop, default_stop)?);
+    let mut out = Vec::new();
+    let mut at = first;
+    while (step > 0 && at <= last) || (step < 0 && at >= last) {
+        let index = usize::try_from(at)
+            .ok()
+            .filter(|&index| index < size)
+            .ok_or_else(|| {
+                let reported = if at < 0 {
+                    at.saturating_sub(size as i64)
+                } else {
+                    at
+                };
+                parse_error(
+                    line,
+                    format!(
+                        "index {reported} is outside `{name}`, whose dimension has size {size}"
+                    ),
+                )
+            })?;
+        out.push(index);
+        let Some(next) = at.checked_add(step) else {
+            break;
+        };
+        at = next;
+    }
+    Ok(out)
+}
+
+/// The elements a subscript of an array names: the shape it leaves, each fixed
+/// index dropping its dimension and each range keeping one, and the row-major
+/// positions it covers, in order.
+pub(super) struct ArrayView {
+    pub(super) dims: Vec<usize>,
+    pub(super) offsets: Vec<usize>,
+}
+
+pub(super) fn array_view(
+    array: &ClassicalArray,
+    name: &str,
+    indices: &[Expr],
+    line: usize,
+    fold: impl Fn(&Expr) -> Result<ClassicalValue>,
+) -> Result<ArrayView> {
+    if indices.len() > array.dims.len() {
+        return Err(parse_error(
+            line,
+            format!(
+                "`{name}` has {} dimension(s) but is indexed with {}",
+                array.dims.len(),
+                indices.len()
+            ),
+        ));
+    }
+    let mut dims = Vec::new();
+    let mut offsets = vec![0usize];
+    for (axis, &size) in array.dims.iter().enumerate() {
+        let picks = match indices.get(axis) {
+            None => (0..size).collect(),
+            Some(Expr::Range(range)) => range_positions(range, size, name, line, &fold)?,
+            Some(index) => vec![position(fold(index)?.to_float(), size, name, line)?],
+        };
+        if !matches!(indices.get(axis), Some(index) if !matches!(index, Expr::Range(_))) {
+            dims.push(picks.len());
+        }
+        offsets = offsets
+            .iter()
+            .flat_map(|&base| picks.iter().map(move |&pick| base * size + pick))
+            .collect();
+    }
+    Ok(ArrayView { dims, offsets })
 }

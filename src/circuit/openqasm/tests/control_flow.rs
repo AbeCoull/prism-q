@@ -962,3 +962,99 @@ fn invalid_for_loop_iterables_reject_with_clear_errors() {
         other => panic!("expected unsupported construct, got {other:?}"),
     }
 }
+
+#[test]
+fn xor_conditions_respect_truthiness_and_precedence() {
+    let cases = [
+        (
+            "OPENQASM 3.0;\nqubit[1] q;\nint a = 3;\nint b = 1;\nif (a ^ b) x q[0];",
+            "OPENQASM 3.0;\nqubit[1] q;\nx q[0];",
+        ),
+        (
+            "OPENQASM 3.0;\nqubit[1] q;\nint a = 3;\nint b = 3;\nif (a ^ b) x q[0];",
+            "OPENQASM 3.0;\nqubit[1] q;",
+        ),
+        (
+            "OPENQASM 3.0;\nqubit[1] q;\nint a = 2;\nint b = 1;\nif (a ^ b == 0) x q[0];",
+            "OPENQASM 3.0;\nqubit[1] q;\nx q[0];",
+        ),
+        (
+            "OPENQASM 3.0;\nqubit[1] q;\nint a = 1;\nint b = 0;\nif (a ^ b == 0) x q[0];",
+            "OPENQASM 3.0;\nqubit[1] q;",
+        ),
+        (
+            "OPENQASM 3.0;\nqubit[1] q;\nint a = 2;\nint b = 1;\nif ((a ^ b) == 0) x q[0];",
+            "OPENQASM 3.0;\nqubit[1] q;",
+        ),
+        (
+            "OPENQASM 3.0;\nqubit[1] q;\nint a = 3;\nint b = 1;\nif ((a ^ b) == 2) x q[0];",
+            "OPENQASM 3.0;\nqubit[1] q;\nx q[0];",
+        ),
+    ];
+    for (source, expected) in cases {
+        let want = parse(expected).unwrap();
+        let static_circuit = parse(source).unwrap_or_else(|e| panic!("static `{source}`: {e}"));
+        let dynamic_program =
+            parse_dynamic(source).unwrap_or_else(|e| panic!("dynamic `{source}`: {e}"));
+        let dynamic_circuit = dynamic_program
+            .static_circuit()
+            .expect("folded dynamic program should be static");
+        for actual in [&static_circuit, dynamic_circuit] {
+            assert_eq!(
+                format!("{:?}", actual.instructions),
+                format!("{:?}", want.instructions),
+                "{source}"
+            );
+        }
+    }
+
+    // Exercise the runtime-evaluated dynamic path for both `a ^ b` truthiness
+    // and `a ^ b == 0` precedence.
+    for (source, expected_bit) in [
+        (
+            "OPENQASM 3.0;\nqubit[2] q;\nbit[2] c;\nx q[1];\nc[1] = measure q[1];\n\
+             int a = 0;\nint b = 1;\nif (c[1]) { a = 3; }\n\
+             if (a ^ b) x q[0];\nc[0] = measure q[0];",
+            true,
+        ),
+        (
+            "OPENQASM 3.0;\nqubit[2] q;\nbit[2] c;\nx q[1];\nc[1] = measure q[1];\n\
+             int a = 0;\nint b = 1;\nif (c[1]) { a = 2; }\n\
+             if (a ^ b == 0) x q[0];\nc[0] = measure q[0];",
+            true,
+        ),
+        (
+            "OPENQASM 3.0;\nqubit[2] q;\nbit[2] c;\nx q[1];\nc[1] = measure q[1];\n\
+             int a = 0;\nint b = 1;\nif (c[1]) { a = 2; }\n\
+             if ((a ^ b) == 0) x q[0];\nc[0] = measure q[0];",
+            false,
+        ),
+    ] {
+        let program = parse_dynamic(source).unwrap_or_else(|e| panic!("`{source}`: {e}"));
+        let result = crate::simulate_program(&program).seed(7).shots(8).unwrap();
+        assert!(
+            result.shots.iter().all(|shot| shot[0] == expected_bit),
+            "`{source}`: expected c[0] == {expected_bit}, got {:?}",
+            result.shots
+        );
+    }
+
+    // Valid classical-bit parity guards continue to lower identically.
+    for (body, expected) in [
+        ("if (c[0] ^ c[1]) x q[0];", true),
+        ("if ((c[0] ^ c[1]) == 1) x q[0];", true),
+        ("if ((c[0] ^ c[1]) == 0) x q[0];", false),
+    ] {
+        assert_eq!(
+            format!("{:?}", guard_of(body)),
+            format!(
+                "{:?}",
+                ClassicalCondition::Parity {
+                    bits: vec![0, 1].into_boxed_slice(),
+                    expected,
+                }
+            ),
+            "{body}"
+        );
+    }
+}

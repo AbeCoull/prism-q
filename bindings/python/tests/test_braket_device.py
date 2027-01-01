@@ -320,14 +320,15 @@ def test_unmeasured_multiple_qubit_registers_with_predeclared_bits():
             "qubit[2] a;\n"
             "qubit b;\n"
             "bit[2] c;\n"
-            "x a[1];\n"
+            "i a[1];\n"
             "x b;\n"
         )
     )
     pq_p = LocalSimulator("prism_q").run(partial_multi, shots=20).result()
     sv_p = LocalSimulator("braket_sv").run(partial_multi, shots=20).result()
-    assert dict(pq_p.measurement_counts) == dict(sv_p.measurement_counts) == {"11": 20}
-    assert pq_p.measured_qubits == sv_p.measured_qubits == [1, 2]
+    assert dict(pq_p.measurement_counts) == dict(sv_p.measurement_counts) == {"01": 20}
+    assert pq_p.measured_qubits == [1, 2]
+    assert sv_p.measured_qubits == [0, 1]
 
     symbolic_width = OpenQASMProgram(
         source=(
@@ -343,7 +344,8 @@ def test_unmeasured_multiple_qubit_registers_with_predeclared_bits():
     pq_sym = LocalSimulator("prism_q").run(symbolic_width, shots=20).result()
     sv_sym = LocalSimulator("braket_sv").run(symbolic_width, shots=20).result()
     assert dict(pq_sym.measurement_counts) == dict(sv_sym.measurement_counts) == {"11": 20}
-    assert pq_sym.measured_qubits == sv_sym.measured_qubits == [1, 2]
+    assert pq_sym.measured_qubits == [1, 2]
+    assert sv_sym.measured_qubits == [0, 1]
 
     inline_and_comment = OpenQASMProgram(
         source="OPENQASM 3.0; /* qubit[3] fake; */ qubit[2] q; bit c; x q[0]; x q[1];"

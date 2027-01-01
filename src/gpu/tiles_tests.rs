@@ -996,3 +996,144 @@ fn ozaki_6q_composition_and_planner_match_direct_apply() {
     run_plan(&mut actual, &ops, &schedule);
     assert_close(&actual, &expected);
 }
+
+#[test]
+fn batched_admission_and_single_tile_mask_bound_wide_pauli_rot() {
+    use crate::gates::{MultiPauliRotData, PauliRotData};
+    use crate::pauli::PauliAxis;
+
+    let geom = &k::MIXED_TILE_GEOMETRY;
+    let width = geom.tile_qubits();
+    assert_eq!(width, 11);
+
+    // 10-qubit and 11-qubit PauliRot outside {0, 1} must never produce a >11-bit mask.
+    let mask_10_hi = ((1u64 << 10) - 1) << 2;
+    let tile_10 = batched_single_tile_mask(mask_10_hi, geom).expect("10q fits in 11q tile");
+    assert_eq!(tile_10.count_ones(), width);
+    assert_eq!(tile_10 & mask_10_hi, mask_10_hi);
+
+    let mask_11_hi = ((1u64 << 11) - 1) << 2;
+    let tile_11 = batched_single_tile_mask(mask_11_hi, geom).expect("11q fits in 11q tile");
+    assert_eq!(tile_11, mask_11_hi);
+    assert_eq!(tile_11.count_ones(), width);
+
+    // Window containing a 10q or 11q PauliRot outside {0, 1} stays batch-admissible on n=14.
+    for w in [10usize, 11] {
+        let targets: Vec<usize> = (2..2 + w).collect();
+        let axes = vec![PauliAxis::Y; w];
+        let rot = Gate::PauliRot(Box::new(PauliRotData { theta: 0.7, axes }));
+        let mut window = Window::default();
+        window.push(&Gate::H, &[0], 14).unwrap();
+        window.push(&rot, &targets, 14).unwrap();
+        assert!(
+            window.can_flush_batched(14),
+            "{w}q PauliRot outside anchor should remain batch-admissible"
+        );
+    }
+
+    // 12..=18-qubit PauliRot (general and Z-only, single and MultiPauliRot) must be rejected
+    // from batched tile flushing so callers fall back cleanly to the unbatched launcher.
+    for w in 12..=18usize {
+        let n = w.max(14);
+        let mask = (1u64 << w) - 1;
+        assert!(
+            batched_single_tile_mask(mask, geom).is_none(),
+            "{w}q support must not yield a mixed tile mask"
+        );
+
+        let targets: Vec<usize> = (0..w).collect();
+        for axis in [PauliAxis::Y, PauliAxis::Z] {
+            let rot = Gate::PauliRot(Box::new(PauliRotData {
+                theta: 0.45,
+                axes: vec![axis; w],
+            }));
+            let mut window = Window::default();
+            window.push(&Gate::H, &[0], n).unwrap();
+            window.push(&rot, &targets, n).unwrap();
+            assert!(
+                !window.can_flush_batched(n),
+                "{w}q {axis:?} PauliRot on n={n} must fall back out of flush_batched"
+            );
+        }
+
+        let multi = Gate::MultiPauliRot(Box::new(MultiPauliRotData {
+            rotations: vec![(mask as usize, mask as usize, 0.3)],
+        }));
+        let mut window = Window::default();
+        window.push(&Gate::H, &[0], n).unwrap();
+        window.push(&multi, &targets, n).unwrap();
+        assert!(
+            !window.can_flush_batched(n),
+            "{w}q MultiPauliRot on n={n} must fall back out of flush_batched"
+        );
+    }
+}
+
+#[test]
+fn planner_splits_wide_pauli_rot_as_single_steps_for_12_to_18_qubits() {
+    for n in 12..=18usize {
+        let wide_mask = (1u64 << n) - 1;
+        let ops = vec![
+            TileOp::Mat1 {
+                q: 0,
+                m: Gate::H.matrix_2x2(),
+            },
+            TileOp::Mat1 {
+                q: 1,
+                m: Gate::H.matrix_2x2(),
+            },
+            TileOp::Cx {
+                control: 0,
+                target: 2,
+            },
+            TileOp::PauliRot {
+                xmask: wide_mask,
+                zmask: wide_mask,
+                theta: 0.65,
+            },
+            TileOp::PauliRot {
+                xmask: 0,
+                zmask: wide_mask,
+                theta: -0.4,
+            },
+            TileOp::Mat1 {
+                q: n - 1,
+                m: Gate::Ry(0.3).matrix_2x2(),
+            },
+            TileOp::Cx {
+                control: 1,
+                target: n - 1,
+            },
+        ];
+
+        for use_ozaki in [false, true] {
+            let mut schedule = Plan::default();
+            plan_with_ozaki(&ops, n, &k::MIXED_TILE_GEOMETRY, use_ozaki, &mut schedule);
+            check_plan(&ops, n, &k::MIXED_TILE_GEOMETRY, &schedule);
+
+            // Both n-qubit PauliRot ops (indices 3 and 4) must be emitted as Step::Single.
+            assert!(
+                schedule.steps.contains(&Step::Single(3)),
+                "n={n} use_ozaki={use_ozaki}: wide XY PauliRot must be Step::Single"
+            );
+            assert!(
+                schedule.steps.contains(&Step::Single(4)),
+                "n={n} use_ozaki={use_ozaki}: wide Z PauliRot must be Step::Single"
+            );
+        }
+
+        // Verify semantic equivalence on n <= 14 (statevector size <= 16384).
+        if n <= 14 {
+            let mut rng = ChaCha8Rng::seed_from_u64(100 + n as u64);
+            let mut expected = random_state(n, &mut rng);
+            let mut actual = expected.clone();
+            for op in &ops {
+                apply_op(&mut expected, op);
+            }
+            let mut schedule = Plan::default();
+            plan_with_ozaki(&ops, n, &k::MIXED_TILE_GEOMETRY, false, &mut schedule);
+            run_plan(&mut actual, &ops, &schedule);
+            assert_close(&actual, &expected);
+        }
+    }
+}

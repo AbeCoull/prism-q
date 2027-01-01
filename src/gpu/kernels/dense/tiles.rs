@@ -423,6 +423,87 @@ pub(crate) fn launch_apply_mixed_tile_batched<'a: 'b, 'b>(
     )
 }
 
+/// Validate `qubits` against `n` and `MIXED_TILE_Q`, pad with the lowest qubits outside
+/// `qubits` to exact width `MIXED_TILE_Q`, and build the sorted tile qubit list and
+/// global-to-slot position map.
+fn build_mixed_tile_layout(n: usize, qubits: u64) -> Result<(u64, [u8; 16], [u32; 64])> {
+    if n < MIXED_TILE_Q {
+        return Err(launch_limit_err(
+            "apply_mixed_tile",
+            "num_qubits",
+            n,
+            "tile width",
+        ));
+    }
+    if n > MAX_GPU_QUBITS {
+        return Err(launch_limit_err(
+            "apply_mixed_tile",
+            "num_qubits",
+            n,
+            "max gpu qubits",
+        ));
+    }
+    if (qubits >> n) != 0 {
+        return Err(PrismError::InvalidQubit {
+            index: 63 - qubits.leading_zeros() as usize,
+            register_size: n,
+        });
+    }
+    let width = qubits.count_ones() as usize;
+    if width > MIXED_TILE_Q {
+        return Err(launch_limit_err(
+            "apply_mixed_tile",
+            "tile_qubits",
+            width,
+            "tile width",
+        ));
+    }
+    let mut tile = qubits;
+    for q in 0..n {
+        if tile.count_ones() as usize >= MIXED_TILE_Q {
+            break;
+        }
+        tile |= 1u64 << q;
+    }
+    debug_assert_eq!(tile.count_ones() as usize, MIXED_TILE_Q);
+    let mut q_slots = [0u8; 16];
+    let mut position = [u32::MAX; 64];
+    for (slot, q) in (0..n).filter(|&q| tile >> q & 1 == 1).enumerate() {
+        q_slots[slot] = q as u8;
+        position[q] = slot as u32;
+    }
+    Ok((tile, q_slots, position))
+}
+
+/// Validate that every op in `ops` is tileable and touches only qubits in `tile`.
+fn validate_mixed_tile_ops<'a>(tile: u64, ops: &[&TileOp<'a>]) -> Result<()> {
+    if ops.len() > MIXED_MAX_OPS {
+        return Err(launch_limit_err(
+            "apply_mixed_tile",
+            "num_ops",
+            ops.len(),
+            "op count",
+        ));
+    }
+    for op in ops {
+        if matches!(op, TileOp::Gate { .. }) {
+            return Err(PrismError::BackendUnsupported {
+                backend: "gpu".to_string(),
+                operation: "apply_mixed_tile: non-tileable gate op".to_string(),
+            });
+        }
+        let support = op.masks().0;
+        if (support & !tile) != 0 {
+            return Err(PrismError::InvalidParameter {
+                message: format!(
+                    "apply_mixed_tile op support {support:#x} exceeds tile mask {tile:#x}"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 #[allow(clippy::too_many_arguments)]
 fn launch_apply_mixed_tile_raw<'a: 'b, 'b>(
     ctx: &GpuContext,
@@ -435,34 +516,16 @@ fn launch_apply_mixed_tile_raw<'a: 'b, 'b>(
     state_stride: u64,
     batch_count: u32,
 ) -> Result<()> {
-    if n < MIXED_TILE_Q {
-        return Err(launch_limit_err(
-            "apply_mixed_tile",
-            "num_qubits",
-            n,
-            "tile width",
-        ));
-    }
-    let mut tile = qubits;
-    for q in 0..n {
-        if tile.count_ones() as usize == MIXED_TILE_Q {
-            break;
-        }
-        tile |= 1 << q;
-    }
+    let (tile, q_slots, position) = build_mixed_tile_layout(n, qubits)?;
+    let ops_vec: Vec<&TileOp<'a>> = ops.collect();
+    validate_mixed_tile_ops(tile, &ops_vec)?;
     let mut arg = MixedOpsArg {
         c: [0.0; MIXED_MAX_COEFS],
         op: [0; MIXED_MAX_OPS],
-        q: [0; 16],
+        q: q_slots,
         num_ops: 0,
     };
-    let mut position = [0u32; 64];
-    for (slot, q) in (0..n).filter(|&q| tile >> q & 1 == 1).enumerate() {
-        arg.q[slot] = q as u8;
-        position[q] = slot as u32;
-    }
     let one = Complex64::new(1.0, 0.0);
-    let ops_vec: Vec<&TileOp<'a>> = ops.collect();
     let mut diag_runs: Vec<std::ops::Range<usize>> = Vec::new();
     let mut coefs = 0usize;
     let mut idx = 0usize;
@@ -645,6 +708,7 @@ fn launch_apply_mixed_tile_raw<'a: 'b, 'b>(
                     lz |= 1u32 << position[q];
                     m &= m - 1;
                 }
+                debug_assert!(lx < (1u32 << MIXED_TILE_Q) && lz < (1u32 << MIXED_TILE_Q));
                 let (sn, cs) = (theta * 0.5).sin_cos();
                 let packed = f64::from_bits(
                     0x3ff0_0000_0000_0000u64 | (u64::from(lz) << 11) | u64::from(lx),
@@ -876,4 +940,71 @@ pub(crate) fn launch_apply_multi_fused_nondiag(
         unsafe { launch_counted(builder, cfg, "apply_multi_fused_tiled", ctx.device(), 1) }?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mixed_tile_layout_rejects_masks_wider_than_tile_width() {
+        for width in 12..=18usize {
+            let n = width.max(14);
+            let mask = (1u64 << width) - 1;
+            let err = build_mixed_tile_layout(n, mask).unwrap_err();
+            assert!(
+                matches!(err, PrismError::BackendUnsupported { .. }),
+                "expected BackendUnsupported for width={width} on n={n}, got {err:?}"
+            );
+        }
+        // Out-of-range qubit index must be rejected as InvalidQubit.
+        let err = build_mixed_tile_layout(14, 1u64 << 14).unwrap_err();
+        assert!(matches!(err, PrismError::InvalidQubit { index: 14, .. }));
+    }
+
+    #[test]
+    fn mixed_tile_layout_pads_to_exact_width_and_validates_op_support() {
+        // 10-qubit mask outside {0, 1} pads with qubit 0 to exact MIXED_TILE_Q.
+        let mask_10 = ((1u64 << 10) - 1) << 2;
+        let (tile, q_slots, pos) = build_mixed_tile_layout(14, mask_10).unwrap();
+        assert_eq!(tile.count_ones() as usize, MIXED_TILE_Q);
+        assert_eq!(tile & mask_10, mask_10);
+        assert_eq!(q_slots[0], 0);
+        for slot in 1..MIXED_TILE_Q {
+            assert_eq!(q_slots[slot] as usize, slot + 1);
+            assert_eq!(pos[q_slots[slot] as usize], slot as u32);
+        }
+        assert!(q_slots[..MIXED_TILE_Q].windows(2).all(|w| w[0] < w[1]));
+
+        // 11-qubit mask outside {0, 1} requires no padding and stays within 0..MIXED_TILE_Q.
+        let mask_11 = ((1u64 << 11) - 1) << 2;
+        let (tile11, q_slots11, pos11) = build_mixed_tile_layout(14, mask_11).unwrap();
+        assert_eq!(tile11, mask_11);
+        for (slot, q) in (2..13).enumerate() {
+            assert_eq!(q_slots11[slot] as usize, q);
+            assert_eq!(pos11[q], slot as u32);
+        }
+
+        let ok_op = TileOp::PauliRot {
+            xmask: mask_11,
+            zmask: mask_11,
+            theta: 0.5,
+        };
+        assert!(validate_mixed_tile_ops(tile11, &[&ok_op]).is_ok());
+
+        // An op touching any qubit outside the 11-qubit tile must be rejected.
+        for width in 12..=18usize {
+            let wide_mask = (1u64 << width) - 1;
+            let wide_op = TileOp::PauliRot {
+                xmask: wide_mask,
+                zmask: wide_mask,
+                theta: 0.5,
+            };
+            let err = validate_mixed_tile_ops(tile11, &[&wide_op]).unwrap_err();
+            assert!(
+                matches!(err, PrismError::InvalidParameter { .. }),
+                "expected InvalidParameter for width={width}, got {err:?}"
+            );
+        }
+    }
 }

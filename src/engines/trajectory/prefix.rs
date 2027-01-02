@@ -382,7 +382,7 @@ pub(crate) fn run_shared_prefix(
                 chunks
                     .into_par_iter()
                     .map(|chunk| {
-                        crate::backend::with_serial_kernels(|| {
+                        crate::backend::with_serial_shot(|| {
                             let mut walk = prefix.start()?;
                             let mut runs = Vec::with_capacity(chunk.len());
                             let shared = prefix.run_forks(
@@ -401,7 +401,7 @@ pub(crate) fn run_shared_prefix(
                     if terminal.is_empty() {
                         return Ok(Some(Vec::new()));
                     }
-                    crate::backend::with_serial_kernels(|| {
+                    crate::backend::with_serial_shot(|| {
                         let mut walk = prefix.start()?;
                         if !prefix.advance(&mut walk, end)? {
                             return Ok(None);

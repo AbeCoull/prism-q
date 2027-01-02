@@ -339,6 +339,25 @@ pub(crate) const RUN_SPLIT_QUBITS: usize = DEFAULT.run_split_qubits;
 #[cfg(all(feature = "parallel", miri))]
 pub(crate) const RUN_SPLIT_QUBITS: usize = DEFAULT.run_split_qubits;
 
+/// Shots for each worker from which a noisy dynamic program of 18 qubits splits across
+/// workers, halved for each qubit fewer down to 15.
+///
+/// One shot can run far longer than the rest, through a loop or a deep branch, and a split
+/// holds it to one worker with serial kernels. On 24 workers a deep branch taken by few
+/// shots took up to 104% of the unsplit time at 24 shots; at 48 it and a retry loop took
+/// 47% to 66%. The halving was measured at its own counts, 24, 12 and 6 shots at 17, 16 and
+/// 15 qubits, where a split took at most 81%.
+/// `dynamic/rus_noisy/18q/64` times a split run and `retry_18q/4`, a different program, one
+/// too short to split.
+#[cfg(feature = "parallel")]
+pub(crate) const DYNAMIC_SPLIT_SHOTS_PER_WORKER: usize = 2;
+
+/// Fewest workers [`DYNAMIC_SPLIT_SHOTS_PER_WORKER`] is counted for. A small pool does not
+/// cross over earlier: with 8 workers the same loop took 112% to 162% of the unsplit time
+/// at 8 shots, and the branch 114% at 16.
+#[cfg(feature = "parallel")]
+pub(crate) const DYNAMIC_SPLIT_MIN_WORKERS: usize = 24;
+
 /// Narrowest register `Auto` samples through the Clifford register rather than the
 /// statevector.
 /// No bench row brackets this yet.

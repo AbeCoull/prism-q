@@ -11,6 +11,24 @@ use crate::platform::{
 #[cfg(feature = "parallel")]
 std::thread_local! {
     static SERIAL_KERNELS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static SERIAL_SHOT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(all(test, feature = "parallel"))]
+std::thread_local! {
+    static SERIAL_SHOT_ENTRIES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Times `run` enters [`with_serial_shot`] on four workers of its own.
+#[cfg(all(test, feature = "parallel"))]
+pub(crate) fn serial_shot_entries(run: impl FnOnce() + Send) -> usize {
+    let pool = rayon::ThreadPoolBuilder::new()
+        .num_threads(4)
+        .build()
+        .unwrap();
+    pool.install(run);
+    let entries = pool.broadcast(|_| SERIAL_SHOT_ENTRIES.with(std::cell::Cell::get));
+    entries.iter().sum()
 }
 
 /// Whether this thread is inside [`with_serial_kernels`].
@@ -18,6 +36,13 @@ std::thread_local! {
 #[inline(always)]
 pub(crate) fn serial_kernels() -> bool {
     SERIAL_KERNELS.with(std::cell::Cell::get)
+}
+
+/// Whether this thread is inside [`with_serial_shot`].
+#[cfg(feature = "parallel")]
+#[inline(always)]
+pub(crate) fn serial_shot() -> bool {
+    SERIAL_SHOT.with(std::cell::Cell::get)
 }
 
 /// Qubit count from which statevector kernels split across workers on this thread:
@@ -35,15 +60,40 @@ pub(crate) fn kernel_parallel_qubits() -> usize {
 /// Run `f` with this thread's statevector and stabilizer kernels serial, for a task
 /// that already holds one worker of a split run: a kernel join inside it could
 /// otherwise steal another task onto this worker's stack.
+///
+/// [`state_norm_sqr`] and wide dense gates can still go parallel; [`with_serial_shot`]
+/// holds those too.
 #[cfg(feature = "parallel")]
 pub(crate) fn with_serial_kernels<R>(f: impl FnOnce() -> R) -> R {
-    struct Restore(bool);
+    with_flag(&SERIAL_KERNELS, f)
+}
+
+/// [`with_serial_kernels`] for one shot of a split run, with its norm sums and wide dense
+/// gates serial as well. A statevector shot then starts no Rayon join and its norms add up
+/// in one order; the sparse and factored backends still split their own loops.
+///
+/// Noisy shadows and sampled expectation values stay on [`with_serial_kernels`]: a norm
+/// summed in another order changes the last bits of their seeded results.
+#[cfg(feature = "parallel")]
+pub(crate) fn with_serial_shot<R>(f: impl FnOnce() -> R) -> R {
+    #[cfg(test)]
+    SERIAL_SHOT_ENTRIES.with(|c| c.set(c.get() + 1));
+    with_flag(&SERIAL_SHOT, || with_serial_kernels(f))
+}
+
+/// Run `f` with `flag` set on this thread, then put its earlier value back.
+#[cfg(feature = "parallel")]
+fn with_flag<R>(
+    flag: &'static std::thread::LocalKey<std::cell::Cell<bool>>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct Restore(&'static std::thread::LocalKey<std::cell::Cell<bool>>, bool);
     impl Drop for Restore {
         fn drop(&mut self) {
-            SERIAL_KERNELS.with(|cell| cell.set(self.0));
+            self.0.set(self.1);
         }
     }
-    let _restore = Restore(SERIAL_KERNELS.with(|cell| cell.replace(true)));
+    let _restore = Restore(flag, flag.replace(true));
     f()
 }
 
@@ -149,10 +199,10 @@ impl<T> SendMutPtr<T> {
 }
 
 /// `sum |a|^2` over a dense amplitude buffer, SIMD per chunk and parallel above
-/// [`MIN_PAR_REDUCE_ELEMS`].
+/// [`MIN_PAR_REDUCE_ELEMS`], except inside [`with_serial_shot`].
 pub(crate) fn state_norm_sqr(state: &[Complex64]) -> f64 {
     #[cfg(feature = "parallel")]
-    if state.len() >= MIN_PAR_REDUCE_ELEMS {
+    if !serial_shot() && state.len() >= MIN_PAR_REDUCE_ELEMS {
         use rayon::prelude::*;
         return state
             .par_chunks(MIN_PAR_ELEMS)
@@ -255,6 +305,53 @@ mod norm_tests {
                 "len {len}: expected {scalar}, got {got}"
             );
         }
+    }
+
+    #[cfg(feature = "parallel")]
+    fn wide_state() -> Vec<Complex64> {
+        (0..2 * super::MIN_PAR_REDUCE_ELEMS)
+            .map(|i| Complex64::new((0.7 * i as f64).sin(), (1.3 * i as f64).cos()))
+            .collect()
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn state_norm_sqr_is_one_serial_sum_inside_a_serial_shot() {
+        let state = wide_state();
+        let got = super::with_serial_shot(|| state_norm_sqr(&state));
+        assert_eq!(got.to_bits(), super::simd::norm_sqr_sum(&state).to_bits());
+    }
+
+    // One worker, so the chunk sums add up in one fixed order.
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn state_norm_sqr_keeps_its_chunk_sums_under_serial_kernels() {
+        let state = wide_state();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let (free, held) = pool.install(|| {
+            let held = super::with_serial_kernels(|| state_norm_sqr(&state));
+            (state_norm_sqr(&state), held)
+        });
+        assert_eq!(held.to_bits(), free.to_bits());
+        assert_ne!(held.to_bits(), super::simd::norm_sqr_sum(&state).to_bits());
+    }
+
+    #[cfg(feature = "parallel")]
+    #[test]
+    fn only_a_serial_shot_sets_its_flag() {
+        use super::{serial_kernels, serial_shot, with_serial_kernels, with_serial_shot};
+        let flags = || (serial_kernels(), serial_shot());
+        assert_eq!(with_serial_kernels(flags), (true, false));
+        with_serial_shot(|| {
+            assert_eq!(flags(), (true, true));
+            assert_eq!(with_serial_kernels(flags), (true, true));
+            assert_eq!(with_serial_shot(flags), (true, true));
+            assert_eq!(flags(), (true, true));
+        });
+        assert_eq!(flags(), (false, false));
     }
 }
 

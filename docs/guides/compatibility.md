@@ -210,3 +210,9 @@ Seeded output has changed in these releases:
   expectation values and state overlaps can differ in their last digits, and a fixed-seed
   shot changes only where its draw lands within that rounding of the boundary between two
   outcomes.
+- 0.42.0: noisy shots on the host statevector that split across workers add up norms and
+  collapse probabilities in one order. A fixed-seed record can change where a draw lands
+  within rounding of a boundary, in noisy dynamic programs at 15 to 18 qubits with enough
+  shots to split, and in shots of static circuits with damping noise at 16 to 18 qubits.
+  A dynamic program gives the same records at any two thread counts at which it splits,
+  which depends on its shots, the memory limit and, past 24 workers, the thread count.

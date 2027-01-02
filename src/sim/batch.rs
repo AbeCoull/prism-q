@@ -957,7 +957,7 @@ pub(crate) use crate::backend::state_splits_across_workers;
 /// Whether a run on `kind` holding states of up to `num_qubits` could execute on a
 /// context that takes one thread at a time. `AutoGpu` is bound from its lowest crossover.
 #[cfg(feature = "parallel")]
-fn bound_to_one_context(kind: &BackendKind, num_qubits: usize) -> bool {
+pub(super) fn bound_to_one_context(kind: &BackendKind, num_qubits: usize) -> bool {
     #[cfg(not(feature = "gpu"))]
     let _ = num_qubits;
     match kind {

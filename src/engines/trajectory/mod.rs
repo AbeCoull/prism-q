@@ -540,7 +540,7 @@ fn run_trajectories_par(
         .map_init(
             || Some(backend_factory(crate::rng::mix_seed(seed, 0))),
             |held, i| {
-                crate::backend::with_serial_kernels(|| {
+                crate::backend::with_serial_shot(|| {
                     let shot_seed = crate::rng::mix_seed(seed, i);
                     let mut rng = noise_rng(shot_seed);
                     if held.as_mut().is_some_and(|b| b.reseed_for_shot(shot_seed)) {

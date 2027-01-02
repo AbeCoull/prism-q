@@ -2,15 +2,23 @@ use num_complex::Complex64;
 use smallvec::smallvec;
 
 #[cfg(feature = "parallel")]
-use crate::backend::Backend;
+use crate::backend::{Backend, parallel::serial_shot_entries};
 use crate::circuit::{Circuit, Instruction};
 use crate::circuits;
+#[cfg(feature = "parallel")]
+use crate::engines::shadow::ShadowEnsemble;
 use crate::gates::Gate;
 use crate::limits::ResolvedLimits;
+#[cfg(feature = "parallel")]
+use crate::metadata::RunMetadata;
+#[cfg(feature = "parallel")]
+use crate::pauli::PauliTerm;
 use crate::sim::noise::{NoiseChannel, NoiseEvent, NoiseModel};
 
 #[cfg(feature = "parallel")]
-use super::super::{run_trajectories, trajectories_split};
+use super::super::shadow::run_noisy_shadow_trajectories;
+#[cfg(feature = "parallel")]
+use super::super::{run_trajectories, run_trajectory_expectations, trajectories_split};
 use super::{
     assert_same_records, cycled_model, mixed_circuit, per_shot, shared_prefix, statevector_route,
 };
@@ -361,6 +369,78 @@ fn serial_kernels_hold_only_inside_their_scope() {
         assert!(kernel_parallel_qubits() >= usize::BITS as usize - 1);
     });
     assert_eq!(kernel_parallel_qubits(), PARALLEL_THRESHOLD_QUBITS);
+}
+
+#[cfg(feature = "parallel")]
+fn statevector_factory(seed: u64) -> Box<dyn Backend> {
+    Box::new(crate::backend::statevector::StatevectorBackend::new(seed))
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn split_shots_run_inside_a_serial_shot() {
+    let circuit = damping_ansatz(4, 1);
+    let noise = damping_model(&circuit, 0.3, false);
+    assert_eq!(
+        serial_shot_entries(|| drop(per_shot(&circuit, &noise, 8, 42))),
+        8
+    );
+
+    // Every shot reaches the end of the prefix on one walk, or every shot leaves inside it.
+    let stays = damping_model(&circuit, 1e-9, false);
+    let leaves = damping_model(&circuit, 0.99, false);
+    let walk = |noise| serial_shot_entries(|| drop(shared_prefix(&circuit, noise, 8, 42).unwrap()));
+    assert_eq!(walk(&stays), 1);
+    assert_eq!(walk(&leaves), 4);
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn split_shadow_snapshots_stay_outside_a_serial_shot() {
+    let circuit = circuits::hardware_efficient_ansatz(4, 1, 42);
+    let noise = damping_model(&circuit, 0.3, false);
+    let route = crate::sim::ResolvedBackend::Statevector;
+    assert!(trajectories_split(route, circuit.num_qubits));
+    let entries = serial_shot_entries(|| {
+        run_noisy_shadow_trajectories(
+            statevector_factory,
+            &circuit,
+            Some(&noise),
+            None,
+            &ShadowEnsemble::LocalPauli,
+            8,
+            42,
+            false,
+            route,
+            RunMetadata::approximate(route),
+        )
+        .unwrap();
+    });
+    assert_eq!(entries, 0);
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn split_expectation_trajectories_stay_outside_a_serial_shot() {
+    let circuit = circuits::hardware_efficient_ansatz(4, 1, 42);
+    let noise = damping_model(&circuit, 0.3, false);
+    let route = crate::sim::ResolvedBackend::Statevector;
+    assert!(trajectories_split(route, circuit.num_qubits));
+    let entries = serial_shot_entries(|| {
+        run_trajectory_expectations(
+            statevector_factory,
+            &circuit,
+            &noise,
+            None,
+            &[vec![PauliTerm::z(0)]],
+            8,
+            42,
+            false,
+            route,
+        )
+        .unwrap();
+    });
+    assert_eq!(entries, 0);
 }
 
 // Split shots at the kernels' own parallel width run their kernels serially, so the

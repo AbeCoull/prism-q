@@ -32,7 +32,7 @@ use crate::hash::FxHashMap;
 type PauliSlotList = SmallVec<[(usize, usize); 8]>;
 type Support = SmallVec<[usize; 8]>;
 type PlannedSupport = (ScalarExpectationNetwork, PauliSlotList, ContractionPlan);
-type PlannedScalar = (ScalarExpectationNetwork, ContractionPlan, Option<SlicePlan>);
+pub(super) type PlannedScalar = (ScalarExpectationNetwork, ContractionPlan, Option<SlicePlan>);
 
 /// Positions of the observables on each support, supports in order of first use. They
 /// share one network, so its cone has to hold for every axis the batch asks of that
@@ -472,7 +472,7 @@ impl ScalarExpectationNetwork {
         self.contract_prepared_with_pool(plan, None, limits, &mut pool)
     }
 
-    fn contract_prepared_with_pool(
+    pub(super) fn contract_prepared_with_pool(
         mut self,
         plan: &ContractionPlan,
         slice: Option<&SlicePlan>,
@@ -751,7 +751,7 @@ pub(crate) const AUTO_EXPECTATION_PEAK_BOUND: usize = 1 << 12;
 
 /// Scalar networks with carried contraction trees and optional slice plans.
 pub(crate) struct BoundedExpectations {
-    planned: Vec<PlannedScalar>,
+    pub(super) planned: Vec<PlannedScalar>,
     failure: Option<PrismError>,
 }
 
@@ -786,38 +786,19 @@ impl BoundedExpectations {
             return Err(error);
         }
         let limits = ContractionLimits::new(limits, None);
+        let mut values: Vec<Option<Result<f64>>> = self.planned.iter().map(|_| None).collect();
         #[cfg(feature = "parallel")]
-        if self.planned.len() >= 2
-            && self.planned.iter().all(|(_, plan, slice)| {
-                slice.is_none() && plan.peak < crate::backend::gemm::MIN_FAER_GEMM_WORK
-            })
-        {
-            let max_peak = self
-                .planned
-                .iter()
-                .map(|(_, plan, _)| plan.peak)
-                .max()
-                .unwrap_or(0);
-            let workers = rayon::current_num_threads().min(self.planned.len());
-            if max_peak.saturating_mul(workers) <= limits.peak_cap {
-                use rayon::prelude::*;
-                return self
-                    .planned
-                    .into_par_iter()
-                    .map_init(BufferPool::default, |pool, (network, plan, slice)| {
-                        crate::backend::with_serial_kernels(|| {
-                            network.contract_prepared_with_pool(&plan, slice.as_ref(), limits, pool)
-                        })
-                    })
-                    .collect();
-            }
-        }
+        let alone = super::concurrent::contract_concurrent(self.planned, limits, &mut values);
+        #[cfg(not(feature = "parallel"))]
+        let alone = self.planned.into_iter().enumerate();
         let mut pool = BufferPool::default();
-        self.planned
+        for (index, (network, plan, slice)) in alone {
+            values[index] =
+                Some(network.contract_prepared_with_pool(&plan, slice.as_ref(), limits, &mut pool));
+        }
+        values
             .into_iter()
-            .map(|(network, plan, slice)| {
-                network.contract_prepared_with_pool(&plan, slice.as_ref(), limits, &mut pool)
-            })
+            .map(|value| value.expect("every plan is contracted"))
             .collect()
     }
 }

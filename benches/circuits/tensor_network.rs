@@ -317,6 +317,88 @@ fn bench_tn_grid_expectation(c: &mut Criterion) {
     group.finish();
 }
 
+/// Many observables in one request through explicit `TensorNetwork`.
+///
+/// `local` asks for `Z` on every qubit and `ZZ` on every neighbouring pair, `pairs` for
+/// `ZZ` half the register apart. Every plan of the `hea_l3_local`, `brick_d8_local` and
+/// `brick_d8_pairs` rows peaks under 2^18 elements, so those rows weigh planning and small
+/// contractions. `grid_d8_local` also has plans past that peak and plans that go through
+/// refinement. `few_2` and `few_4` plan two and four small observables in turn, and
+/// `few_2_d8` is just past the size from which planning runs across workers.
+fn bench_tn_observable_set(c: &mut Criterion) {
+    let mut group = c.benchmark_group("tn/observable_set");
+    configure_group(&mut group);
+
+    let local = |n: usize| -> Vec<Vec<PauliTerm>> {
+        let singles = (0..n).map(|q| vec![PauliTerm::z(q)]);
+        let pairs = (0..n - 1).map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + 1)]);
+        singles.chain(pairs).collect()
+    };
+    let pairs = |n: usize| -> Vec<Vec<PauliTerm>> {
+        (0..n / 2)
+            .map(|q| vec![PauliTerm::z(q), PauliTerm::z(q + n / 2)])
+            .collect()
+    };
+    let rows = [
+        (
+            "hea_l3_local",
+            128,
+            circuits::hardware_efficient_ansatz(128, 3, SEED),
+            local(128),
+        ),
+        (
+            "brick_d8_local",
+            128,
+            circuits::brickwork_circuit(128, 8, SEED),
+            local(128),
+        ),
+        (
+            "brick_d8_pairs",
+            256,
+            circuits::brickwork_circuit(256, 8, SEED),
+            pairs(256),
+        ),
+        (
+            "grid_d8_local",
+            128,
+            grid_cycles_circuit(128, 4, 8, SEED),
+            local(128),
+        ),
+        (
+            "few_2",
+            64,
+            circuits::brickwork_circuit(64, 4, SEED),
+            vec![vec![PauliTerm::z(10)], vec![PauliTerm::z(32)]],
+        ),
+        (
+            "few_4",
+            64,
+            circuits::brickwork_circuit(64, 2, SEED),
+            (0..4).map(|q| vec![PauliTerm::z(q * 8)]).collect(),
+        ),
+        (
+            "few_2_d8",
+            128,
+            circuits::brickwork_circuit(128, 8, SEED),
+            vec![vec![PauliTerm::z(32)], vec![PauliTerm::z(96)]],
+        ),
+    ];
+    for (name, n, circuit, observables) in rows {
+        group.bench_with_input(BenchmarkId::new(name, n), &circuit, |b, circ| {
+            b.iter(|| {
+                black_box(
+                    sim::simulate(circ)
+                        .backend(BackendKind::TensorNetwork)
+                        .seed(42)
+                        .expectation_values(&observables)
+                        .unwrap(),
+                )
+            });
+        });
+    }
+    group.finish();
+}
+
 /// Reduced density matrix on a long chain, past the dense query ceiling.
 ///
 /// The query doubles the network against its conjugate and contracts with one
@@ -753,6 +835,7 @@ pub(super) fn register(c: &mut Criterion) {
     bench_tn_sliced_contraction(c);
     bench_tn_bounded_contraction(c);
     bench_tn_grid_expectation(c);
+    bench_tn_observable_set(c);
     bench_tn_rdm_chain(c);
     bench_tn_rdm_high_depth(c);
     bench_tn_midmeasure_chain(c);

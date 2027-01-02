@@ -331,3 +331,56 @@ fn packed_shots_to_classical_counts_matches_reference_across_layouts_and_maps() 
         }
     }
 }
+
+fn random_shot_major(num_shots: usize, num_meas: usize, rng: &mut ChaCha8Rng) -> PackedShots {
+    let m_words = num_meas.div_ceil(64);
+    let mut data: Vec<u64> = (0..num_shots * m_words)
+        .map(|_| rand::Rng::next_u64(rng))
+        .collect();
+    for row in data.chunks_exact_mut(m_words) {
+        row[m_words - 1] &= compiled::measurement_tail_mask(num_meas);
+    }
+    PackedShots::from_shot_major(data, num_shots, num_meas)
+}
+
+#[test]
+fn packed_shots_to_classical_bits_matches_writing_records_in_order() {
+    let mut rng = ChaCha8Rng::seed_from_u64(42);
+    for num_shots in [1usize, 63, 64, 65, 3000] {
+        for num_meas in [1usize, 8, 63, 64, 65, 130] {
+            let maps: [(&str, usize, Vec<usize>); 6] = [
+                ("identity", num_meas, (0..num_meas).collect()),
+                ("reversed", num_meas, (0..num_meas).rev().collect()),
+                (
+                    "unmeasured",
+                    num_meas + 70,
+                    (0..num_meas).map(|m| m + 3).collect(),
+                ),
+                ("repeated", num_meas, (0..num_meas).map(|m| m / 2).collect()),
+                ("one bit", 1, vec![0; num_meas]),
+                ("dropped", num_meas.div_ceil(2), (0..num_meas).collect()),
+            ];
+            let shot_major = random_shot_major(num_shots, num_meas, &mut rng);
+            let meas_major = shot_major.to_meas_major();
+            for (name, num_cbits, cbits) in maps {
+                let mut expected = vec![vec![false; num_cbits]; num_shots];
+                for (shot, bits) in expected.iter_mut().enumerate() {
+                    for (measurement, &cbit) in cbits.iter().enumerate() {
+                        if cbit < num_cbits {
+                            bits[cbit] = shot_major.get_bit(shot, measurement);
+                        }
+                    }
+                }
+                let meas_map: Vec<_> = cbits.iter().map(|&cbit| (0, cbit)).collect();
+                for packed in [&shot_major, &meas_major] {
+                    assert_eq!(
+                        packed_shots_to_classical_bits(packed, &meas_map, num_cbits),
+                        expected,
+                        "{name} {:?} {num_shots}x{num_meas}",
+                        packed.layout()
+                    );
+                }
+            }
+        }
+    }
+}

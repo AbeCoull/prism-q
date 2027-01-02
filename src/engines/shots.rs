@@ -347,75 +347,25 @@ pub(crate) fn packed_shots_to_classical_bits(
         return packed.to_shots();
     }
 
-    let mut shots = vec![vec![false; num_classical_bits]; packed.num_shots()];
-    let mut seen = vec![false; num_classical_bits];
-    let unique_classical_bits = meas_map.iter().all(|&(_, classical_bit)| {
-        if classical_bit >= num_classical_bits {
-            return true;
-        }
-        if seen[classical_bit] {
-            false
-        } else {
-            seen[classical_bit] = true;
-            true
-        }
-    });
+    packed.to_shots_from_columns(&last_measurements(
+        meas_map.iter().map(|&(_, cbit)| cbit),
+        num_classical_bits,
+    ))
+}
 
-    if unique_classical_bits {
-        match packed.layout() {
-            compiled::ShotLayout::ShotMajor => {
-                let m_words = packed.m_words();
-                let data = packed.raw_data();
-                for (shot_idx, shot) in shots.iter_mut().enumerate() {
-                    let row = &data[shot_idx * m_words..(shot_idx + 1) * m_words];
-                    for (measurement, &(_, classical_bit)) in meas_map.iter().enumerate() {
-                        if classical_bit >= num_classical_bits {
-                            continue;
-                        }
-                        let word = row[measurement / 64];
-                        shot[classical_bit] = (word >> (measurement % 64)) & 1 != 0;
-                    }
-                }
-            }
-            compiled::ShotLayout::MeasMajor => {
-                let s_words = packed.s_words();
-                let data = packed.raw_data();
-                let tail = packed.num_shots() % 64;
-                let last_mask = if tail == 0 {
-                    u64::MAX
-                } else {
-                    (1u64 << tail) - 1
-                };
-                for (measurement, &(_, classical_bit)) in meas_map.iter().enumerate() {
-                    if classical_bit >= num_classical_bits {
-                        continue;
-                    }
-                    let row = &data[measurement * s_words..(measurement + 1) * s_words];
-                    for (sw, mut bits) in row.iter().copied().enumerate() {
-                        if sw + 1 == s_words {
-                            bits &= last_mask;
-                        }
-                        while bits != 0 {
-                            let shot = sw * 64 + bits.trailing_zeros() as usize;
-                            shots[shot][classical_bit] = true;
-                            bits &= bits - 1;
-                        }
-                    }
-                }
-            }
-        }
-        return shots;
-    }
-
-    for (measurement, &(_, classical_bit)) in meas_map.iter().enumerate() {
-        if classical_bit >= num_classical_bits {
-            continue;
-        }
-        for (shot_idx, shot) in shots.iter_mut().enumerate() {
-            shot[classical_bit] = packed.get_bit(shot_idx, measurement);
+/// The last measurement written to each classical bit. Measurements of a bit past
+/// `num_classical_bits` are dropped.
+fn last_measurements(
+    classical_bit_order: impl Iterator<Item = usize>,
+    num_classical_bits: usize,
+) -> Vec<Option<usize>> {
+    let mut last = vec![None; num_classical_bits];
+    for (measurement, classical_bit) in classical_bit_order.enumerate() {
+        if let Some(slot) = last.get_mut(classical_bit) {
+            *slot = Some(measurement);
         }
     }
-    shots
+    last
 }
 
 /// Project packed measurement outcomes directly onto classical-bit counts in a
@@ -440,12 +390,13 @@ pub(crate) fn packed_shots_to_classical_counts(
         return counts;
     }
 
-    let mut last_meas: Vec<Option<usize>> = vec![None; num_classical_bits];
-    for (mi, &cbit) in classical_bit_order.iter().enumerate() {
-        if cbit < num_classical_bits && mi < packed.num_measurements() {
-            last_meas[cbit] = Some(mi);
-        }
-    }
+    let last_meas = last_measurements(
+        classical_bit_order
+            .iter()
+            .copied()
+            .take(packed.num_measurements()),
+        num_classical_bits,
+    );
 
     let max_outcomes = if rank_hint < 63 {
         1usize << rank_hint

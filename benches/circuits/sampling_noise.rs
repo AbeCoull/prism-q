@@ -7,6 +7,8 @@ use criterion::{BenchmarkId, Criterion};
 use prism_q::circuit::{Circuit, SmallVec};
 use prism_q::gates::Gate;
 use prism_q::{BackendKind, ClassicalCondition, Instruction, circuits, sim};
+use rand::{RngExt, SeedableRng};
+use rand_chacha::ChaCha8Rng;
 use std::hint::black_box;
 
 /// Uniform depolarizing at `p_single`, plus a two-qubit depolarizing event at
@@ -168,6 +170,15 @@ fn bench_compiled_sampler(c: &mut Criterion) {
             });
         }
 
+        group.bench_function(
+            BenchmarkId::new("packed_bytes", format!("meas_major_{n}q_10k")),
+            |b| {
+                let mut sampler = prism_q::compile_forward(&circuit, SEED).unwrap();
+                let packed = sampler.sample_bulk_packed(10_000).to_meas_major();
+                b.iter(|| black_box(packed.to_shot_major_bytes()));
+            },
+        );
+
         // Under 256 shots the bit-sliced sampler takes its scalar kernel on x86.
         let id_packed_small = format!("packed_{}q_200", n);
         group.bench_function(BenchmarkId::new("packed", &id_packed_small), |b| {
@@ -187,6 +198,50 @@ fn bench_compiled_sampler(c: &mut Criterion) {
                 prism_q::run_shots_noisy(&circuit, &noise, 10_000, SEED).unwrap();
             });
         });
+    }
+
+    // Few enough bits that the call's fixed costs show against the unpacking.
+    for (n, shots) in [(4, 64), (10, 100), (30, 256)] {
+        let circuit = with_terminal_measurements(circuits::clifford_heavy_circuit(n, 10, SEED));
+        group.bench_function(
+            BenchmarkId::new("few_shots", format!("{n}q_{shots}")),
+            |b| {
+                b.iter(|| sim::simulate(&circuit).seed(SEED).shots(shots).unwrap());
+            },
+        );
+    }
+
+    let mut sparse = Circuit::new(100, 0);
+    for q in (0..100).step_by(10) {
+        sparse.add_gate(Gate::H, &[q]);
+        sparse.add_gate(Gate::Cz, &[q, q + 1]);
+    }
+    let sparse = with_terminal_measurements(sparse);
+    group.bench_function(BenchmarkId::new("sparse_shots", "100q_10k"), |b| {
+        b.iter(|| sim::simulate(&sparse).seed(SEED).shots(10_000).unwrap());
+    });
+
+    let mut rng = ChaCha8Rng::seed_from_u64(SEED);
+    let mut words = vec![0u64; 1000 * 1000usize.div_ceil(64)];
+    for row in words.chunks_mut(1000usize.div_ceil(64)) {
+        for bit in 0..1000 {
+            row[bit / 64] |= u64::from(rng.random_ratio(1, 64)) << (bit % 64);
+        }
+    }
+    for (layout, packed) in [
+        (
+            "shot_major",
+            prism_q::PackedShots::from_shot_major(words.clone(), 1000, 1000),
+        ),
+        (
+            "meas_major",
+            prism_q::PackedShots::from_meas_major(words, 1000, 1000),
+        ),
+    ] {
+        group.bench_function(
+            BenchmarkId::new("to_shots", format!("{layout}_1000q_1k_1in64")),
+            |b| b.iter(|| packed.to_shots()),
+        );
     }
 
     // Rank one, so nearly every measurement is deterministic, and the CX chain

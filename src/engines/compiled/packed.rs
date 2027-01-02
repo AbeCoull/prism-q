@@ -2,6 +2,7 @@
 //! transpose, and counting helpers the samplers and accumulators share.
 
 use crate::error::{PrismError, Result};
+use crate::parity::for_each_set_bit;
 
 use super::accumulator::transpose_64x64_dispatch;
 use super::{ShotAccumulator, counts_from_chunks, xor_words};
@@ -43,42 +44,53 @@ pub(crate) fn xor_mask_shot_major(
 #[cfg(feature = "parallel")]
 const PARALLEL_TRANSPOSE_BLOCKS: usize = 512;
 
+#[cfg(feature = "parallel")]
+fn transposes_on_pool(num_shots: usize, m_words: usize) -> bool {
+    num_shots.div_ceil(64) * m_words >= PARALLEL_TRANSPOSE_BLOCKS
+        && !crate::backend::serial_kernels()
+}
+
 /// Set bits in a 64x64 block at or below which scattering them costs less than the
 /// full transpose.
 const SPARSE_TRANSPOSE_BITS: u32 = 64;
 
 /// Transpose measurement-major `data` one 64-shot block at a time into `out`, which
-/// arrives zeroed and holds `row_len` elements per shot. Within `block`, the slice of
-/// `out` holding the block's shots, `set_bit(block, shot, measurement)` sets one bit and
-/// `write_word(block, shot, meas_word, word)` stores the 64 measurements from
-/// `meas_word * 64` of shot `shot` whole, over any bits set before. Shot padding past
-/// `num_shots` is never written.
+/// arrives zeroed and holds `row_len` elements per shot. Column `bit` of the output reads
+/// measurement `column(bit)`, zeros where that is `None`. Within `block`, the slice of
+/// `out` holding the block's shots, `set_bit(block, shot, bit)` sets one bit and
+/// `write_word(block, shot, word_index, word)` stores the 64 columns from
+/// `word_index * 64` of shot `shot` whole, over any bits set before. Shot padding past
+/// the last shot is never written.
 fn transpose_meas_major_blocks<T: Send>(
     data: &[u64],
-    num_shots: usize,
-    num_measurements: usize,
+    column: impl Fn(usize) -> Option<usize> + Sync,
+    width: usize,
     out: &mut [T],
     row_len: usize,
     set_bit: impl Fn(&mut [T], usize, usize) + Sync,
     write_word: impl Fn(&mut [T], usize, usize, u64) + Sync,
 ) {
-    if num_shots == 0 || row_len == 0 {
+    if row_len == 0 {
         return;
     }
+    let num_shots = out.len() / row_len;
     let s_words = num_shots.div_ceil(64);
-    let m_words = num_measurements.div_ceil(64);
+    let m_words = width.div_ceil(64);
     let transpose_block = |(shot_word, block): (usize, &mut [T])| {
         let shots = block.len() / row_len;
         let shot_mask = shot_tail_mask(shots);
         let mut matrix = [0u64; 64];
         for meas_word in 0..m_words {
             let first = meas_word * 64;
-            let rows = (num_measurements - first).min(64);
+            let rows = (width - first).min(64);
             // Scatter bit by bit while the block stays sparse. Past the budget the full
             // transpose takes over and rewrites every word the scatter touched.
             let mut budget = SPARSE_TRANSPOSE_BITS;
             let dense = (0..rows).any(|row| {
-                let mut bits = data[(first + row) * s_words + shot_word] & shot_mask;
+                let Some(measurement) = column(first + row) else {
+                    return false;
+                };
+                let mut bits = data[measurement * s_words + shot_word] & shot_mask;
                 while bits != 0 {
                     if budget == 0 {
                         return true;
@@ -93,7 +105,9 @@ fn transpose_meas_major_blocks<T: Send>(
                 continue;
             }
             for (row, slot) in matrix[..rows].iter_mut().enumerate() {
-                *slot = data[(first + row) * s_words + shot_word] & shot_mask;
+                *slot = column(first + row).map_or(0, |measurement| {
+                    data[measurement * s_words + shot_word] & shot_mask
+                });
             }
             matrix[rows..].fill(0);
             transpose_64x64_dispatch(&mut matrix);
@@ -103,7 +117,7 @@ fn transpose_meas_major_blocks<T: Send>(
         }
     };
     #[cfg(feature = "parallel")]
-    if s_words * m_words >= PARALLEL_TRANSPOSE_BLOCKS {
+    if transposes_on_pool(num_shots, m_words) {
         use rayon::prelude::*;
         out.par_chunks_mut(64 * row_len)
             .enumerate()
@@ -113,6 +127,57 @@ fn transpose_meas_major_blocks<T: Send>(
     out.chunks_mut(64 * row_len)
         .enumerate()
         .for_each(transpose_block);
+}
+
+/// Set bits per 64x64 block above which unpacking to bools writes whole bytes, rather than
+/// one bool per set bit. The `compiled_sampler` rows bracket it: a block of `sparse_shots`
+/// sets about 150, one of `few_shots/30q_256` about 1,030.
+const DENSE_UNPACK_BITS: usize = 512;
+
+/// The bits of every byte as bools, lowest bit first.
+static BYTE_BITS: [[bool; 8]; 256] = {
+    let mut table = [[false; 8]; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        let mut bit = 0;
+        while bit < 8 {
+            table[byte][bit] = (byte >> bit) & 1 == 1;
+            bit += 1;
+        }
+        byte += 1;
+    }
+    table
+};
+
+/// Write the low `bits.len()` bits of `word`, at most 64, over `bits`.
+#[inline(always)]
+fn unpack_word(word: u64, bits: &mut [bool]) {
+    let bytes = word.to_le_bytes();
+    let (whole, tail) = bits.as_chunks_mut::<8>();
+    for (out, &byte) in whole.iter_mut().zip(&bytes) {
+        *out = BYTE_BITS[usize::from(byte)];
+    }
+    if !tail.is_empty() {
+        let last = BYTE_BITS[usize::from(bytes[whole.len()])];
+        for (out, &bit) in tail.iter_mut().zip(&last) {
+            *out = bit;
+        }
+    }
+}
+
+/// `num_shots` rows of `width` cleared bools, allocated on the pool where a transpose of
+/// that size runs there.
+fn cleared_shots(num_shots: usize, width: usize) -> Vec<Vec<bool>> {
+    #[cfg(feature = "parallel")]
+    if transposes_on_pool(num_shots, width.div_ceil(64)) {
+        use rayon::prelude::*;
+        return (0..num_shots)
+            .into_par_iter()
+            .with_min_len(64)
+            .map(|_| vec![false; width])
+            .collect();
+    }
+    vec![vec![false; width]; num_shots]
 }
 
 pub(crate) use crate::parity::{measurement_tail_mask, shot_tail_mask};
@@ -500,7 +565,7 @@ impl PackedShots {
         let m_words = self.m_words;
         transpose_meas_major_blocks(
             &self.data,
-            self.num_shots,
+            Some,
             self.num_measurements,
             out,
             m_words,
@@ -553,7 +618,7 @@ impl PackedShots {
             }
             ShotLayout::MeasMajor => transpose_meas_major_blocks(
                 &self.data,
-                self.num_shots,
+                Some,
                 self.num_measurements,
                 &mut bytes,
                 row_bytes,
@@ -622,6 +687,23 @@ impl PackedShots {
     }
 
     pub fn to_shots(&self) -> Vec<Vec<bool>> {
+        if !self.unpacks_by_byte() {
+            return self.to_shots_by_bit();
+        }
+        if self.layout == ShotLayout::MeasMajor {
+            return self.transpose_to_shots(self.num_measurements, Some);
+        }
+        let mut shots = cleared_shots(self.num_shots, self.num_measurements);
+        for (shot, bits) in shots.iter_mut().enumerate() {
+            for (&word, bits) in self.shot_words(shot).iter().zip(bits.chunks_mut(64)) {
+                unpack_word(word, bits);
+            }
+        }
+        shots
+    }
+
+    /// [`Self::to_shots`] one bool per set bit, the faster way through sparse records.
+    fn to_shots_by_bit(&self) -> Vec<Vec<bool>> {
         let mut shots = vec![vec![false; self.num_measurements]; self.num_shots];
         match self.layout {
             ShotLayout::ShotMajor => {
@@ -662,6 +744,71 @@ impl PackedShots {
             }
         }
         shots
+    }
+
+    /// [`Self::to_shots`] with bit `i` of every shot read from measurement `columns[i]`,
+    /// `false` where the column is `None`.
+    pub(crate) fn to_shots_from_columns(&self, columns: &[Option<usize>]) -> Vec<Vec<bool>> {
+        if self.layout == ShotLayout::MeasMajor && self.unpacks_by_byte() {
+            return self.transpose_to_shots(columns.len(), |bit| columns[bit]);
+        }
+        let mut shots = vec![vec![false; columns.len()]; self.num_shots];
+        if self.layout == ShotLayout::ShotMajor {
+            for (shot, bits) in shots.iter_mut().enumerate() {
+                let words = self.shot_words(shot);
+                for (bit, column) in bits.iter_mut().zip(columns) {
+                    if let Some(measurement) = column {
+                        *bit = (words[measurement / 64] >> (measurement % 64)) & 1 != 0;
+                    }
+                }
+            }
+            return shots;
+        }
+        for (bit, column) in columns.iter().enumerate() {
+            let Some(measurement) = *column else { continue };
+            for_each_set_bit(self.meas_words(measurement), |shot| {
+                if let Some(bits) = shots.get_mut(shot) {
+                    bits[bit] = true;
+                }
+            });
+        }
+        shots
+    }
+
+    fn transpose_to_shots(
+        &self,
+        width: usize,
+        column: impl Fn(usize) -> Option<usize> + Sync,
+    ) -> Vec<Vec<bool>> {
+        let mut shots = cleared_shots(self.num_shots, width);
+        transpose_meas_major_blocks(
+            &self.data,
+            column,
+            width,
+            &mut shots,
+            1,
+            |rows, shot, bit| rows[shot][bit] = true,
+            |rows, shot, word_index, word| {
+                let first = word_index * 64;
+                unpack_word(word, &mut rows[shot][first..(first + 64).min(width)]);
+            },
+        );
+        shots
+    }
+
+    /// Whether the matrix holds at least a 64x64 block of bits and its first 64 shots,
+    /// standing for the rest, set more than [`DENSE_UNPACK_BITS`] per 64 measurements.
+    fn unpacks_by_byte(&self) -> bool {
+        if self.num_shots * self.num_measurements < 64 * 64 {
+            return false;
+        }
+        let (first_shots, stride) = match self.layout {
+            ShotLayout::ShotMajor => (&self.data[..self.num_shots.min(64) * self.m_words], 1),
+            ShotLayout::MeasMajor => (&self.data[..], self.s_words.max(1)),
+        };
+        let words = first_shots.iter().step_by(stride);
+        let set: usize = words.map(|word| word.count_ones() as usize).sum();
+        set > DENSE_UNPACK_BITS * self.m_words
     }
 
     /// Compute packed parity rows over this packed shot matrix.

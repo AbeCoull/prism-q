@@ -6,7 +6,7 @@ use super::common::{
 use super::sparse_product::random_single_qubit_circuit;
 use super::statevector::{qft_like_circuit, real_sv_circuit};
 use criterion::{BenchmarkId, Criterion};
-use prism_q::circuit::Circuit;
+use prism_q::circuit::{Circuit, Instruction};
 use prism_q::gates::Gate;
 use prism_q::{BackendKind, PauliTerm, circuits, sim};
 use rand::{RngExt, SeedableRng};
@@ -772,6 +772,20 @@ fn bench_auto_sparse_support(c: &mut Criterion) {
 
 // ---- Decomposition benchmarks ----
 
+/// A measured `n`-qubit register whose only gates are 20-qubit random layers, spread
+/// evenly over it so every other qubit is an idle block.
+fn padded_dense_circuit(n: usize) -> Circuit {
+    let stride = n / 20;
+    let mut padded = Circuit::new(n, 0);
+    for inst in &rcs_brickwork_circuit(20, 6, SEED).instructions {
+        if let Instruction::Gate { gate, targets } = inst {
+            let spread: Vec<usize> = targets.iter().map(|&q| q * stride).collect();
+            padded.add_gate(gate.clone(), &spread);
+        }
+    }
+    with_terminal_measurements(padded)
+}
+
 fn bench_decomposition(c: &mut Criterion) {
     let mut group = c.benchmark_group("decomposition");
     configure_group(&mut group);
@@ -823,6 +837,16 @@ fn bench_decomposition(c: &mut Criterion) {
             },
         );
     }
+
+    // 16 shots keep an evolution per shot affordable as the other side of an A/B.
+    bench_shots(
+        &mut group,
+        BenchmarkId::new("padded_20q_shots16", 100),
+        BackendKind::Auto,
+        &padded_dense_circuit(100),
+        16,
+        42,
+    );
 
     group.finish();
 }

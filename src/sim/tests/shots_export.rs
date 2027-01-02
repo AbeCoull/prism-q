@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::gate_only_statevector_probabilities;
 
 fn make_bell_with_measure() -> Circuit {
     let qasm = r#"
@@ -1027,39 +1028,444 @@ fn wide_terminal_block_circuit(n: usize, strided: bool) -> Circuit {
     circuit
 }
 
+/// Every single-bit marginal and pair parity of `bits` against `probs`, bit `i` of an
+/// outcome index being `bits[i]`.
+#[track_caller]
+fn assert_bits_follow(label: &str, shots: &[Vec<bool>], bits: &[usize], probs: &[f64]) {
+    assert_eq!(probs.len(), 1 << bits.len());
+    for i in 0..bits.len() {
+        for j in i..bits.len() {
+            let mask = (1usize << i) | (1usize << j);
+            let expected: f64 = probs
+                .iter()
+                .enumerate()
+                .filter(|(index, _)| (index & mask).count_ones() == 1)
+                .map(|(_, p)| p)
+                .sum();
+            let hits = shots
+                .iter()
+                .filter(|shot| shot[bits[i]] ^ (i != j && shot[bits[j]]))
+                .count();
+            let n = shots.len() as f64;
+            let bound = 5.0 * (n * expected * (1.0 - expected)).max(0.0).sqrt() + 1e-6 * n;
+            assert!(
+                (hits as f64 - n * expected).abs() <= bound,
+                "{label}: bits {i} and {j} odd {hits} times, expected {}",
+                n * expected
+            );
+        }
+    }
+}
+
+fn dense_block(circuit: &mut Circuit, qubits: &[usize], phase: f64) {
+    for layer in 0..2 {
+        for (i, &q) in qubits.iter().enumerate() {
+            circuit.add_gate(Gate::Rx(phase + 0.13 * (i + layer) as f64), &[q]);
+        }
+        for pair in qubits.windows(2) {
+            circuit.add_gate(Gate::Rzz(0.4 + phase), &[pair[0], pair[1]]);
+            circuit.add_gate(Gate::Cx, &[pair[0], pair[1]]);
+        }
+    }
+}
+
+fn block_executions<R>(run: impl FnOnce() -> R) -> (R, usize) {
+    decomposed::BLOCK_EXECUTIONS.with(|c| c.set(0));
+    let result = run();
+    (result, decomposed::BLOCK_EXECUTIONS.with(|c| c.get()))
+}
+
 #[test]
-fn wide_terminal_blocks_preserve_replayed_shots_and_counts() {
+fn padded_dense_block_samples_once_and_follows_the_unpadded_circuit() {
+    const ACTIVE: usize = 20;
+    let mut unpadded = Circuit::new(ACTIVE, 0);
+    dense_block(&mut unpadded, &(0..ACTIVE).collect::<Vec<_>>(), 0.35);
+
+    let active: Vec<usize> = (0..ACTIVE).map(|i| 5 * i + 2).collect();
+    let mut padded = Circuit::new(100, 100);
+    dense_block(&mut padded, &active, 0.35);
+    let bit_of = |q: usize| (37 * q + 11) % 100;
+    for q in 0..100 {
+        padded.add_measure(q, bit_of(q));
+    }
+
+    let (result, executions) = block_executions(|| run_shots(&padded, 4000, 42).unwrap());
+    assert_eq!(executions, 81);
+    assert_eq!(result.metadata.backend, ResolvedBackend::Decomposed);
+    assert_eq!(result.metadata.blocks.len(), 81);
+    let bits: Vec<usize> = active.iter().map(|&q| bit_of(q)).collect();
+    assert_bits_follow(
+        "padded",
+        &result.shots,
+        &bits,
+        &gate_only_statevector_probabilities(&unpadded),
+    );
+    for bit in (0..100).filter(|bit| !bits.contains(bit)) {
+        assert!(result.shots.iter().all(|shot| !shot[bit]), "idle bit {bit}");
+    }
+    assert_eq!(result.shots, run_shots(&padded, 4000, 42).unwrap().shots);
+    assert_ne!(result.shots, run_shots(&padded, 4000, 43).unwrap().shots);
+}
+
+/// Dense blocks on 3 and 5 qubits, a GHZ block, a rotated qubit and idle qubits.
+fn mixed_block_circuit(n: usize) -> (Circuit, Vec<Vec<usize>>) {
+    let blocks = vec![
+        vec![0, 30, 7],
+        vec![1, 12, 23, 34, 45],
+        vec![50, 40, 60, 2],
+        vec![33],
+        vec![44],
+    ];
+    let mut circuit = Circuit::new(n, n + 3);
+    dense_block(&mut circuit, &blocks[0], 0.3);
+    dense_block(&mut circuit, &blocks[1], 0.9);
+    circuit.add_gate(Gate::H, &[blocks[2][0]]);
+    for pair in blocks[2].windows(2) {
+        circuit.add_gate(Gate::Cx, &[pair[0], pair[1]]);
+    }
+    circuit.add_gate(Gate::Ry(0.8), &[33]);
+    circuit.add_gate(Gate::H, &[44]);
+    for q in (0..n).rev() {
+        circuit.add_measure(q, n - q);
+    }
+    (circuit, blocks)
+}
+
+fn block_probs(circuit: &Circuit, block: &[usize]) -> Vec<f64> {
+    let mut alone = Circuit::new(block.len(), 0);
+    for inst in &circuit.instructions {
+        if let Instruction::Gate { gate, targets } = inst
+            && block.contains(&targets[0])
+        {
+            let local: Vec<usize> = targets
+                .iter()
+                .map(|t| block.iter().position(|q| q == t).unwrap())
+                .collect();
+            alone.add_gate(gate.clone(), &local);
+        }
+    }
+    gate_only_statevector_probabilities(&alone)
+}
+
+#[test]
+fn mixed_terminal_blocks_follow_each_block_and_stay_independent() {
+    let n = 70;
+    let shots = 20_000;
+    let (circuit, blocks) = mixed_block_circuit(n);
+    let kinds = [
+        BackendKind::Auto,
+        BackendKind::Sparse,
+        BackendKind::Mps { max_bond_dim: 16 },
+        BackendKind::TensorNetwork,
+    ];
+    for kind in kinds {
+        let limits = ResolvedLimits::process_default();
+        let result = run_shots_with(kind.clone(), &circuit, shots, 42, &limits).unwrap();
+        assert_eq!(result.metadata.backend, ResolvedBackend::Decomposed);
+        if kind.is_auto() {
+            for family in [
+                ResolvedBackend::Statevector,
+                ResolvedBackend::CompiledStabilizer,
+            ] {
+                assert!(result.metadata.blocks.contains(&family), "{family:?}");
+            }
+            assert!(
+                result
+                    .metadata
+                    .blocks
+                    .contains(&ResolvedBackend::ProductState)
+            );
+        }
+        for block in &blocks {
+            let bits: Vec<usize> = block.iter().map(|&q| n - q).collect();
+            let label = format!("{kind:?} {block:?}");
+            assert_bits_follow(&label, &result.shots, &bits, &block_probs(&circuit, block));
+        }
+        for (a, b) in [(0, 1), (0, 2), (1, 2), (2, 3), (3, 4)] {
+            let pair = [blocks[a][0], blocks[b][0]];
+            let (pa, pb) = (
+                block_probs(&circuit, &blocks[a]),
+                block_probs(&circuit, &blocks[b]),
+            );
+            let one = |probs: &[f64]| probs.iter().skip(1).step_by(2).sum::<f64>();
+            let (pa, pb) = (one(&pa), one(&pb));
+            let joint = [
+                (1.0 - pa) * (1.0 - pb),
+                pa * (1.0 - pb),
+                (1.0 - pa) * pb,
+                pa * pb,
+            ];
+            let bits = pair.map(|q| n - q);
+            assert_bits_follow(&format!("{kind:?} {pair:?}"), &result.shots, &bits, &joint);
+        }
+        let (counts, _) = run_counts_with(kind, &circuit, shots, 42, &limits).unwrap();
+        assert_eq!(counts, result.counts());
+    }
+}
+
+#[test]
+fn a_bit_shared_by_two_blocks_keeps_its_last_measurement() {
+    for swapped in [false, true] {
+        let blocks = [vec![0, 31, 7], vec![12, 45]];
+        let mut circuit = Circuit::new(70, 5);
+        dense_block(&mut circuit, &blocks[0], 0.3);
+        dense_block(&mut circuit, &blocks[1], 1.1);
+        for (qubit, bit) in [(31, 1), (7, 2), (45, 3), (60, 4)] {
+            circuit.add_measure(qubit, bit);
+        }
+        let order = if swapped { [12, 0] } else { [0, 12] };
+        for qubit in order {
+            circuit.add_measure(qubit, 0);
+        }
+        let result = run_shots(&circuit, 20_000, 42).unwrap();
+        assert_eq!(result.metadata.backend, ResolvedBackend::Decomposed);
+        let (block, bits) = if swapped {
+            (&blocks[0], vec![0, 1, 2])
+        } else {
+            (&blocks[1], vec![0, 3])
+        };
+        let probs = block_probs(&circuit, block);
+        let label = format!("swapped={swapped}");
+        assert_bits_follow(&label, &result.shots, &bits, &probs);
+    }
+}
+
+#[test]
+fn wide_blocks_with_a_reset_or_mid_circuit_measurement_replay_each_shot() {
     let limits = ResolvedLimits::process_default();
-    for n in [70, 100, 200] {
-        for strided in [false, true] {
-            let circuit = wide_terminal_block_circuit(n, strided);
-            for seed in [42, 43] {
-                let expected: Vec<Vec<bool>> = (0..32)
-                    .map(|shot| {
-                        run_with_internal(
-                            BackendKind::Auto,
-                            &circuit,
-                            mix_seed(seed, shot),
-                            SimOptions::classical_only(),
-                            &limits,
-                        )
-                        .unwrap()
-                        .classical_bits
-                    })
-                    .collect();
-                let actual =
-                    run_shots_with(BackendKind::Auto, &circuit, 32, seed, &limits).unwrap();
-                assert_eq!(actual.shots, expected, "{n}q, strided={strided}");
-                assert_eq!(actual.metadata.backend, ResolvedBackend::Decomposed);
-                assert_eq!(actual.metadata.reason, RouteRule::PerShot);
-                assert_eq!(actual.metadata.blocks.len(), n / 10);
-                let (counts, metadata) =
-                    run_counts_with(BackendKind::Auto, &circuit, 32, seed, &limits).unwrap();
-                assert_eq!(counts, actual.counts());
-                assert_eq!(metadata.backend, actual.metadata.backend);
-                assert!(actual.shots.iter().all(|shot| !shot[0] && !shot[n + 1]));
+    let measured = |circuit: &mut Circuit| {
+        for q in 0..70 {
+            circuit.add_measure(q, 69 - q);
+        }
+    };
+    let mut reset = Circuit::new(70, 70);
+    reset.add_gate(Gate::Rx(0.7), &[5]);
+    reset.add_reset(5);
+    dense_block(&mut reset, &[5, 40, 11], 0.6);
+    measured(&mut reset);
+    assert!(reset.has_terminal_measurements_only());
+
+    let mut mid_circuit = Circuit::new(70, 71);
+    dense_block(&mut mid_circuit, &[5, 40, 11], 0.6);
+    mid_circuit.add_measure(40, 70);
+    dense_block(&mut mid_circuit, &[5, 40, 11], 0.2);
+    measured(&mut mid_circuit);
+
+    for circuit in [reset, mid_circuit] {
+        let result = run_shots(&circuit, 24, 42).unwrap();
+        for (shot, bits) in result.shots.iter().enumerate() {
+            let replayed = run_with_internal(
+                BackendKind::Auto,
+                &circuit,
+                mix_seed(42, shot),
+                SimOptions::classical_only(),
+                &limits,
+            )
+            .unwrap();
+            assert_eq!(*bits, replayed.classical_bits, "shot {shot}");
+        }
+    }
+}
+
+#[test]
+fn wide_tensor_network_blocks_replay_the_shots_a_dense_contraction_outweighs() {
+    let limits = ResolvedLimits::process_default();
+    let network = BackendPlan::TensorNetwork {
+        tolerance: None,
+        tci: None,
+    };
+    let measured = |width, measures| {
+        let mut block = Circuit::new(width, width);
+        for q in 0..measures {
+            block.add_measure(q, q);
+        }
+        block
+    };
+    let replays_within = |width, measures, shots, limits: &ResolvedLimits| {
+        decomposed::replays_block(&network, &measured(width, measures), shots, limits)
+    };
+    let replays = |width, shots| replays_within(width, width, shots, &limits);
+    assert!(replays(24, 2));
+    // Shots at which the dense readout caught up with replay on chains.
+    for (width, shots) in [(14, 10), (16, 27), (20, 254), (24, 2658), (26, 9434)] {
+        assert!(replays(width, shots), "{width}q at {shots} shots");
+    }
+    assert!(!replays(24, 100_000));
+    assert!(!replays(10, 2));
+    // One measured qubit repays a twentieth of what the whole block would.
+    assert!(replays_within(20, 1, 1000, &limits));
+    assert!(!replays(20, 1000));
+    assert!(!replays_within(20, 1, 20_000, &limits));
+    // No dense readout past any of these limits, whatever the shot count.
+    for tight in [
+        Limits::new().max_probability_qubits(11),
+        Limits::new().max_export_qubits(11),
+        Limits::new().max_tn_peak_qubits(11),
+    ] {
+        let tight = ResolvedLimits::resolve(Some(&tight));
+        assert!(replays_within(12, 12, 100_000, &tight));
+        assert!(!replays_within(11, 11, 100_000, &tight));
+    }
+    let chain = BackendPlan::Mps {
+        max_bond_dim: 16,
+        exact: false,
+    };
+    for plan in [chain, BackendPlan::Sparse, BackendPlan::Factored] {
+        assert!(!decomposed::replays_block(
+            &plan,
+            &measured(24, 24),
+            2,
+            &limits
+        ));
+    }
+
+    let block: Vec<usize> = (0..24).map(|i| 3 * i).collect();
+    let mut circuit = Circuit::new(72, 72);
+    dense_block(&mut circuit, &block, 0.35);
+    for q in 0..72 {
+        circuit.add_measure(q, 71 - q);
+    }
+    assert_blocks_replay(&BackendKind::TensorNetwork, &circuit, 8, &limits);
+}
+
+/// Each shot of each block of `circuit` against a run of that block alone.
+#[track_caller]
+fn assert_blocks_replay(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    num_shots: usize,
+    limits: &ResolvedLimits,
+) {
+    let rows = run_shots_with(kind.clone(), circuit, num_shots, 42, limits).unwrap();
+    assert_eq!(rows.metadata.backend, ResolvedBackend::Decomposed);
+    let blocks = circuit.partition_subcircuits(&circuit.independent_subsystems());
+    for (index, (block, _, classical_map)) in blocks.iter().enumerate() {
+        for (shot, bits) in rows.shots.iter().enumerate() {
+            let replayed = run_with_internal(
+                kind.clone(),
+                block,
+                mix_seed(mix_seed(42, index), shot),
+                SimOptions::classical_only(),
+                limits,
+            )
+            .unwrap();
+            for (&bit, &global) in replayed.classical_bits.iter().zip(classical_map) {
+                assert_eq!(bits[global], bit, "{kind:?} block {index} shot {shot}");
             }
         }
+    }
+}
+
+#[test]
+fn wide_tci_blocks_replay_past_the_shots_that_build_a_surrogate() {
+    let mut circuit = Circuit::new(66, 66);
+    for block in 0..11 {
+        let qubits: Vec<usize> = (6 * block..6 * block + 6).collect();
+        for layer in 0..2 {
+            for &q in &qubits {
+                circuit.add_gate(Gate::Ry(0.3 + 0.37 * ((q + layer) % 7) as f64), &[q]);
+            }
+            for pair in qubits.windows(2) {
+                circuit.add_gate(Gate::Cx, &[pair[0], pair[1]]);
+            }
+        }
+    }
+    for q in 0..66 {
+        circuit.add_measure(q, 65 - q);
+    }
+    let kind = BackendKind::TensorNetworkTci {
+        max_bond_dim: 64,
+        tolerance: 1e-12,
+    };
+    // A block past the cap builds the surrogate from 200 shots.
+    let limits = ResolvedLimits::resolve(Some(&Limits::new().max_probability_qubits(5)));
+    assert_blocks_replay(&kind, &circuit, 200, &limits);
+}
+
+#[test]
+fn wide_tensor_network_blocks_run_under_a_peak_their_dense_readout_exceeds() {
+    let mut circuit = Circuit::new(66, 66);
+    dense_block(&mut circuit, &(0..12).collect::<Vec<_>>(), 0.35);
+    for q in 0..66 {
+        circuit.add_measure(q, 65 - q);
+    }
+    let limits = ResolvedLimits::resolve(Some(&Limits::new().max_tn_peak_qubits(8)));
+    assert_blocks_replay(&BackendKind::TensorNetwork, &circuit, 200, &limits);
+}
+
+#[test]
+fn wide_camps_blocks_sample_past_the_probability_cap() {
+    let mut circuit = Circuit::new(68, 68);
+    let block: Vec<usize> = (0..6).collect();
+    dense_block(&mut circuit, &block, 0.35);
+    for q in 0..68 {
+        circuit.add_measure(q, 67 - q);
+    }
+    let kind = BackendKind::Camps { max_bond_dim: 32 };
+    let limits = ResolvedLimits::resolve(Some(&Limits::new().max_probability_qubits(5)));
+    let result = run_shots_with(kind, &circuit, 2000, 42, &limits).unwrap();
+    assert_eq!(result.metadata.backend, ResolvedBackend::Decomposed);
+    let bits: Vec<usize> = block.iter().map(|&q| 67 - q).collect();
+    let probs = block_probs(&circuit, &block);
+    assert_bits_follow("camps past the cap", &result.shots, &bits, &probs);
+    assert!(result.shots.iter().all(|shot| !shot[..62].contains(&true)));
+}
+
+#[test]
+fn wide_belief_propagation_blocks_with_a_cycle_replay() {
+    let limits = ResolvedLimits::process_default();
+    let kind = BackendKind::TensorNetworkBp { max_bond_dim: 8 };
+    let plan = BackendPlan::TensorNetworkBp { max_bond_dim: 8 };
+    let replays = |c: &Circuit| {
+        let block = &c.partition_subcircuits(&c.independent_subsystems())[0].0;
+        decomposed::replays_block(&plan, block, 40, &limits)
+    };
+    let mut circuit = Circuit::new(66, 66);
+    dense_block(&mut circuit, &[0, 1, 2, 3], 0.35);
+    assert!(!replays(&circuit));
+    circuit.add_gate(Gate::Rzz(0.7), &[0, 3]);
+    circuit.add_gate(Gate::Rx(0.4), &[2]);
+    assert!(replays(&circuit));
+    // A cycle beside a separate pair, as a shared classical bit can join them.
+    let mut joined = Circuit::new(5, 5);
+    for pair in [[0, 1], [1, 2], [3, 4]] {
+        joined.add_gate(Gate::Rzz(0.7), &pair);
+    }
+    assert!(!decomposed::replays_block(&plan, &joined, 40, &limits));
+    joined.add_gate(Gate::Rzz(0.7), &[0, 2]);
+    assert!(decomposed::replays_block(&plan, &joined, 40, &limits));
+    for q in 0..66 {
+        circuit.add_measure(q, 65 - q);
+    }
+    assert_blocks_replay(&kind, &circuit, 40, &limits);
+}
+
+#[test]
+fn wide_bounded_tensor_network_blocks_replay_past_the_dense_ceiling() {
+    let mut circuit = Circuit::new(72, 72);
+    dense_block(&mut circuit, &(0..24).collect::<Vec<_>>(), 0.35);
+    for q in 0..72 {
+        circuit.add_measure(q, 71 - q);
+    }
+    let kind = BackendKind::TensorNetworkBounded { tolerance: 1e-9 };
+    let limits = ResolvedLimits::resolve(Some(&Limits::new().max_probability_qubits(20)));
+    assert_blocks_replay(&kind, &circuit, 8, &limits);
+}
+
+#[test]
+fn wide_terminal_blocks_follow_each_block() {
+    for (n, strided) in [(70, false), (100, true)] {
+        let circuit = wide_terminal_block_circuit(n, strided);
+        let result = run_shots(&circuit, 8000, 42).unwrap();
+        assert_eq!(result.metadata.backend, ResolvedBackend::Decomposed);
+        assert_eq!(result.metadata.reason, RouteRule::PerShot);
+        assert_eq!(result.metadata.blocks.len(), n / 10);
+        for block in circuit.independent_subsystems() {
+            let bits: Vec<usize> = block.iter().map(|&q| n - q).collect();
+            let label = format!("{n}q, strided={strided}");
+            assert_bits_follow(&label, &result.shots, &bits, &block_probs(&circuit, &block));
+        }
+        assert!(result.shots.iter().all(|shot| !shot[0] && !shot[n + 1]));
     }
 }
 
@@ -1081,63 +1487,38 @@ fn wide_terminal_blocks_allow_unmeasured_components() {
     circuit
         .instructions
         .retain(|inst| !matches!(inst, Instruction::Measure { qubit, .. } if *qubit >= 60));
-    let limits = ResolvedLimits::process_default();
-    let actual = run_shots_with(BackendKind::Auto, &circuit, 16, 42, &limits).unwrap();
-    for (shot, bits) in actual.shots.iter().enumerate() {
-        let expected = run_with_internal(
-            BackendKind::Auto,
-            &circuit,
-            mix_seed(42, shot),
-            SimOptions::classical_only(),
-            &limits,
-        )
-        .unwrap();
-        assert_eq!(*bits, expected.classical_bits);
-    }
-}
-
-#[cfg(feature = "parallel")]
-#[test]
-fn wide_terminal_blocks_preserve_replay_above_the_parallel_floor() {
-    crate::ThreadPool::with_threads(1).unwrap().install(|| {
-        let mut circuit = crate::circuits::disjoint_block_layers_circuit(80, 16, 3, 42);
-        circuit.num_classical_bits = 80;
-        for q in (0..80).rev() {
-            circuit.add_measure(q, q);
-        }
-        let limits = ResolvedLimits::process_default();
-        let actual = run_shots_with(BackendKind::Auto, &circuit, 4, 42, &limits).unwrap();
-        for (shot, bits) in actual.shots.iter().enumerate() {
-            let expected = run_with_internal(
-                BackendKind::Auto,
-                &circuit,
-                mix_seed(42, shot),
-                SimOptions::classical_only(),
-                &limits,
-            )
-            .unwrap();
-            assert_eq!(*bits, expected.classical_bits);
-        }
-    });
+    let result = run_shots(&circuit, 4000, 42).unwrap();
+    assert_eq!(result.metadata.blocks.len(), 7);
+    assert!(
+        result
+            .shots
+            .iter()
+            .all(|shot| shot[..=10].iter().all(|&bit| !bit))
+    );
+    let block: Vec<usize> = (50..60).collect();
+    let bits: Vec<usize> = block.iter().map(|&q| 70 - q).collect();
+    let probs = block_probs(&circuit, &block);
+    assert_bits_follow("measured block", &result.shots, &bits, &probs);
 }
 
 #[cfg(feature = "parallel")]
 #[test]
 fn wide_terminal_blocks_preserve_shots_across_thread_counts() {
-    let circuit = wide_terminal_block_circuit(100, true);
-    let run = |threads| {
-        crate::ThreadPool::with_threads(threads)
-            .unwrap()
-            .install(|| {
-                run_shots_with(
-                    BackendKind::Auto,
-                    &circuit,
-                    257,
-                    42,
-                    &ResolvedLimits::process_default(),
-                )
+    let dense = wide_terminal_block_circuit(100, true);
+    let mut above_floor = Circuit::new(100, 100);
+    dense_block(&mut above_floor, &(0..16).collect::<Vec<_>>(), 0.35);
+    dense_block(&mut above_floor, &(20..38).collect::<Vec<_>>(), 0.8);
+    for q in 0..100 {
+        above_floor.add_measure(q, 99 - q);
+    }
+    // Past 65,536 shots the compiled sampler alone would split by worker count.
+    let mixed = mixed_block_circuit(70).0;
+    for (circuit, shots) in [(dense, 257), (above_floor, 3000), (mixed, 70_000)] {
+        let run = |threads| {
+            crate::ThreadPool::with_threads(threads)
                 .unwrap()
-            })
-    };
-    assert_eq!(run(1).shots, run(4).shots);
+                .install(|| run_shots(&circuit, shots, 42).unwrap())
+        };
+        assert!(run(1).shots == run(4).shots);
+    }
 }

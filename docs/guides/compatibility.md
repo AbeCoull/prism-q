@@ -193,3 +193,15 @@ Seeded output has changed in these releases:
   batches of 512 shots, each from a stream keyed on the seed and the batch index, where
   one stream served every shot in order. Fixed-seed noisy shots and counts on circuits
   that take this sampler changed, readout flips included.
+- 0.42.0: two or more shots of a circuit wider than 64 qubits that splits into independent
+  blocks, with only terminal measurements and no reset, run each block once and sample it
+  for every shot, where most of these circuits replayed every block per shot. Three kinds
+  of block still replay, with each shot on a new seed. A tensor network block of `w` qubits
+  and `m` measurements does when `2^w` exceeds `64 * shots * m` or `w` exceeds the
+  probability, export or contraction peak limit. A belief propagation block does when its
+  gates form a cycle, and a device statevector block does when wider than the probability
+  cap. A shot no longer corresponds to a run on its own seed, and `shots(1)`, which still
+  replays, does not return the first record of `shots(n)`. Fixed-seed shots and counts on
+  those circuits changed. Under `Auto` and `AutoGpu`, measured Clifford blocks that hold a
+  gate report `CompiledStabilizer` in `RunMetadata::blocks` where they reported the tableau
+  or the product state.

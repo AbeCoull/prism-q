@@ -16,7 +16,9 @@ use crate::backend::SendMutPtr;
 #[cfg(target_arch = "x86_64")]
 use crate::backend::word_ops::{WordTier, word_tier};
 
-pub(super) const BTS_BATCH_SHOTS: usize = 65536;
+/// Shots one pass draws from a single stream. A longer request splits its streams by
+/// worker count.
+pub(crate) const BTS_BATCH_SHOTS: usize = 65536;
 
 struct BtsOutput<'a> {
     ptr: *mut u64,

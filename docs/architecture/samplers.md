@@ -98,12 +98,22 @@ Every other backend keeps the block split.
 `only_the_product_state_takes_the_native_sampler_past_decomposition`
 (`src/sim/tests/routing.rs`) pins both sides.
 
-For multiple shots of terminal measurements above 64 total qubits, decomposed host
-statevector blocks cache their states before the first measurement. Each shot copies
-that state into a reusable buffer and applies the original measurement suffix with
-the same shot and block seeds as full replay. Gate evolution runs once per block;
-measurement order, collapse arithmetic and ordered shot output stay unchanged. Blocks
-at the statevector memory cap, resets and other backend families retain full replay.
+For multiple shots of terminal measurements above 64 total qubits, each decomposed
+block runs once and is sampled for every shot on a seed of its own. A statevector block
+samples its output distribution, a Clifford block under `Auto` the compiled sampler, and
+any other block its backend's native sampler. A block without gates reads all zeros. A
+circuit with a reset, a mid-circuit measurement or a save point replays every block per
+shot. Three kinds of block also replay. A device statevector, real or complex, does when
+wider than the probability cap, because its sampler can read the dense vector. Belief
+propagation does when the block's gates form a cycle, because its sampler then reruns
+message passing after every measured qubit, as replay does. A tensor network does when
+its width exceeds the probability, export or contraction peak limit, or when `2^width`
+exceeds `64 * shots * measurements`. Sampling it contracts all `2^width` amplitudes, while
+replayed shots split across workers. The factor is set by chains, the cheapest shape to
+replay, so denser blocks replay past their own crossover. Only the width is compared with
+the peak limit; intermediates of the contraction can be larger and are sliced to fit. For
+a block wider than the limits, the tensor network sampler can run its shots on one worker
+or fit a TCI surrogate that rejects the state, and replay does neither.
 
 MPS records each bit against the logical qubit hosted at a site, not the site index, so
 a layout permuted by SWAP routing needs no canonicalization pass.

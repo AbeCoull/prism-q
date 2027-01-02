@@ -3,22 +3,27 @@
 //! Runs each independent block on its own backend, then merges classical bits
 //! and factored probabilities into one outcome.
 
-use rand::SeedableRng;
-use rand_chacha::ChaCha8Rng;
+use std::collections::HashSet;
 
-use crate::backend::Backend;
-use crate::backend::statevector::StatevectorBackend;
 use crate::circuit::{Circuit, Instruction};
+use crate::engines::compiled::{BTS_BATCH_SHOTS, compile_measurements};
 use crate::error::Result;
 use crate::limits::ResolvedLimits;
 
 use super::{
     BackendKind, ExecutionPlan, FactoredBlock, Probabilities, ProbabilityRoute, RunMetadata,
-    RunOutcome, ShotsResult, SimOptions,
+    RunOutcome, ShotRoute, ShotsResult, SimOptions, TerminalCircuit, compiled_metadata,
     dispatch::{BackendPlan, TemporalCliffordPlan},
-    execute_circuit, expand_for_backend, fuse_for_backend, plan_probability_route,
-    plan_temporal_clifford, resolve, run_route, run_temporal_clifford,
+    execute, execute_circuit, expand_for_backend, fuse_for_backend, packed_shots_to_classical_bits,
+    plan_probability_route, plan_temporal_clifford, resolve, run_route, run_shots_for_route,
+    run_temporal_clifford, should_use_compiled_clifford_sampling,
 };
+
+#[cfg(test)]
+thread_local! {
+    /// Blocks this thread evolved for a shot request.
+    pub(super) static BLOCK_EXECUTIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 pub(super) fn should_decompose(components: &[Vec<usize>], total_qubits: usize) -> bool {
     let max_block = components.iter().map(|c| c.len()).max().unwrap_or(0);
@@ -337,6 +342,8 @@ pub(super) fn run_decomposed_prefused(
     };
     let results: Vec<Result<RunOutcome>> = (0..k)
         .map(|i| {
+            #[cfg(test)]
+            BLOCK_EXECUTIONS.with(|c| c.set(c.get() + 1));
             let block_seed = super::mix_seed(seed, i);
             let mut backend = block_plans[i].build(block_seed, limits);
             execute_circuit(&mut *backend, &fused_blocks[i], &block_opts)
@@ -353,87 +360,167 @@ pub(super) fn run_decomposed_prefused(
     )
 }
 
+/// Amplitudes the tensor network's dense readout writes in the time a replayed shot
+/// takes to measure one qubit, with the shots split across workers.
+///
+/// Held below the 115 to 291 measured on 14 to 26 qubit chains, the cheapest shape to
+/// replay, on 24 threads. A block switches to the dense readout only once it is faster.
+const DENSE_AMPS_PER_REPLAYED_MEASURE: u128 = 64;
+
+/// Whether a terminal block replays each shot instead of sampling one preparation of
+/// `plan`.
+///
+/// A device state can read the dense vector to sample, which replay never does, so past
+/// the probability cap it replays. A tensor network samples only from its dense readout,
+/// once the measurements repay contracting all `2^n` amplitudes. For a block wider than the
+/// limits on that readout, its sampler can run the shots on one worker or fit a surrogate
+/// that rejects the state, while replayed shots split across workers. Belief propagation on a
+/// graph with a cycle reruns message passing after every measured qubit either way: 1000
+/// sampled shots of a 36 qubit grid took 141% to 157% of the replayed time.
+pub(super) fn replays_block(
+    plan: &BackendPlan,
+    block: &Circuit,
+    num_shots: usize,
+    limits: &ResolvedLimits,
+) -> bool {
+    let width = block.num_qubits;
+    match plan {
+        BackendPlan::Statevector { .. } | BackendPlan::RealStatevector { .. } => {
+            plan.is_gpu() && width > limits.probability_qubits.value
+        }
+        BackendPlan::TensorNetwork { .. } => {
+            let cap = limits
+                .export_cap()
+                .min(limits.tensor_probability_qubits.value)
+                .min(limits.tn_peak_qubits.value);
+            let measures = num_shots as u128 * block.measurement_map().len() as u128;
+            width > cap || 1u128 << width > measures * DENSE_AMPS_PER_REPLAYED_MEASURE
+        }
+        BackendPlan::TensorNetworkBp { .. } => has_cycle(block),
+        _ => false,
+    }
+}
+
+/// Whether the qubit pairs the gates of `block` act on form a cycle.
+fn has_cycle(block: &Circuit) -> bool {
+    let mut pairs = HashSet::new();
+    for inst in &block.instructions {
+        if let Instruction::Gate { targets, .. } = inst {
+            for (i, &a) in targets.iter().enumerate() {
+                pairs.extend(targets[i + 1..].iter().map(|&b| (a.min(b), a.max(b))));
+            }
+        }
+    }
+    pairs.len() + block.independent_subsystems().len() > block.num_qubits
+}
+
+/// Draw every shot of one terminal block from a single preparation of `plan`, as rows
+/// of its classical bits laid end to end, or none for a block whose bits all read zero.
+fn sample_block(
+    kind: &BackendKind,
+    block: &Circuit,
+    plan: &BackendPlan,
+    num_shots: usize,
+    seed: u64,
+    limits: &ResolvedLimits,
+) -> Result<(Vec<bool>, RunMetadata)> {
+    #[cfg(test)]
+    BLOCK_EXECUTIONS.with(|c| c.set(c.get() + 1));
+    if block.num_classical_bits == 0 || block.gate_count() == 0 {
+        let outcome = execute(
+            &mut *plan.build(seed, limits),
+            &block.without_measurements(),
+            &SimOptions::classical_only(),
+        )?;
+        return Ok((Vec::new(), outcome.metadata));
+    }
+    if should_use_compiled_clifford_sampling(kind, block, num_shots) {
+        return sample_clifford_block(block, num_shots, seed);
+    }
+    let terminal = TerminalCircuit {
+        circuit: block.without_measurements(),
+        meas_map: block.measurement_map(),
+    };
+    let route = if replays_block(plan, block, num_shots, limits) {
+        ShotRoute::PerShot
+    } else if matches!(plan, BackendPlan::Statevector { .. }) {
+        ShotRoute::TerminalStatevector(terminal)
+    } else if plan.supports_native_sampling() {
+        ShotRoute::Native(plan.clone(), terminal)
+    } else {
+        ShotRoute::PerShot
+    };
+    let result = run_shots_for_route(kind.clone(), block, route, None, num_shots, seed, limits)?;
+    Ok((result.shots.concat(), result.metadata))
+}
+
+/// Shots of a Clifford block from the compiled sampler, without the device context of an
+/// accelerated kind: blocks run on Rayon workers and one context serves one thread at a
+/// time.
+///
+/// Past [`BTS_BATCH_SHOTS`] that sampler splits its stream by worker count, so the shots
+/// are drawn in batches of that size to keep one record at any pool width.
+fn sample_clifford_block(
+    block: &Circuit,
+    num_shots: usize,
+    seed: u64,
+) -> Result<(Vec<bool>, RunMetadata)> {
+    let bits = block.num_classical_bits;
+    let meas_map = block.measurement_map();
+    let mut sampler = compile_measurements(block, seed)?;
+    let mut rows = Vec::with_capacity(num_shots * bits);
+    for start in (0..num_shots).step_by(BTS_BATCH_SHOTS) {
+        let packed = sampler.try_sample_bulk_packed(BTS_BATCH_SHOTS.min(num_shots - start))?;
+        for row in packed_shots_to_classical_bits(&packed, &meas_map, bits) {
+            rows.extend_from_slice(&row);
+        }
+    }
+    Ok((rows, compiled_metadata()))
+}
+
+/// Shots of a decomposed circuit whose measurements are all terminal: each block is
+/// prepared once and sampled for every shot, on its own seed.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn sample_terminal_blocks(
+    kind: &BackendKind,
     block_plans: &[BackendPlan],
     components: &[Vec<usize>],
     partitions: &[(Circuit, Vec<usize>, Vec<usize>)],
-    fused_blocks: &[std::borrow::Cow<'_, Circuit>],
-    circuit: &Circuit,
+    num_classical_bits: usize,
     num_shots: usize,
     seed: u64,
     limits: &ResolvedLimits,
 ) -> Result<ShotsResult> {
-    let results = run_blocks_maybe_par(
-        &BackendKind::Statevector,
-        components,
-        seed,
-        partitions.len(),
-        |block, block_seed| {
-            let fused = &fused_blocks[block];
-            let split = fused
-                .instructions
-                .iter()
-                .position(|inst| matches!(inst, Instruction::Measure { .. }))
-                .unwrap_or(fused.instructions.len());
-            let bits = fused.num_classical_bits;
-            if matches!(
-                block_plans[block],
-                BackendPlan::RealStatevector {
-                    accel: super::dispatch::Accel::Cpu
-                }
-            ) {
-                let mut state =
-                    crate::backend::real_statevector::RealStatevectorBackend::with_limits(
-                        block_seed, limits,
-                    );
-                state.init(fused.num_qubits, bits)?;
-                state.apply_instructions(&fused.instructions[..split])?;
-                let metadata = super::backend_metadata(&state);
-                let meas_map = fused.measurement_map();
-                let block_shots = super::sample_shots_from_real_state(
-                    state.real_state_vector(),
-                    &meas_map,
-                    bits,
-                    num_shots,
-                    super::mix_seed(seed, block),
-                );
-                let mut flat = vec![false; num_shots * bits];
-                for (shot_idx, row) in block_shots.iter().enumerate() {
-                    flat[shot_idx * bits..][..bits].copy_from_slice(row);
-                }
-                return Ok((flat, metadata));
+    let results = run_blocks_maybe_par(kind, components, seed, partitions.len(), |i, seed| {
+        sample_block(
+            kind,
+            &partitions[i].0,
+            &block_plans[i],
+            num_shots,
+            seed,
+            limits,
+        )
+    });
+    let (rows, metadata): (Vec<_>, Vec<_>) = results
+        .into_iter()
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    let metadata = RunMetadata::decomposed(metadata);
+    check_decomposed_min_fidelity(&metadata, limits)?;
+
+    let mut shots = vec![vec![false; num_classical_bits]; num_shots];
+    for (index, shot) in shots.iter_mut().enumerate() {
+        for (block_rows, (_, _, classical_map)) in rows.iter().zip(partitions) {
+            if block_rows.is_empty() {
+                continue;
             }
-            let mut state = StatevectorBackend::with_limits(block_seed, limits);
-            state.init(fused.num_qubits, bits)?;
-            state.apply_instructions(&fused.instructions[..split])?;
-            let metadata = super::backend_metadata(&state);
-            let mut scratch = StatevectorBackend::with_limits(block_seed, limits);
-            let mut shots = vec![false; num_shots * bits];
-            for shot in 0..num_shots {
-                scratch.copy_state_from(&state);
-                scratch.rng =
-                    ChaCha8Rng::seed_from_u64(super::mix_seed(super::mix_seed(seed, shot), block));
-                scratch.apply_instructions(&fused.instructions[split..])?;
-                shots[shot * bits..][..bits].copy_from_slice(&scratch.classical_bits);
-            }
-            Ok((shots, metadata))
-        },
-    );
-    let mut shots = vec![vec![false; circuit.num_classical_bits]; num_shots];
-    let mut metadata = Vec::with_capacity(partitions.len());
-    for (result, (_, _, classical_map)) in results.into_iter().zip(partitions) {
-        let (block_shots, block_metadata) = result?;
-        metadata.push(block_metadata);
-        let bits = classical_map.len();
-        for (index, shot) in shots.iter_mut().enumerate() {
-            let block_shot = &block_shots[index * bits..][..bits];
-            for (local, &global) in classical_map.iter().enumerate() {
-                shot[global] = block_shot[local];
+            let bits = classical_map.len();
+            let row = &block_rows[index * bits..][..bits];
+            for (&bit, &global) in row.iter().zip(classical_map) {
+                shot[global] = bit;
             }
         }
     }
-    let metadata = RunMetadata::decomposed(metadata);
-    check_decomposed_min_fidelity(&metadata, limits)?;
-    Ok(ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(metadata))
+    Ok(ShotsResult::from_shots(shots, num_classical_bits).with_metadata(metadata))
 }

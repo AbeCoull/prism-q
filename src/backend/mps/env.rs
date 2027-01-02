@@ -7,6 +7,8 @@ use super::{MpsBackend, ONE, ZERO};
 use crate::backend::gemm::{gemm_nh, gemm_nn, gemm_tn};
 use crate::error::Result;
 use crate::pauli::{PauliAxis, PauliTerm};
+#[cfg(feature = "parallel")]
+use crate::rng::splitmix64;
 
 /// Largest `bond_left * bond_right` at which a single-site environment step keeps
 /// the four-index sum and its zero skip rather than two dense passes.
@@ -95,6 +97,80 @@ fn identity_env(dim: usize) -> Vec<Complex64> {
     env
 }
 
+/// Whether [`density_samples`] finds no zero in the site tensor `y`.
+#[cfg(feature = "parallel")]
+pub(super) fn looks_dense(y: &[Complex64]) -> bool {
+    density_samples(y.len()).all(|at| y[at] != ZERO)
+}
+
+/// Indices below `len`, one at a hashed place in each of 64 equal parts, so they are
+/// distinct from 64 entries up. At a fixed stride they can all fall on one diagonal or
+/// block of a sparse site.
+#[cfg(feature = "parallel")]
+pub(super) fn density_samples(len: usize) -> impl Iterator<Item = usize> {
+    (0..64).map(move |t| {
+        let (start, end) = (t * len / 64, (t + 1) * len / 64);
+        let fraction = splitmix64(t as u64) >> 32;
+        start + ((fraction * (end - start) as u64) >> 32) as usize
+    })
+}
+
+/// Contract an overlap step `out = xᵀ · y`, with `y` the `r × n` site tensor, `x` of
+/// `r × m` and `out` of `m × n` zeros on entry. Sites that pass [`looks_dense`] go
+/// through faer.
+fn overlap_step<const CONJ_Y: bool>(
+    out: &mut [Complex64],
+    x: &[Complex64],
+    y: &[Complex64],
+    m: usize,
+    n: usize,
+) {
+    #[cfg(feature = "parallel")]
+    {
+        use crate::backend::gemm::{MIN_FAER_GEMM_WORK, MIN_FAER_SEQ_GEMM_WORK, gemm_tn_seq};
+        let work = m * y.len();
+        if work >= MIN_FAER_SEQ_GEMM_WORK && looks_dense(y) {
+            let r = y.len() / n;
+            if work >= MIN_FAER_GEMM_WORK {
+                gemm_tn::<CONJ_Y>(out, x, y, r, m, n);
+            } else {
+                gemm_tn_seq::<CONJ_Y>(out, x, y, r, m, n);
+            }
+            return;
+        }
+    }
+    overlap_step_skip_zeros::<CONJ_Y>(out, x, y, m, n);
+}
+
+/// [`overlap_step`] over the nonzero entries of `y`, which faer cannot skip. Sites that
+/// conserve one charge are about 0.30 nonzero at bond 16 and 0.23 at 128, sites with two
+/// charges 0.12 and 0.09.
+// Out of line, because the loop compiled up to 1.3 times slower inside the sweep.
+#[inline(never)]
+fn overlap_step_skip_zeros<const CONJ_Y: bool>(
+    out: &mut [Complex64],
+    x: &[Complex64],
+    y: &[Complex64],
+    m: usize,
+    n: usize,
+) {
+    for i in 0..y.len() / n {
+        for k in 0..n {
+            let y_ik = if CONJ_Y {
+                y[i * n + k].conj()
+            } else {
+                y[i * n + k]
+            };
+            if y_ik == ZERO {
+                continue;
+            }
+            for j in 0..m {
+                out[j * n + k] += y_ik * x[i * m + j];
+            }
+        }
+    }
+}
+
 impl MpsBackend {
     /// `<self|other>` for two chains with the same site layout; an error when
     /// the qubit counts or layouts differ.
@@ -134,12 +210,10 @@ impl MpsBackend {
         }
 
         let mut env: Vec<Complex64> = vec![ONE; 1];
-        let mut env_cols: usize = 1;
 
         for i in 0..self.num_qubits {
             let a = &self.sites[i];
             let b = &other.sites[i];
-            let bl_a = a.bond_left;
             let br_a = a.bond_right;
             let bl_b = b.bond_left;
             let br_b = b.bond_right;
@@ -147,41 +221,14 @@ impl MpsBackend {
             // Step 1: tmp[β, j, α'] = Σ_α env[α, β] · conj(A[α, j, α'])
             tmp.clear();
             tmp.resize(bl_b * 2 * br_a, ZERO);
-            for alpha in 0..bl_a {
-                for j in 0..2 {
-                    for alpha_p in 0..br_a {
-                        let a_val = a.data[a.idx(alpha, j, alpha_p)].conj();
-                        if a_val == ZERO {
-                            continue;
-                        }
-                        for beta in 0..bl_b {
-                            let e_ab = env[alpha * env_cols + beta];
-                            tmp[beta * (2 * br_a) + j * br_a + alpha_p] += a_val * e_ab;
-                        }
-                    }
-                }
-            }
+            overlap_step::<true>(tmp, &env, &a.data, bl_b, 2 * br_a);
 
             // Step 2: next_env[α', β'] = Σ_{β, j} tmp[β, j, α'] · B[β, j, β']
             next_env.clear();
             next_env.resize(br_a * br_b, ZERO);
-            for beta in 0..bl_b {
-                for j in 0..2 {
-                    for beta_p in 0..br_b {
-                        let b_val = b.data[b.idx(beta, j, beta_p)];
-                        if b_val == ZERO {
-                            continue;
-                        }
-                        for alpha_p in 0..br_a {
-                            let t = tmp[beta * (2 * br_a) + j * br_a + alpha_p];
-                            next_env[alpha_p * br_b + beta_p] += t * b_val;
-                        }
-                    }
-                }
-            }
+            overlap_step::<false>(next_env, tmp, &b.data, br_a, br_b);
 
             std::mem::swap(&mut env, next_env);
-            env_cols = br_b;
         }
 
         Ok(env[0])

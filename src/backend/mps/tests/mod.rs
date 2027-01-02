@@ -3,6 +3,7 @@ use crate::circuit::Circuit;
 use crate::sim;
 
 mod canonical_svd;
+mod environments;
 mod gates;
 mod measure_observables;
 mod multisym;

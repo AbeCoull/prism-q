@@ -87,7 +87,7 @@ one slice per rank re-initialized per shot, and groups no error patterns.
 Three backends grow after `init`, and each checks before allocating:
 
 - a factored merge checks the merged block width against the merge cap;
-- the sparse map checks a branching gate's worst fan-out against the entry cap, so a
+- the sparse backend checks a branching gate's worst fan-out against the entry cap, so a
   rejection can fire one gate early on a state that would have deduplicated below it;
 - MPS gate application checks its live contraction buffers against the workspace cap.
   That bounds the workspace, not `max_bond_dim`: a large bond cap is fine while bonds
@@ -168,8 +168,10 @@ independent tableaux apart again, so product structure never pays for the joint 
 
 ## Sparse
 
-`FxHashMap` (the crate's multiply-xor hasher) keyed by `u64` up to 64 qubits and `u128` up
-to 128 qubits for states with few non-zero amplitudes, O(k) memory. After gates that can
+Keys (`u64` up to 64 qubits, `u128` up to 128 qubits) with their amplitudes, for states
+with few non-zero entries, O(k) memory. Permutation gates rewrite the keys of a flat list
+in place. An `FxHashMap` (the crate's multiply-xor hasher) is built when a gate has to
+merge amplitudes or a query has to look up a partner entry. After gates that can
 shrink or cancel amplitudes, entries with |a|² at or below a pruning threshold (1e-28,
 roundoff level) are removed and the rest rescaled to keep the norm. A run with the
 threshold raised above the default reports `Approximate` with a fidelity bound from the
@@ -498,7 +500,7 @@ circuit keeps the factored backend and a Clifford circuit its tableau.
 | Backend | Reduced density matrix | Entanglement entropy | State overlap |
 | --- | --- | --- | --- |
 | Statevector (host or device) | Partial trace over the complement | One thin SVD of the reshaped amplitudes, with the Schmidt spectrum | Dense dot product |
-| Sparse | Grouped over the traced index | Eigenvalues of the smaller side's reduced density matrix | Lookup join over the nonzeros against another sparse map, at any width |
+| Sparse | Grouped over the traced index | Eigenvalues of the smaller side's reduced density matrix | Lookup join over the nonzeros against another sparse state, at any width |
 | Factored | Kronecker of the per-block traces | One thin SVD per block the cut splits, summed; the Schmidt spectrum is their sorted Kronecker product | Union connected components across the two block partitions |
 | Product state | Kronecker of the per-qubit factors | `0`, with the single Schmidt value `1` | Product of the per-qubit inner products against another product state, at any width |
 | Density matrix | Partial trace of the mixture | Declines: a mixture has no Schmidt decomposition | Declines: the fidelity of two mixtures is not an inner product |

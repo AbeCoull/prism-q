@@ -255,8 +255,8 @@ const DEFAULT_AUTO_MPS_BOND_DIM: usize = 256;
 const DEFAULT_QEC_REFERENCE_QUBITS: usize = 20;
 const DEFAULT_AMPLITUDE_BRANCHES: usize = 20;
 
-/// Bytes per stored sparse entry: the worst-case peak across the double-buffered
-/// maps (24 payload bytes, table slot overhead, and load-factor headroom on both).
+/// Bytes budgeted per stored sparse entry: 24 payload bytes with the slot overhead and
+/// load-factor headroom of the hash map, plus the copy a branching gate reads from.
 pub(crate) const SPARSE_ENTRY_BYTES: u64 = 64;
 
 impl ResolvedLimits {

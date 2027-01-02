@@ -776,6 +776,26 @@ fn auto_session_migrates_safely_and_guards_1000_qubits() {
 // ============================================================================
 
 #[test]
+fn sparse_checkpoint_memory_counts_only_the_saved_entries() {
+    let n = 40;
+    let mut session = Session::new(n, BackendKind::Sparse, 42).unwrap();
+    for q in 0..8 {
+        session.apply_gate(&Gate::H, &[q]).unwrap();
+    }
+    session.apply_gate(&Gate::Cx, &[0, 20]).unwrap();
+    for q in 0..4 {
+        session.project(q, true, true).unwrap();
+    }
+    let saved = 16 * std::mem::size_of::<(u64, Complex64)>();
+    assert_eq!(session.checkpoint().unwrap().memory_usage(), saved);
+
+    let x = PauliObservable::from_terms([(1.0, vec![PauliTerm::x(5)])]).unwrap();
+    assert!((session.expectation(&x).unwrap() - 1.0).abs() < 1e-12);
+    assert!(session.memory_usage() > saved);
+    assert_eq!(session.checkpoint().unwrap().memory_usage(), saved);
+}
+
+#[test]
 fn checkpoint_immutability_replay_branching_and_survival_after_drop() {
     let n = 6;
     let prefix = random_prep_circuit(n, 601);

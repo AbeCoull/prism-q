@@ -1,6 +1,7 @@
 //! Native projection, measurement, normalization, and checkpoint helpers for
 //! [`SparseBackend`].
 
+use num_complex::Complex64;
 use rand::RngExt;
 use rand_chacha::ChaCha8Rng;
 
@@ -60,6 +61,14 @@ fn normalize_sparse<K: BasisKey>(s: &mut SparseState<K>) -> Result<f64> {
     let inv = 1.0 / norm_sq.sqrt();
     s.entries.scale_each(|_, amp| *amp *= inv);
     Ok(norm_sq)
+}
+
+/// `map_overhead` is the table cost per usable slot on top of the entry: its control byte
+/// and its share of the slots the load factor keeps empty, rounded up.
+fn entry_store_bytes<K: BasisKey>(s: &SparseState<K>, map_overhead: usize) -> usize {
+    let entry = std::mem::size_of::<(K, Complex64)>();
+    let (map_slots, list_slots) = s.entries.capacities();
+    map_slots * (entry + map_overhead) + list_slots * entry
 }
 
 impl SparseBackend {
@@ -125,14 +134,12 @@ impl SparseBackend {
     }
 
     pub(crate) fn memory_usage_bytes(&self) -> usize {
-        let map_bytes = match &self.storage {
-            SparseStorage::U64(s) => s.entries.capacity() * (std::mem::size_of::<u64>() + 24),
-            SparseStorage::U128(s) => s.entries.capacity() * (std::mem::size_of::<u128>() + 24),
-            SparseStorage::Wide(s) => {
-                s.entries.capacity() * (std::mem::size_of::<super::key::WideKey>() + 32)
-            }
+        let entry_bytes = match &self.storage {
+            SparseStorage::U64(s) => entry_store_bytes(s, 8),
+            SparseStorage::U128(s) => entry_store_bytes(s, 8),
+            SparseStorage::Wide(s) => entry_store_bytes(s, 16),
         };
-        map_bytes + self.classical_bits.capacity() * std::mem::size_of::<bool>()
+        entry_bytes + self.classical_bits.capacity() * std::mem::size_of::<bool>()
     }
 
     pub(crate) fn rng(&self) -> &ChaCha8Rng {

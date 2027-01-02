@@ -11,7 +11,7 @@ architectures each backend supports.
 | Real Statevector | `Vec<f64>` (2^n) | $O(2^n)$ (`8 * 2^n` bytes) | Strided pair iteration and 256 KiB L2 subcube tiles |
 | Stabilizer | Bit-packed `Vec<u64>` tableau | $O(n^2/2)$ bytes | Sequential row iteration (or column-major transpose at 256+ qubits) |
 | Factored Stabilizer | One bit-packed tableau per cluster | $O(\sum_i n_i^2)$ bits | Merge on a bridging gate, split on measurement |
-| Sparse | `FxHashMap` (`u64` / `u128` keys) | $O(k)$, $k$ = nonzero | Hashed random access |
+| Sparse | Flat key and amplitude list, or `FxHashMap` (`u64` / `u128` / multi-word keys) | $O(k)$, $k$ = nonzero | Sequential in the list, hashed random access in the map |
 | MPS | Chain of rank-3 `Complex64` tensors (plus `U(1)` block-sparse prefix) | $O(n\chi^2)$ | Sequential site access |
 | CAMPS | Inverse Clifford tableau plus `MpsBackend` magic core | $O(n^2/64 + n\chi^2)$ | Tableau word updates plus MPS site access |
 | Product | `Vec<[Complex64; 2]>` | $O(n)$ | Each qubit independent |

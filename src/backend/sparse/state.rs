@@ -8,7 +8,7 @@ use rand_chacha::ChaCha8Rng;
 use rayon::prelude::*;
 
 use super::MIN_STATES_FOR_PAR_SAMPLE;
-use super::entries::{EntryMap, EntryStore};
+use super::entries::EntryStore;
 use super::key::{BasisKey, diag_entries_phase_key, pauli_masks_key};
 #[cfg(feature = "parallel")]
 use super::{MIN_STATES_FOR_PAR_BRANCH, MIN_STATES_FOR_PAR_QUERY};
@@ -31,14 +31,15 @@ pub(super) struct SparseState<K: BasisKey> {
 
 impl<K: BasisKey> Default for SparseState<K> {
     fn default() -> Self {
-        Self::from_map(0, EntryMap::default())
+        Self::from_list(0, Vec::new())
     }
 }
 
 impl<K: BasisKey> SparseState<K> {
-    pub(super) fn from_map(num_qubits: usize, map: EntryMap<K>) -> Self {
+    /// The caller guarantees distinct keys.
+    pub(super) fn from_list(num_qubits: usize, list: Vec<(K, Complex64)>) -> Self {
         Self {
-            entries: EntryStore::from_map(map),
+            entries: EntryStore::from_list(list),
             num_qubits,
         }
     }
@@ -297,9 +298,8 @@ impl<K: BasisKey> SparseState<K> {
     #[inline(always)]
     pub(super) fn apply_cx(&mut self, control: usize, target: usize) {
         self.entries.relabel(|idx, _| {
-            if idx.has_bit(control) {
-                idx.xor_bit_assign(target);
-            }
+            let active = idx.has_bit(control);
+            idx.xor_bit_if(target, active);
         });
     }
 
@@ -315,10 +315,9 @@ impl<K: BasisKey> SparseState<K> {
     #[inline(always)]
     pub(super) fn apply_swap(&mut self, q0: usize, q1: usize) {
         self.entries.relabel(|idx, _| {
-            if idx.bit_at(q0) != idx.bit_at(q1) {
-                idx.xor_bit_assign(q0);
-                idx.xor_bit_assign(q1);
-            }
+            let differs = idx.bit_at(q0) != idx.bit_at(q1);
+            idx.xor_bit_if(q0, differs);
+            idx.xor_bit_if(q1, differs);
         });
     }
 
@@ -350,6 +349,10 @@ impl<K: BasisKey> SparseState<K> {
         epsilon: f64,
         pruned_weight: &mut f64,
     ) {
+        if [a01, a10] == [Complex64::new(1.0, 0.0); 2] {
+            self.apply_cx(control, target);
+            return;
+        }
         self.entries.relabel(|idx, amp| {
             if idx.has_bit(control) {
                 *amp *= if idx.has_bit(target) { a01 } else { a10 };
@@ -527,6 +530,11 @@ impl<K: BasisKey> SparseState<K> {
         epsilon: f64,
         pruned_weight: &mut f64,
     ) {
+        if [a01, a10] == [Complex64::new(1.0, 0.0); 2] {
+            self.entries
+                .relabel(|idx, _| idx.xor_bit_if(target, idx.has_all_bits(ctrl_mask)));
+            return;
+        }
         self.entries.relabel(|idx, amp| {
             if idx.has_all_bits(ctrl_mask) {
                 *amp *= if idx.has_bit(target) { a01 } else { a10 };
@@ -1145,21 +1153,11 @@ impl<K: BasisKey> SparseState<K> {
         let outcome = rng.random::<f64>() < prob_one;
         let inv_norm = crate::backend::measurement_inv_norm(outcome, prob_one);
 
-        if !outcome {
-            self.entries.retain(|idx, amp| {
-                let keep = !idx.has_bit(qubit);
-                if keep {
-                    *amp *= inv_norm;
-                }
-                keep
-            });
-            return;
-        }
         self.entries.retain_relabel(|idx, amp| {
-            if !idx.has_bit(qubit) {
+            if idx.has_bit(qubit) != outcome {
                 return false;
             }
-            idx.xor_bit_assign(qubit);
+            idx.xor_bit_if(qubit, outcome);
             *amp *= inv_norm;
             true
         });
@@ -1296,7 +1294,7 @@ impl<K: BasisKey> SparseState<K> {
             (inner, norm + amp.norm_sqr())
         };
         let start = (Complex64::new(0.0, 0.0), 0.0f64);
-        let right = larger.sum_weights(|_| true);
+        let right = larger.entries.norm_sqr();
         #[cfg(feature = "parallel")]
         if smaller.entries.len() >= MIN_STATES_FOR_PAR_QUERY {
             let (inner, left) =
@@ -1320,10 +1318,11 @@ impl<K: BasisKey> SparseState<K> {
         num_shots: usize,
         seed: u64,
     ) -> Result<BasisSamples> {
-        let map = self.entries.lookup();
-        let mut indices: Vec<K> = map.keys().cloned().collect();
-        indices.sort_unstable();
-        let probs: Vec<f64> = indices.iter().map(|idx| map[idx].norm_sqr()).collect();
+        let mut weighted: Vec<(K, f64)> = Vec::with_capacity(self.entries.len());
+        self.entries
+            .for_each(|idx, amp| weighted.push((idx.clone(), amp.norm_sqr())));
+        weighted.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        let probs: Vec<f64> = weighted.iter().map(|&(_, weight)| weight).collect();
         let cdf = crate::backend::sampling::build_cdf(&probs);
 
         let mut samples = BasisSamples::new(num_shots, num_qubits);
@@ -1338,7 +1337,7 @@ impl<K: BasisKey> SparseState<K> {
             |rng, block_words| {
                 for shot_words in block_words.chunks_mut(words_per_shot) {
                     let r: f64 = rng.random();
-                    let drawn = &indices[crate::backend::sampling::sample_from_cdf(&cdf, r)];
+                    let (drawn, _) = &weighted[crate::backend::sampling::sample_from_cdf(&cdf, r)];
                     drawn.write_sample_words(shot_words);
                 }
             },

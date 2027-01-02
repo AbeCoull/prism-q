@@ -205,3 +205,8 @@ Seeded output has changed in these releases:
   those circuits changed. Under `Auto` and `AutoGpu`, measured Clifford blocks that hold a
   gate report `CompiledStabilizer` in `RunMetadata::blocks` where they reported the tableau
   or the product state.
+- 0.42.0: the sparse backend visits entries in list order where it walked a hash map, so
+  its sums round differently. Stored amplitudes, probabilities, reduced density matrices,
+  expectation values and state overlaps can differ in their last digits, and a fixed-seed
+  shot changes only where its draw lands within that rounding of the boundary between two
+  outcomes.

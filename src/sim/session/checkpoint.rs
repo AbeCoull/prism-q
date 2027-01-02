@@ -257,11 +257,9 @@ impl Session {
                 (CheckpointPayload::Product(prod.clone()), bytes)
             }
             SessionState::Sparse(sparse) => {
-                let bytes = sparse.memory_usage_bytes();
-                (
-                    CheckpointPayload::Sparse(Box::new(sparse.clone_logical())),
-                    bytes,
-                )
+                let copy = sparse.clone_logical();
+                let bytes = copy.memory_usage_bytes();
+                (CheckpointPayload::Sparse(Box::new(copy)), bytes)
             }
             SessionState::Mps(mps) => {
                 let bytes = mps.memory_usage_bytes();

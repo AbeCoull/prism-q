@@ -122,7 +122,7 @@ their own representation. Which engine `Auto` picks for each terminal is in
 
 | Backend | Shots and counts | Expectation values |
 | --- | --- | --- |
-| Sparse | Native, CDF over the stored amplitudes | Native, `O(k)` over the amplitude map |
+| Sparse | Native, CDF over the stored amplitudes | Native, `O(k)` over the stored amplitudes |
 | MPS | Native, sequential conditional sampling | Native, one contraction over each observable's span between shared identity environments |
 | CAMPS | Native, Clifford-frame sampling over the MPS core | Native, Pauli conjugated through the Clifford frame onto the MPS core |
 | Factored | Native, one draw per sub-state | Native, product over the blocks |

@@ -37,6 +37,7 @@
 //! - After a layer of Hadamard gates (state becomes maximally dense).
 //! - Small qubit counts where dense statevector is faster due to HashMap overhead.
 
+mod entries;
 mod key;
 mod session_ops;
 mod state;
@@ -55,6 +56,7 @@ use crate::backend::{
 use crate::circuit::{Instruction, QftTextbookStep, qft_textbook_steps};
 use crate::error::Result;
 use crate::gates::Gate;
+#[cfg(test)]
 use crate::hash::FxHashMap;
 use crate::limits::ResolvedLimits;
 use crate::pauli::PauliTerm;
@@ -144,11 +146,8 @@ impl SparseBackend {
         let mut backend = Self::with_limits(seed, limits);
         backend.num_qubits = num_qubits;
         crate::backend::init_classical_bits(&mut backend.classical_bits, num_classical_bits);
-        let mut state = FxHashMap::with_capacity_and_hasher(entries.len(), Default::default());
-        for &(k, v) in entries {
-            state.insert(k, v);
-        }
-        backend.storage = SparseStorage::U64(SparseState::from_map(num_qubits, state));
+        let map = entries.iter().copied().collect();
+        backend.storage = SparseStorage::U64(SparseState::from_map(num_qubits, map));
         Ok(backend)
     }
 
@@ -164,11 +163,8 @@ impl SparseBackend {
         let mut backend = Self::with_limits(seed, limits);
         backend.num_qubits = num_qubits;
         crate::backend::init_classical_bits(&mut backend.classical_bits, num_classical_bits);
-        let mut state = FxHashMap::with_capacity_and_hasher(entries.len(), Default::default());
-        for &(k, v) in entries {
-            state.insert(k, v);
-        }
-        backend.storage = SparseStorage::U128(SparseState::from_map(num_qubits, state));
+        let map = entries.iter().copied().collect();
+        backend.storage = SparseStorage::U128(SparseState::from_map(num_qubits, map));
         Ok(backend)
     }
 
@@ -191,7 +187,7 @@ impl SparseBackend {
     /// Number of nonzero amplitudes currently stored, the `k` in the O(k) cost
     /// of every gate walk.
     pub fn entry_count(&self) -> usize {
-        with_storage!(&self.storage, s => s.state.len())
+        with_storage!(&self.storage, s => s.entries.len())
     }
 
     #[cfg(test)]
@@ -207,15 +203,15 @@ impl SparseBackend {
     #[cfg(test)]
     fn state_u64(&self) -> &FxHashMap<u64, Complex64> {
         match &self.storage {
-            SparseStorage::U64(s) => &s.state,
+            SparseStorage::U64(s) => s.entries.lookup(),
             SparseStorage::U128(_) | SparseStorage::Wide(_) => panic!("expected u64 storage"),
         }
     }
 
     #[cfg(test)]
-    fn state_u64_mut(&mut self) -> &mut FxHashMap<u64, Complex64> {
+    fn insert_u64(&mut self, key: u64, amp: Complex64) {
         match &mut self.storage {
-            SparseStorage::U64(s) => &mut s.state,
+            SparseStorage::U64(s) => s.entries.insert(key, amp),
             SparseStorage::U128(_) | SparseStorage::Wide(_) => panic!("expected u64 storage"),
         }
     }
@@ -223,7 +219,7 @@ impl SparseBackend {
     #[cfg(test)]
     fn state_u128(&self) -> &FxHashMap<u128, Complex64> {
         match &self.storage {
-            SparseStorage::U128(s) => &s.state,
+            SparseStorage::U128(s) => s.entries.lookup(),
             SparseStorage::U64(_) | SparseStorage::Wide(_) => panic!("expected u128 storage"),
         }
     }
@@ -231,7 +227,7 @@ impl SparseBackend {
     #[cfg(test)]
     fn state_wide(&self) -> &FxHashMap<WideKey, Complex64> {
         match &self.storage {
-            SparseStorage::Wide(s) => &s.state,
+            SparseStorage::Wide(s) => s.entries.lookup(),
             SparseStorage::U64(_) | SparseStorage::U128(_) => panic!("expected wide storage"),
         }
     }

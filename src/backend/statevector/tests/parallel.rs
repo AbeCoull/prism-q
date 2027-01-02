@@ -30,6 +30,59 @@ fn test_parallel_threshold_boundary_15q() {
     assert!(rest_sum.abs() < 1e-12);
 }
 
+// Both sides of the 4096-amplitude tile, where a tile holds whole blocks and where it is
+// a part of one high half, against the same tiles added one by one.
+#[test]
+fn ordered_probability_has_one_bit_pattern_at_every_thread_count() {
+    const TILE: usize = 4096;
+    #[cfg(feature = "parallel")]
+    let pools = [1, 2, 3, 8, 24].map(|threads| crate::ThreadPool::with_threads(threads).unwrap());
+    for n in [14usize, 15, 17] {
+        let mut b = StatevectorBackend::new(42);
+        b.init(n, 0).unwrap();
+        for (i, amp) in b.state.iter_mut().enumerate() {
+            let x = (i as f64).mul_add(0.618_033_988_749_895, 0.1).fract();
+            *amp = Complex64::new(x, 0.3 - x * x);
+        }
+        b.pending_norm = 0.37;
+        for qubit in 0..n {
+            let half = 1usize << qubit;
+            let blocks = |amps: &[Complex64]| {
+                amps.chunks(half << 1).fold(0.0, |sum, block| {
+                    sum + crate::backend::simd::norm_sqr_sum(&block[half..])
+                })
+            };
+            let sum: f64 = if n < 15 {
+                blocks(&b.state)
+            } else if half < TILE {
+                b.state.chunks(TILE).map(blocks).sum()
+            } else {
+                b.state
+                    .chunks(half << 1)
+                    .flat_map(|block| block[half..].chunks(TILE))
+                    .map(crate::backend::simd::norm_sqr_sum)
+                    .sum()
+            };
+            let want = (sum * (0.37 * 0.37)).to_bits();
+            assert_eq!(
+                b.qubit_probability_one_ordered(qubit).to_bits(),
+                want,
+                "{n}q, qubit {qubit}"
+            );
+            #[cfg(feature = "parallel")]
+            for (pool, threads) in pools.iter().zip([1, 2, 3, 8, 24]) {
+                let b = &mut b;
+                let got = pool.install(move || b.qubit_probability_one_ordered(qubit));
+                assert_eq!(
+                    got.to_bits(),
+                    want,
+                    "{n}q, qubit {qubit}, {threads} threads"
+                );
+            }
+        }
+    }
+}
+
 #[cfg(feature = "parallel")]
 #[test]
 fn test_parallel_batch_phase_16q() {

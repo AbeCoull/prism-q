@@ -897,6 +897,86 @@ fn mid_circuit_shots_identical_across_thread_counts() {
     }
 }
 
+// P(1) of the qubit measured after each H is 1/2 up to rounding, where the last bit of the
+// sum decides which outcome a binomial split hands the larger share.
+const NEAR_HALF_THREADS: [usize; 5] = [1, 2, 3, 8, 24];
+
+fn near_half_rounds(n: usize) -> Circuit {
+    let mut c = Circuit::new(n, n + 3);
+    for q in 0..n {
+        c.add_gate(Gate::Ry(0.37 + 0.11 * q as f64), &[q]);
+    }
+    for q in 0..n {
+        c.add_gate(Gate::Cx, &[q, (q + 1) % n]);
+    }
+    c.add_measure(0, 0);
+    c.add_gate(Gate::H, &[0]);
+    c.add_measure(0, 1);
+    c.add_reset(0);
+    c.add_gate(Gate::H, &[0]);
+    c.add_measure(0, 2);
+    c.add_gate(Gate::Cx, &[0, 1]);
+    c
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn near_half_splits_identical_across_thread_counts() {
+    for (n, seeds) in [(15, 3), (16, 1), (18, 1)] {
+        let mut circuit = near_half_rounds(n);
+        measure_every_qubit(&mut circuit, 3);
+        let run = |threads: usize, seed: u64| {
+            in_pool(threads, || {
+                let sim = || simulate(&circuit).seed(seed);
+                let shots = sim().shots(12).expect("shots");
+                assert_eq!(shots.metadata.backend, ResolvedBackend::Statevector);
+                (
+                    shots.shots,
+                    sim().sample_counts(12).expect("counts").into_counts(),
+                )
+            })
+        };
+        for seed in SEED..SEED + seeds {
+            let base = run(1, seed);
+            for threads in NEAR_HALF_THREADS {
+                assert_eq!(
+                    base,
+                    run(threads, seed),
+                    "{n}q, seed {seed}, {threads} threads"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+#[cfg_attr(miri, ignore)]
+fn near_half_program_splits_identical_across_thread_counts() {
+    let n = 15;
+    let mut b = DynamicProgramBuilder::new(n, n + 3);
+    b.append(&near_half_rounds(n));
+    let condition = b.expr("c[0] != c[1]").unwrap();
+    b.begin_if(condition);
+    b.add_gate(Gate::H, &[1]);
+    b.end().unwrap();
+    for q in 0..n {
+        b.add_measure(q, 3 + q);
+    }
+    let program = b.build().unwrap();
+    for seed in SEED..SEED + 3 {
+        let run = |threads: usize| {
+            in_pool(threads, || {
+                let result = simulate_program(&program).seed(seed).shots(12);
+                result.expect("shots").shots
+            })
+        };
+        let base = run(1);
+        for threads in NEAR_HALF_THREADS {
+            assert_eq!(base, run(threads), "seed {seed}, {threads} threads");
+        }
+    }
+}
+
 // A dynamic program on the host statevector branches the same way: the walk
 // follows the graph per branch, its splits seeded by the outcome path, so a
 // repeat-until-success loop over 12 qubits draws the same rows at any pool width.

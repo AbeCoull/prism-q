@@ -210,3 +210,11 @@ Seeded output has changed in these releases:
   expectation values and state overlaps can differ in their last digits, and a fixed-seed
   shot changes only where its draw lands within that rounding of the boundary between two
   outcomes.
+- 0.42.0: noiseless shots of circuits with mid-circuit measurements, and of dynamic
+  programs, on the host statevector from 15 qubits up add the probability behind each
+  split of the shots in a fixed order. Before this, the same seed could give other shots
+  from run to run on more than one thread when a later measurement was close to 50/50.
+  Fixed-seed shots and counts on those circuits can change once, mostly where a
+  measurement is close to 50/50. The splits then repeat at any thread count on one host
+  and build; the [determinism rules](../architecture/threading-simd.md#determinism) name
+  two rare exceptions. Below 15 qubits nothing changes.

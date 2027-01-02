@@ -66,7 +66,9 @@ impl BranchLimits {
 /// each non-empty outcome evolves once, so a circuit costs one evolution per
 /// distinct outcome history rather than one per shot. Draws come from a
 /// generator seeded by the run seed and the branch's outcome path, never by
-/// the worker, so the shots do not depend on thread count.
+/// the worker. Near 1/2 the last bit of P(1) decides whether a split draws `k`
+/// ones or `shots - k`, so P(1) is summed in a fixed order by
+/// [`StatevectorBackend::qubit_probability_one_ordered`].
 ///
 /// The walk recurses into the branch with fewer shots and continues on the
 /// other, cloning a state only at a split, so a path holds at most
@@ -464,7 +466,7 @@ impl<'l> Walk<'l> {
             } else if known_one {
                 1.0
             } else {
-                sv.qubit_probability(qubit)?.clamp(0.0, 1.0)
+                sv.qubit_probability_one_ordered(qubit).clamp(0.0, 1.0)
             };
             let shots = branch.shots;
             let ones = draw_ones(&mut branch.rng, shots, prob_one);

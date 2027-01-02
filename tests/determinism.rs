@@ -59,6 +59,9 @@ const FUSED_COVERAGE_QUBITS: usize = 18;
 #[cfg(miri)]
 const FUSED_COVERAGE_QUBITS: usize = 10;
 
+// The narrowest register whose walk for counts splits across workers.
+const TERMINAL_SAMPLING_QUBITS: usize = 18;
+
 const REDUCTION_EPS: f64 = 1e-12;
 
 fn in_pool<T: Send>(threads: usize, op: impl FnOnce() -> T + Send) -> T {
@@ -228,7 +231,7 @@ fn qft_amplitudes_bitwise_equal_across_thread_counts() {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn terminal_shots_and_counts_identical_across_thread_counts() {
-    let mut circuit = representative_dense_circuit(SAMPLING_QUBITS);
+    let mut circuit = representative_dense_circuit(TERMINAL_SAMPLING_QUBITS);
     circuit.measure_all();
 
     let shots = |threads: usize| {

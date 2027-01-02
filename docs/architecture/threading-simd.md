@@ -110,11 +110,13 @@ payloads change whenever its width differs from the comparison run's.
   bijections for the `SendPtr` kernels) and write elementwise, so the schedule cannot
   reach any value. Pinned bitwise for representative fused circuits and a QFT.
 - **Terminal sampling on the dense route: bitwise for a given seed, at any thread
-  count**, when the measurement map covers the register directly. Shot thresholds are
-  drawn and sorted up front from the seeded generator, the probability vector is an
-  elementwise transform, and the CDF walk is sequential. A measurement map that compacts
-  into fewer outcomes builds its histogram through a parallel reduction and moves to the
-  ulp-stable class below.
+  count**, for shots under any measurement map, and for counts when the map gives each
+  outcome one state or keeps more than 16 bits. Shot thresholds are drawn and sorted up
+  front from the seeded generator, and the CDF walk splits into fixed chunks whose
+  starting totals are the serial running totals to the last bit. Counts split from `2^18`
+  states and shots from `2^20`; the unit tests of `sim/terminal_sampling.rs` compare both
+  with the serial walk. Counts under any other map build a histogram through a parallel
+  reduction and move to the ulp-stable class below.
 - **Noisy trajectory shots: bitwise for a given seed, at any thread count.** Each shot's
   generator is seeded from the run seed and the shot index, not the worker, and results
   are collected in shot order. Pauli-noise runs that simulate each distinct error pattern

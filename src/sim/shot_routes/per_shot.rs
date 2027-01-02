@@ -1,6 +1,7 @@
 //! Per-shot, distributed, and noisy trajectory shot execution.
 
 use super::*;
+use crate::engines::compiled::DeferredCircuit;
 use crate::sim::*;
 
 /// Multi-shot execution for the distributed statevector backend.
@@ -473,6 +474,100 @@ pub(crate) fn run_shots_with_noise(
     execute_noisy_shots(kind, circuit, noise_model, route, num_shots, seed, limits)
 }
 
+/// Run a [`NoisyRoute::Compiled`] decision through `guarded` when the rewrite kept guarded
+/// entries, else through `terminal` on the circuit and noise that sample.
+fn on_compiled_route<R>(
+    circuit: &Circuit,
+    noise_model: &noise::NoiseModel,
+    deferred: Option<&DeferredCircuit>,
+    guarded: impl FnOnce(&DeferredCircuit) -> R,
+    terminal: impl FnOnce(&Circuit, &noise::NoiseModel) -> R,
+) -> R {
+    match deferred {
+        Some(deferred) if !deferred.guarded.is_empty() => guarded(deferred),
+        Some(deferred) => terminal(&deferred.circuit, &deferred.noise),
+        None => terminal(circuit, noise_model),
+    }
+}
+
+#[cfg(feature = "gpu")]
+fn sampler_context(kind: &BackendKind) -> Option<std::sync::Arc<crate::gpu::GpuContext>> {
+    match kind {
+        BackendKind::StabilizerGpu { context } | BackendKind::AutoGpu { context } => {
+            Some(context.clone())
+        }
+        _ => None,
+    }
+}
+
+fn compiled_noisy_shots(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    noise_model: &noise::NoiseModel,
+    deferred: Option<&DeferredCircuit>,
+    num_shots: usize,
+    seed: u64,
+) -> Result<ShotsResult> {
+    #[cfg(not(feature = "gpu"))]
+    let _ = kind;
+    on_compiled_route(
+        circuit,
+        noise_model,
+        deferred,
+        |deferred| noise::run_shots_noisy_guarded(deferred, num_shots, seed),
+        |circuit, noise_model| {
+            #[cfg(feature = "gpu")]
+            if let Some(context) = sampler_context(kind) {
+                return noise::run_shots_noisy_with_gpu(
+                    circuit,
+                    noise_model,
+                    num_shots,
+                    seed,
+                    context,
+                );
+            }
+            noise::run_validated_shots_noisy(circuit, noise_model, num_shots, seed)
+        },
+    )
+}
+
+/// Histogram of the shots [`execute_noisy_shots`] draws on a [`NoisyRoute::Compiled`]
+/// decision, counted from the packed records unless the frame sampler answers.
+pub(in crate::sim) fn compiled_noisy_counts(
+    kind: &BackendKind,
+    circuit: &Circuit,
+    noise_model: &noise::NoiseModel,
+    deferred: Option<&DeferredCircuit>,
+    num_shots: usize,
+    seed: u64,
+) -> Result<(HashMap<Vec<u64>, u64>, RunMetadata)> {
+    let counts = on_compiled_route(
+        circuit,
+        noise_model,
+        deferred,
+        |deferred| noise::run_counts_noisy_guarded(deferred, num_shots, seed).map(Some),
+        |circuit, noise_model| {
+            if !noise::takes_compiled_sampler(circuit) {
+                return Ok(None);
+            }
+            let place = |sampler: noise::NoisyCompiledSampler| {
+                #[cfg(feature = "gpu")]
+                if let Some(context) = sampler_context(kind) {
+                    return sampler.with_gpu(context);
+                }
+                sampler
+            };
+            noise::run_counts_noisy_compiled(circuit, noise_model, num_shots, seed, place).map(Some)
+        },
+    )?;
+    if let Some(counts) = counts {
+        let metadata = noise::noisy_sampler_metadata().with_shots(num_shots);
+        return Ok((counts, metadata));
+    }
+    let shots = compiled_noisy_shots(kind, circuit, noise_model, deferred, num_shots, seed)?;
+    Ok((shots.counts(), shots.metadata))
+}
+
 pub(in crate::sim) fn execute_noisy_shots(
     kind: BackendKind,
     circuit: &Circuit,
@@ -492,25 +587,14 @@ pub(in crate::sim) fn execute_noisy_shots(
             .with_metadata(exact_mixture_metadata(&kind)));
         }
         NoisyRoute::Compiled(deferred) => {
-            let (circuit, noise_model) = match deferred.as_deref() {
-                Some(deferred) if !deferred.guarded.is_empty() => {
-                    return noise::run_shots_noisy_guarded(deferred, num_shots, seed);
-                }
-                Some(deferred) => (&deferred.circuit, &deferred.noise),
-                None => (circuit, noise_model),
-            };
-            #[cfg(feature = "gpu")]
-            if let BackendKind::StabilizerGpu { context } | BackendKind::AutoGpu { context } = &kind
-            {
-                return noise::run_shots_noisy_with_gpu(
-                    circuit,
-                    noise_model,
-                    num_shots,
-                    seed,
-                    context.clone(),
-                );
-            }
-            return noise::run_validated_shots_noisy(circuit, noise_model, num_shots, seed);
+            return compiled_noisy_shots(
+                &kind,
+                circuit,
+                noise_model,
+                deferred.as_deref(),
+                num_shots,
+                seed,
+            );
         }
         NoisyRoute::Trajectory(plan) => plan,
     };

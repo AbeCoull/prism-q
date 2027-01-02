@@ -1131,3 +1131,62 @@ fn prepared_expectations_answer_from_the_held_backend() {
     assert!(matches!(route.values, PreparedValues::Simulate));
     assert!(matches!(route.observable, PreparedObservable::Simulate));
 }
+
+#[test]
+fn noisy_clifford_counts_are_the_histogram_of_the_shots() {
+    let layers = |n: usize, depth: usize| crate::circuits::clifford_heavy_circuit(n, depth, 42);
+    let mut remapped = layers(70, 6);
+    remapped.num_classical_bits = 80;
+    for q in 0..70 {
+        remapped.add_measure(q, (q * 2) % 75);
+    }
+    let mut frame = Circuit::new(6, 6);
+    frame.add_gate(Gate::H, &[0]);
+    frame.measure_all();
+    let mut reset = layers(6, 6);
+    reset.num_classical_bits = 7;
+    reset.add_measure(0, 6);
+    reset.add_reset(0);
+    for q in 0..6 {
+        reset.add_measure(q, q);
+    }
+    let mut guarded = layers(6, 6);
+    guarded.num_classical_bits = 9;
+    for q in 0..3 {
+        guarded.add_measure(q, 6 + q);
+    }
+    guarded.instructions.push(Instruction::Conditional {
+        condition: ClassicalCondition::RegisterEquals {
+            offset: 6,
+            size: 3,
+            value: 5,
+        },
+        gate: Gate::X,
+        targets: smallvec![4],
+    });
+    for q in 0..6 {
+        guarded.add_measure(q, q);
+    }
+
+    for (name, circuit, engine) in [
+        ("remapped", remapped, Engine::NoisyCompiledSampler),
+        ("frame", frame, Engine::FrameSampler),
+        ("reset", reset, Engine::NoisyCompiledSampler),
+        ("guarded", guarded, Engine::NoisyCompiledSampler),
+    ] {
+        let mut noise = NoiseModel::uniform_depolarizing(&circuit, 0.01);
+        noise.with_readout_error(0.02, 0.05);
+        for num_shots in [0, 1, 65, 3000] {
+            let request = || simulate(&circuit).noise(&noise).seed(42);
+            let shots = request().shots(num_shots).unwrap();
+            let counts = request().sample_counts(num_shots).unwrap();
+            assert_eq!(counts.counts, shots.counts(), "{name} {num_shots}");
+            assert_eq!(counts.metadata.engine, Some(engine), "{name}");
+            assert_eq!(
+                format!("{:?}", counts.metadata),
+                format!("{:?}", shots.metadata),
+                "{name} {num_shots}"
+            );
+        }
+    }
+}

@@ -5,7 +5,8 @@ pub(super) mod terminal;
 
 use super::*;
 pub(super) use per_shot::{
-    ShotRows, collect_shots, execute_noisy_shots, general_noise_plan, run_shots_per_shot,
+    ShotRows, collect_shots, compiled_noisy_counts, execute_noisy_shots, general_noise_plan,
+    run_shots_per_shot,
 };
 #[cfg(feature = "distributed")]
 pub(super) use per_shot::{run_noisy_shots_distributed, run_shots_distributed};
@@ -148,11 +149,7 @@ impl ShotSource {
     fn metadata(&self) -> Option<RunMetadata> {
         match self {
             ShotSource::Compiled { .. } => Some(compiled_metadata()),
-            ShotSource::Guarded(_) => Some(
-                RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
-                    .with_engine(Engine::NoisyCompiledSampler)
-                    .with_reason(RouteRule::CompiledCliffordSampler),
-            ),
+            ShotSource::Guarded(_) => Some(noise::noisy_sampler_metadata()),
             ShotSource::TeleportedCompiled { .. } => Some(
                 RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
                     .with_engine(Engine::CompiledSampler)

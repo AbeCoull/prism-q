@@ -239,6 +239,19 @@ fn the_process_default_applies_without_a_restart() {
     noisy_circuit.add_measure(0, 0);
     noisy_circuit.add_measure(1, 1);
     let noise = prism_q::NoiseBuilder::new().build(&noisy_circuit).unwrap();
+    let mut deep_clifford = circuits::clifford_heavy_circuit(4, 10, 42);
+    deep_clifford.measure_all();
+    let depolarizing = prism_q::NoiseModel::uniform_depolarizing(&deep_clifford, 0.01);
+    let noisy_request = || {
+        simulate(&deep_clifford)
+            .noise(&depolarizing)
+            .limits(Limits::new().min_fidelity_estimate(0.5))
+            .seed(42)
+    };
+    assert_eq!(
+        noisy_request().shots(4).unwrap().metadata.engine,
+        Some(prism_q::Engine::NoisyCompiledSampler)
+    );
 
     for bad in [-1e-12, 1.0 + 1e-12, f64::NAN, f64::NEG_INFINITY] {
         let mut bad_limits = Limits::new();
@@ -284,6 +297,19 @@ fn the_process_default_applies_without_a_restart() {
             matches!(noisy_err, PrismError::InvalidParameter { .. }),
             "run_shots_noisy for {bad}: {noisy_err:?}"
         );
+
+        for (terminal, err) in [
+            ("shots", noisy_request().shots(4).unwrap_err()),
+            (
+                "sample_counts",
+                noisy_request().sample_counts(4).unwrap_err(),
+            ),
+        ] {
+            assert!(
+                matches!(err, PrismError::InvalidParameter { .. }),
+                "compiled noisy {terminal} for {bad}: {err:?}"
+            );
+        }
 
         let sr_err = prism_q::sim::stabilizer_rank::run_stabilizer_rank_shots(&stab_circuit, 4, 42)
             .unwrap_err();

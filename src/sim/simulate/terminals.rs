@@ -251,6 +251,14 @@ impl<'c> Simulate<'c, Seeded> {
                 let target = folded.as_ref().unwrap_or(self.circuit);
                 run_counts_for_route(self.kind, target, route, probe, num_shots, seed, limits)?
             }
+            ShotDecision::Noisy(NoisyRoute::Compiled(deferred)) => compiled_noisy_counts(
+                &self.kind,
+                self.circuit,
+                self.noise_model.expect("Noisy requires noise"),
+                deferred.as_deref(),
+                num_shots,
+                seed,
+            )?,
             other => {
                 let shots = self.execute_non_standard_shots(other, num_shots, seed, limits)?;
                 (shots.counts(), shots.metadata)

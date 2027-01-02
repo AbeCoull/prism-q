@@ -11,13 +11,12 @@ use crate::engines::compiled::{
 };
 use crate::engines::shots::ShotsResult;
 use crate::error::Result;
-use crate::metadata::{Engine, ResolvedBackend, RouteRule, RunMetadata};
 #[cfg(feature = "parallel")]
 use crate::platform::MIN_PAR_ELEMS;
 
 #[cfg(feature = "gpu")]
 use super::gpu_cache::GpuNoiseCache;
-use super::{NoiseEvent, NoiseModel};
+use super::{NoiseEvent, NoiseModel, noisy_sampler_metadata};
 
 /// Fixed shot unit for scalar and pair noise passes so seeded draws do not
 /// depend on Rayon pool width or the `parallel` feature.
@@ -1725,13 +1724,8 @@ pub(super) fn finish_noisy_compiled_run(
     let packed = sampler.try_sample_bulk_packed(num_shots)?;
     let shots = unpack_and_remap_packed(&packed, num_shots, &classical_bit_order, num_classical);
 
-    Ok(
-        ShotsResult::from_shots(shots, circuit.num_classical_bits).with_metadata(
-            RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
-                .with_engine(Engine::NoisyCompiledSampler)
-                .with_reason(RouteRule::CompiledCliffordSampler),
-        ),
-    )
+    Ok(ShotsResult::from_shots(shots, circuit.num_classical_bits)
+        .with_metadata(noisy_sampler_metadata()))
 }
 
 pub(super) fn run_shots_noisy_compiled(

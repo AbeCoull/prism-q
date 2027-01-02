@@ -22,14 +22,17 @@ pub(crate) use mixture::*;
 
 pub(crate) use crate::engines::trajectory::run_shots_noisy_brute_with;
 
+use std::collections::HashMap;
+
 use crate::backend::stabilizer::StabilizerBackend;
 use crate::circuit::Circuit;
 use crate::engines::compiled::{
     DeferredCircuit, defer_noisy_circuit, supports_compiled_measurement_sampling,
 };
-use crate::engines::shots::ShotsResult;
+use crate::engines::shots::{ShotsResult, packed_shots_to_classical_counts};
 use crate::error::Result;
 use crate::limits::ResolvedLimits;
+use crate::metadata::{Engine, ResolvedBackend, RouteRule, RunMetadata};
 
 /// Sample a Pauli-noisy Clifford circuit through the compiled noisy sampler or
 /// the frame sampler.
@@ -90,11 +93,43 @@ pub(crate) fn run_validated_shots_noisy(
         );
     }
 
-    if use_frame_sampler(circuit) {
-        run_shots_noisy_frame(circuit, noise, num_shots, seed)
-    } else {
+    if takes_compiled_sampler(circuit) {
         run_shots_noisy_compiled(circuit, noise, num_shots, seed)
+    } else {
+        run_shots_noisy_frame(circuit, noise, num_shots, seed)
     }
+}
+
+pub(crate) fn noisy_sampler_metadata() -> RunMetadata {
+    RunMetadata::exact(ResolvedBackend::CompiledStabilizer)
+        .with_engine(Engine::NoisyCompiledSampler)
+        .with_reason(RouteRule::CompiledCliffordSampler)
+}
+
+/// Whether [`run_validated_shots_noisy`] takes the compiled sampler, so that
+/// [`run_counts_noisy_compiled`] counts the shots it would return.
+pub(crate) fn takes_compiled_sampler(circuit: &Circuit) -> bool {
+    supports_compiled_measurement_sampling(circuit) && !use_frame_sampler(circuit)
+}
+
+/// Histogram of the shots [`run_shots_noisy_compiled`] would return, counted while packed.
+/// `place` moves the sampler to the device that runs it.
+pub(crate) fn run_counts_noisy_compiled(
+    circuit: &Circuit,
+    noise: &NoiseModel,
+    num_shots: usize,
+    seed: u64,
+    place: impl FnOnce(NoisyCompiledSampler) -> NoisyCompiledSampler,
+) -> Result<HashMap<Vec<u64>, u64>> {
+    ResolvedLimits::process_default().validate()?;
+    let mut sampler = place(compile_validated_noisy(circuit, noise, seed)?);
+    let packed = sampler.try_sample_bulk_packed(num_shots)?;
+    Ok(packed_shots_to_classical_counts(
+        &packed,
+        &circuit.classical_bit_order(),
+        circuit.num_classical_bits,
+        packed.num_measurements(),
+    ))
 }
 
 /// Sample a circuit [`defer_noisy_circuit`] rewrote: its terminal form through
@@ -156,7 +191,7 @@ pub(crate) fn run_shots_noisy_with_gpu(
         );
     }
 
-    if use_frame_sampler(circuit) {
+    if !takes_compiled_sampler(circuit) {
         return run_shots_noisy_frame(circuit, noise, num_shots, seed);
     }
 

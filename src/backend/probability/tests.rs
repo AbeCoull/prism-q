@@ -210,3 +210,126 @@ fn factored_get_panics_out_of_bounds_at_zero_qubits() {
     assert_eq!(p.get(0), 1.0);
     let _ = p.get(1);
 }
+
+fn bit_walk(probs: &[f64]) -> Vec<(f64, f64)> {
+    (0..probs.len().ilog2())
+        .map(|bit| {
+            let side = |set: usize| {
+                let held = |&(i, _): &(usize, &f64)| (i >> bit) & 1 == set;
+                compensated_sum(probs.iter().enumerate().filter(held).map(|(_, &p)| p))
+            };
+            (side(0), side(1))
+        })
+        .collect()
+}
+
+fn compensated_sum(values: impl Iterator<Item = f64>) -> f64 {
+    let (sum, carry) = values.fold((0.0f64, 0.0f64), |(sum, carry), value| {
+        let next = sum + value;
+        let lost = if sum >= value {
+            (sum - next) + value
+        } else {
+            (value - next) + sum
+        };
+        (next, carry + lost)
+    });
+    sum + carry
+}
+
+fn lopsided_probs(bits: usize) -> Vec<f64> {
+    let raw = |i: usize| ((i * 2_654_435_761) % 1009) as f64 * (1 + i % 3) as f64;
+    let total: f64 = (0..1usize << bits).map(raw).sum();
+    (0..1usize << bits).map(|i| raw(i) / total).collect()
+}
+
+fn assert_marginals_close(got: &[(f64, f64)], want: &[(f64, f64)]) {
+    assert_eq!(got.len(), want.len());
+    for (qubit, (g, w)) in got.iter().zip(want).enumerate() {
+        assert!(
+            (g.0 - w.0).abs() < 5e-15 && (g.1 - w.1).abs() < 5e-15,
+            "qubit {qubit}: {g:?} against {w:?}"
+        );
+    }
+}
+
+#[test]
+fn dense_marginals_match_a_walk_over_each_bit() {
+    for bits in [0, 1, 2, 3, 5, FOLD_BITS - 1, FOLD_BITS, FOLD_BITS + 1, 17] {
+        let probs = lopsided_probs(bits);
+        let want = bit_walk(&probs);
+        assert_marginals_close(&Probabilities::Dense(probs).marginals(), &want);
+    }
+}
+
+// One running sum per bit drifts 8.6e-14 from the exact marginals here.
+#[test]
+fn dense_marginals_of_a_decaying_distribution_keep_their_last_digits() {
+    let raw = |i: usize| (-40.0 * i as f64 / 65536.0).exp();
+    let total: f64 = (0..1usize << 16).map(raw).sum();
+    let probs: Vec<f64> = (0..1usize << 16).map(|i| raw(i) / total).collect();
+    let want = bit_walk(&probs);
+    assert_marginals_close(&Probabilities::Dense(probs).marginals(), &want);
+}
+
+#[test]
+fn dense_marginals_accept_a_length_between_powers_of_two() {
+    for len in [3usize, 5, 6, 5000, 10_000] {
+        let probs: Vec<f64> = lopsided_probs(14).into_iter().take(len).collect();
+        let want = bit_walk(&probs);
+        assert_marginals_close(&Probabilities::Dense(probs).marginals(), &want);
+    }
+}
+
+#[test]
+fn factored_marginals_match_the_dense_product() {
+    let blocks = [
+        0b0011_0000_0010_1001u64,
+        0b0000_0110_0100_0010,
+        0b1100_1001_1001_0100,
+    ]
+    .map(|mask| FactoredBlock {
+        probs: lopsided_probs(mask.count_ones() as usize),
+        mask,
+    })
+    .to_vec();
+    let factored = Probabilities::Factored {
+        blocks,
+        total_qubits: 16,
+    };
+    let want = bit_walk(&factored.to_vec());
+    assert_marginals_close(&factored.marginals(), &want);
+}
+
+#[test]
+fn factored_marginals_fold_a_wide_scattered_block() {
+    let bits = FOLD_BITS + 1;
+    let probs = lopsided_probs(bits);
+    let want = bit_walk(&probs);
+    let mask = (0..bits).fold(0u64, |mask, bit| mask | 1 << (3 * bit + 1));
+    let factored = Probabilities::Factored {
+        blocks: vec![FactoredBlock { probs, mask }],
+        total_qubits: 64,
+    };
+    let got = factored.marginals();
+    let held: Vec<_> = (0..bits).map(|bit| got[3 * bit + 1]).collect();
+    assert_marginals_close(&held, &want);
+    assert_eq!(got.iter().filter(|&&m| m == (0.0, 0.0)).count(), 64 - bits);
+}
+
+#[cfg(feature = "parallel")]
+#[test]
+fn dense_marginals_hold_their_bits_at_any_thread_count() {
+    let probs = Probabilities::Dense(lopsided_probs(MIN_PAR_MARGINALS.ilog2() as usize));
+    let serial = crate::backend::with_serial_kernels(|| probs.marginals());
+    for threads in [1, 3, 8, 24] {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        assert_eq!(
+            pool.install(|| probs.marginals()),
+            serial,
+            "{threads} threads"
+        );
+    }
+}
